@@ -532,6 +532,51 @@ def _folder_identity(original):
     return identity
 
 
+def _patch_romfs_image(tools_dir):
+    """romfs_image.pack prüft nach dem Packen, ob sich die Quelle geändert hat (Inode, Größe, mtime, ctime je Datei).
+
+    Auf iOS ändert sich die ctime frisch kopierter Dateien (DLC unter aoc/) auch ohne Schreibzugriff – der Build brach mit
+    "RomFS changed while packing" ab. Inhalt und Größe zählen weiter (Inode, Größe, mtime), ctime nicht; ändert sich
+    trotzdem etwas, wird einmal neu gepackt und im Log steht, welche Datei es war."""
+    sys.path.insert(0, tools_dir)
+    try:
+        import romfs_image as ri
+    except Exception:
+        return
+    finally:
+        with contextlib.suppress(ValueError):
+            sys.path.remove(tools_dir)
+    if not (callable(getattr(ri, 'file_identity', None)) and callable(getattr(ri, 'pack', None))):
+        return
+
+    def file_identity(path):
+        st = os.stat(path)
+        return [st.st_ino, st.st_size, st.st_mtime_ns]
+    ri.file_identity = file_identity
+
+    original_pack = ri.pack
+
+    def snapshot(src):
+        try:
+            return {os.fsdecode(e[1]): file_identity(e[1]) for e in ri.entries(src)}
+        except OSError:
+            return {}
+
+    def pack(src, dst, *a, **k):
+        before = snapshot(src)
+        try:
+            return original_pack(src, dst, *a, **k)
+        except RuntimeError as e:
+            if 'changed while packing' not in str(e):
+                raise
+            after = snapshot(src)
+            changed = sorted(set(before) ^ set(after) | {p for p in before if p in after and before[p] != after[p]})
+            print('[!] NSPiOS: %s looked changed while packing (%s): packing it again'
+                  % (src, ', '.join(changed[:5]) or 'no file differs now'), flush=True)
+            return original_pack(src, dst, *a, **k)
+    ri.pack = pack
+
+
 def _run_nxn_pack(script):
     """nxn_pack.py als __main__ ausführen, aber vor main() die Ordner-Identität einhängen. False: wie bisher starten."""
     import types
@@ -542,6 +587,7 @@ def _run_nxn_pack(script):
     cut = src.rstrip().rfind(_MAIN_GUARD)
     if cut < 0 or src[cut + len(_MAIN_GUARD):].strip():
         return False
+    _patch_romfs_image(str(Path(script).resolve().parent.parent / 'dm' / 'tools'))
     mod = types.ModuleType('__main__')
     mod.__file__, mod.__builtins__ = script, __builtins__
     saved_main = sys.modules.get('__main__')
@@ -846,6 +892,9 @@ def smoke(args):
     pack_src = (Path(args['packer']) / 'scripts' / 'nxn_pack.py').read_text(encoding='utf-8')
     if pack_src.rstrip().rfind(_MAIN_GUARD) < 0 or 'def romfs_index_identity(' not in pack_src:
         return {'rc': 3, 'log': 'nxn_pack.py changed: the RomFS folder identity hook no longer applies'}
+    ri_src = (Path(args['packer']) / 'dm' / 'tools' / 'romfs_image.py').read_text(encoding='utf-8')
+    if 'def file_identity(' not in ri_src or 'def pack(' not in ri_src or 'def entries(' not in ri_src:
+        return {'rc': 3, 'log': 'romfs_image.py changed: the NSPiOS pack check hook no longer applies'}
     sc_dir = Path(args['packer']) / 'dm' / 'tools'
     if (sc_dir / 'shader_cache.py').is_file():
         sys.path.insert(0, str(sc_dir))
