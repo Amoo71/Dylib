@@ -196,7 +196,7 @@ enum ModStore {
     }
 
     /// MeloNX: aktive Mods nach Documents/mods/contents/<ID>/<Name> (Ryujinx liest romfs, exefs und cheats selbst).
-    static func syncMeloNX(_ entry: GameEntry) {
+    @MainActor static func syncMeloNX(_ entry: GameEntry) {
         guard let docs = MeloNX.shared.documents else { return }
         let fm = FileManager.default
         let dir = docs.appendingPathComponent("mods/contents/\(entry.titleID.lowercased())", isDirectory: true)

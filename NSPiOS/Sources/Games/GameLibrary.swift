@@ -135,12 +135,12 @@ final class GameLibrary: ObservableObject {
         return root.appendingPathComponent(uuid, isDirectory: true).appendingPathComponent("Documents", isDirectory: true)
     }
 
-    static func readPlist(_ url: URL) -> [String: Any]? {
+    nonisolated static func readPlist(_ url: URL) -> [String: Any]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     }
 
-    static func writePlist(_ dict: [String: Any], to url: URL) throws {
+    nonisolated static func writePlist(_ dict: [String: Any], to url: URL) throws {
         let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
         try data.write(to: url, options: .atomic)
     }
