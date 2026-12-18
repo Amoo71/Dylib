@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 import SwiftUI
 
 /// Was die Spiele vom System bekommen. NSPiOS läuft im selben Prozess wie die Spiele (LiveContainer):
