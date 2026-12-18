@@ -48,6 +48,8 @@ struct ModsSheet: View {
                 }
                 .listRowBackground(Theme.rowBackground)
 
+                CommunitySection(game: game, cheatsChanged: { reload() }, modsChanged: { reload(); dirty = true })
+
                 if needsRebuild {
                     Section {
                         Button {
