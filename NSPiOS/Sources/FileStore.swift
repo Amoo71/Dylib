@@ -293,6 +293,7 @@ final class FileStore: ObservableObject {
             let tidHex = String(format: "%016llX", tid)
             let library = GameLibrary.shared
             if let game = library.game(tidHex), game.isMeloNX {
+                if (game.version ?? 0) >= update.version { continue }
                 // MeloNX spielt Updates selbst ein: Datei eintragen, fertig
                 do {
                     try MeloNX.shared.addUpdate(titleID: tidHex, package: updateURL)
@@ -306,7 +307,7 @@ final class FileStore: ObservableObject {
                 continue
             }
             if let game = library.game(tidHex), (game.version ?? 0) >= update.version { continue }
-            let name = GameBuilder.profileIndex[tidHex]?.name ?? tidHex
+            let name = library.game(tidHex)?.name ?? GameBuilder.profileIndex[tidHex]?.name ?? tidHex
             let then: @MainActor @Sendable (URL) -> Void = { folder in
                 self.finishUpdate(tidHex: tidHex, folder: folder)
             }

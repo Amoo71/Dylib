@@ -5,6 +5,7 @@ struct GamesView: View {
     @EnvironmentObject private var store: FileStore
     @ObservedObject private var library = GameLibrary.shared
     @ObservedObject private var builder = GameBuilder.shared
+    @ObservedObject private var melonx = MeloNX.shared
 
     @State private var showAdd = false
     @State private var settingsFor: GameEntry?
@@ -85,10 +86,10 @@ struct GamesView: View {
                     .presentationDetents([.medium, .large])
             }
             .alert(L("MeloNX", "MeloNX"),
-                   isPresented: Binding(get: { MeloNX.shared.errorMessage != nil }, set: { if !$0 { MeloNX.shared.errorMessage = nil } })) {
+                   isPresented: Binding(get: { melonx.errorMessage != nil }, set: { if !$0 { melonx.errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(MeloNX.shared.errorMessage ?? "")
+                Text(melonx.errorMessage ?? "")
             }
             .sheet(item: $updateFor) { game in
                 AddGameSheet(programs: GameLibrary.availablePrograms(in: store.extractedDir).filter { $0.titleID == game.titleID },

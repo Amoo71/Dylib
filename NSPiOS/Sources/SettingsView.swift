@@ -472,6 +472,9 @@ struct MeloNXSection: View {
             }
         } header: {
             Text("MeloNX")
+                .alert("MeloNX", isPresented: Binding(get: { melonx.errorMessage != nil }, set: { if !$0 { melonx.errorMessage = nil } })) {
+                    Button("OK", role: .cancel) {}
+                } message: { Text(melonx.errorMessage ?? "") }
         } footer: {
             Text(L("Emulator for every game, straight from the NSP/XCI – no profile needed. Needs JIT (set a JIT method in LiveContainer, e.g. StikDebug) and your console's firmware.",
                    "Emulator für jedes Spiel, direkt aus dem NSP/XCI – kein Profil nötig. Braucht JIT (in LiveContainer eine JIT-Methode einrichten, z. B. StikDebug) und die Firmware deiner Konsole."))
