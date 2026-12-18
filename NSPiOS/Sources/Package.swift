@@ -151,6 +151,8 @@ enum PackageReader {
         var decrypt = false
         /// Entschlüsselte NCAs zusätzlich als Datei behalten.
         var keepNCA = false
+        /// Nur die Inhalte dieser DLCs (Titel-IDs, hex): kein Spiel, keine Container-Dateien – auch aus großen Kombi-Paketen.
+        var onlyDLC: [String]? = nil
         var keys: KeySet? = nil
     }
 
@@ -233,6 +235,10 @@ enum PackageReader {
             }
         }
 
+        if let only = options.onlyDLC {
+            let roots = Set(only.map { "romfs_\($0.lowercased())" })
+            jobs = jobs.filter { job in roots.contains(where: { job.path.lowercased().hasPrefix($0 + "/") }) }
+        }
         try run(jobs, fds: [inFD], destination: destination, cancel: cancel, progress: progress)
         return ExtractResult(fileCount: jobs.count, decryptedCount: decryptedNCAs.count, ncaCount: candidates.count, warnings: warnings)
     }
@@ -357,12 +363,21 @@ enum PackageReader {
         var usedPaths = Set<String>()
         var version: UInt32?
         var programIndex = 0
+        // Alle NCAs des Updates öffnen. Liegt das Basisspiel im selben Paket (XCI/NSP mit Spiel + Update), gehört dessen
+        // ungepatchtes Programm nicht zum Ergebnis: nur das Programm mit Update-Patch zählt
+        var updateNCAs: [(candidate: NCACandidate, header: NCAHeader)] = []
         for c in candidates(updateInfo, file: 1) {
-            let header: NCAHeader
             do {
-                header = try NCAReader.open(fd: fds[1], ncaOffset: c.offset, ncaSize: c.size, keys: keys, tickets: tickets)
+                updateNCAs.append((c, try NCAReader.open(fd: fds[1], ncaOffset: c.offset, ncaSize: c.size, keys: keys, tickets: tickets)))
             } catch {
                 warnings.append("\(c.name): \(error.localizedDescription)")
+            }
+        }
+        let patchedTitles = Set(updateNCAs.filter { $0.header.isProgram && $0.header.sections.contains { $0.section.isPatch } }
+                                    .map { $0.header.titleID & ~0x800 })
+        for (c, header) in updateNCAs {
+            if header.isProgram, patchedTitles.contains(header.titleID & ~0x800),
+               !header.sections.contains(where: { $0.section.isPatch }) {
                 continue
             }
             if c.name.lowercased().hasSuffix(".cnmt.nca") {

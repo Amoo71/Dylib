@@ -96,7 +96,7 @@ final class FileStore: ObservableObject {
         /// Ohne Basispaket: unveränderte Daten aus dem RomFS-Ordner des installierten Spiels.
         var installedRomFS: URL? = nil
         /// DLC: (Spiel-ID, DLC-ID) – Inhalt nach Games/<ID>/dlc/<DLC-ID>/romfs.
-        var dlc: (game: String, id: String)? = nil
+        var dlc: (game: String, ids: [String])? = nil
     }
 
     private var pending: [PendingExtraction] = []
@@ -289,12 +289,12 @@ final class FileStore: ObservableObject {
     private func applyUpdates(touching urls: [URL], metas: [URL: [ContentMeta.Info]]) {
         // DLC: Inhalt unter dem Spiel ablegen, Spiel neu bauen (oder beim Hinzufügen mitnehmen)
         for url in urls {
-            for dlc in (metas[url] ?? []) where dlc.isDLC {
-                let tidHex = String(format: "%016llX", dlc.baseTitleID)
-                let dlcHex = String(format: "%016llX", dlc.titleID)
+            let dlcs = (metas[url] ?? []).filter(\.isDLC)
+            for (base, group) in Dictionary(grouping: dlcs, by: \.baseTitleID) {
+                let tidHex = String(format: "%016llX", base)
                 let name = GameLibrary.shared.game(tidHex)?.name ?? GameBuilder.profileIndex[tidHex]?.name ?? tidHex
-                toast = L("DLC for \(name) – installing", "DLC für \(name) – wird eingespielt")
-                enqueueDLC(url, gameTitleID: tidHex, dlcTitleID: dlcHex)
+                toast = L("\(group.count) DLC for \(name) – installing", "\(group.count) DLC für \(name) – wird eingespielt")
+                enqueueDLC(url, gameTitleID: tidHex, dlcTitleIDs: group.map { String(format: "%016llX", $0.titleID) })
             }
         }
 
@@ -475,13 +475,14 @@ final class FileStore: ObservableObject {
     }
 
     /// DLC-Paket entpacken und beim Spiel ablegen; danach wird das Spiel neu gebaut.
-    func enqueueDLC(_ url: URL, gameTitleID: String, dlcTitleID: String) {
-        guard keyCount > 0 else { return }
+    func enqueueDLC(_ url: URL, gameTitleID: String, dlcTitleIDs: [String]) {
+        guard keyCount > 0, !dlcTitleIDs.isEmpty else { return }
         var options = PackageReader.ExtractOptions()
         options.decrypt = true
         options.partition = "secure"
+        options.onlyDLC = dlcTitleIDs
         pending.append(PendingExtraction(source: url, securityScoped: false, deleteSource: false, options: options,
-                                         dlc: (gameTitleID, dlcTitleID)))
+                                         dlc: (gameTitleID, dlcTitleIDs)))
         queuedCount = pending.count
         startNextIfIdle()
     }
@@ -530,7 +531,7 @@ final class FileStore: ObservableObject {
             return
         }
         if let dlc = next.dlc {
-            startDLCJob(next, game: dlc.game, id: dlc.id, flag: flag)
+            startDLCJob(next, game: dlc.game, ids: dlc.ids, flag: flag)
             return
         }
 
@@ -577,10 +578,9 @@ final class FileStore: ObservableObject {
         }
     }
 
-    private func startDLCJob(_ next: PendingExtraction, game: String, id: String, flag: CancelFlag) {
+    private func startDLCJob(_ next: PendingExtraction, game: String, ids: [String], flag: CancelFlag) {
         let source = next.source
         let partURL = extractedDir.appendingPathComponent(".dlc-\(UUID().uuidString).part", isDirectory: true)
-        let target = GameBuilder.dlcRoot(game).appendingPathComponent(id, isDirectory: true)
         let baseOptions = next.options
 
         Task.detached(priority: .userInitiated) {
@@ -590,27 +590,32 @@ final class FileStore: ObservableObject {
             }
             let fm = FileManager.default
             let outcome: Result<PackageReader.ExtractResult, Error>
+            var placed = 0
             do {
                 guard let keys = KeyStore.load() else { throw NCAError.missingKey("header_key") }
                 options.keys = keys
                 let result = try PackageReader.extract(source, to: partURL, options: options, cancel: flag, progress: report)
-                // Data-NCA → romfs_<DLC-ID>
+                // Je DLC: romfs_<DLC-ID> → Games/<ID>/dlc/<DLC-ID>/romfs
                 let children = (try? fm.contentsOfDirectory(at: partURL, includingPropertiesForKeys: nil)) ?? []
-                guard let romfs = children.first(where: { $0.lastPathComponent.lowercased() == "romfs_\(id.lowercased())" })
-                        ?? children.first(where: { $0.lastPathComponent.lowercased().hasPrefix("romfs") }) else {
+                for id in ids {
+                    guard let romfs = children.first(where: { $0.lastPathComponent.lowercased() == "romfs_\(id.lowercased())" }) else { continue }
+                    let target = GameBuilder.dlcRoot(game).appendingPathComponent(id, isDirectory: true)
+                    try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                    let destination = target.appendingPathComponent("romfs", isDirectory: true)
+                    if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+                    try fm.moveItem(at: romfs, to: destination)
+                    placed += 1
+                }
+                try? fm.removeItem(at: partURL)
+                guard placed > 0 else {
                     throw PackageError.corruptHeader(([L("No DLC content found.", "Kein DLC-Inhalt gefunden.")] + result.warnings).joined(separator: "\n\n"))
                 }
-                try fm.createDirectory(at: target, withIntermediateDirectories: true)
-                let destination = target.appendingPathComponent("romfs", isDirectory: true)
-                if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-                try fm.moveItem(at: romfs, to: destination)
-                try? fm.removeItem(at: partURL)
                 outcome = .success(result)
             } catch {
                 try? fm.removeItem(at: partURL)
                 outcome = .failure(error)
             }
-            await self.finishJob(name: source.lastPathComponent, folder: "DLC \(id)", outcome: outcome)
+            await self.finishJob(name: source.lastPathComponent, folder: "\(placed) DLC", outcome: outcome)
             if case .success = outcome {
                 await MainActor.run { GameLibrary.shared.scheduleRebuild(game) }
             }
