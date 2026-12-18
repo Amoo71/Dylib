@@ -222,10 +222,113 @@ def _install():
     subprocess.check_call = lambda *a, **k: _run(*a, check=True, **k).returncode
     subprocess.check_output = lambda *a, **k: _run(*a, check=True, stdout=subprocess.PIPE, **k).stdout
 
-    class _NoPopen:
-        def __init__(self, cmd, *a, **k):
-            raise FileNotFoundError(f'NSPiOS: no external programs on iOS ({cmd[0] if cmd else "?"})')
-    subprocess.Popen = _NoPopen
+    subprocess.Popen = _InProcessPopen
+
+    # concurrent.futures.process lässt sich ohne _multiprocessing nicht laden; Skripte fangen aber
+    # cf.process.BrokenProcessPool (dmsh_build.py). Ein kleines Ersatzmodul mit diesem Namen genügt.
+    import types
+    proc_mod = types.ModuleType('concurrent.futures.process')
+    proc_mod.BrokenProcessPool = type('BrokenProcessPool', (cf.BrokenExecutor,), {})
+    proc_mod.ProcessPoolExecutor = ThreadPoolAsProcessPool
+    sys.modules['concurrent.futures.process'] = proc_mod
+    cf.process = proc_mod
+
+
+class _InProcessPopen:
+    """subprocess.Popen ohne Prozess: der Befehl läuft beim ersten communicate()/wait()/Lesen über _run
+    (Python-Skripte im Interpreter, spirv-cross und dmsh_xlate nativ, kleine Unix-Befehle nachgebildet)."""
+
+    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
+                 close_fds=True, shell=False, cwd=None, env=None, universal_newlines=None, startupinfo=None,
+                 creationflags=0, restore_signals=True, start_new_session=False, pass_fds=(), *, text=None,
+                 encoding=None, errors=None, **_):
+        self.args = args
+        self._kw = dict(stdin=stdin, stdout=stdout, stderr=stderr, cwd=cwd, env=env, text=text, encoding=encoding,
+                        errors=errors, universal_newlines=universal_newlines)
+        self._text = bool(text or encoding or errors or universal_newlines)
+        self.returncode = None
+        self.pid = os.getpid()
+        self._out = self._err = None
+        self._input = b'' if not self._text else ''
+        # stdin=PIPE: was geschrieben wird, geht beim Ausführen als input hinein
+        self.stdin = self._Writer(self) if stdin == subprocess.PIPE else None
+        if not argv_ok(args):
+            raise FileNotFoundError('NSPiOS: empty command')
+        prog = _argv(args)[0]
+        base = os.path.basename(prog).lower()
+        if not (prog == sys.executable or base.startswith('python') or prog == SPIRV
+                or base in ('dmsh_xlate', 'dmsh_xlate.exe', 'spirv-cross', 'spirv-cross.exe')
+                or base in ('zstd', 'zstd.exe', 'unzstd', 'zstdcat', 'cp', 'xattr', 'sysctl', 'which', 'uname', 'true', 'false', 'ln')):
+            raise FileNotFoundError(f'NSPiOS: the program {prog!r} is not available on iOS')
+
+    class _Writer:
+        def __init__(self, owner): self.owner = owner
+        def write(self, data): self.owner._input += data; return len(data)
+        def flush(self): pass
+        def close(self): pass
+
+    def _execute(self):
+        if self.returncode is not None:
+            return
+        kw = dict(self._kw)
+        kw.pop('stdin', None)
+        r = _run(self.args, input=self._input or None, **kw)
+        self.returncode = r.returncode
+        self._out, self._err = r.stdout, r.stderr
+
+    def communicate(self, input=None, timeout=None):
+        if input:
+            self._input += input
+        self._execute()
+        return self._out, self._err
+
+    def wait(self, timeout=None):
+        self._execute()
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def _stream(self, data):
+        import io
+        if data is None:
+            return None
+        return io.StringIO(data) if isinstance(data, str) else io.BytesIO(data)
+
+    @property
+    def stdout(self):
+        if self._kw.get('stdout') != subprocess.PIPE:
+            return None
+        self._execute()
+        return self._stream(self._out)
+
+    @property
+    def stderr(self):
+        if self._kw.get('stderr') != subprocess.PIPE:
+            return None
+        self._execute()
+        return self._stream(self._err)
+
+    def kill(self):
+        if self.returncode is None:
+            self.returncode = -9
+
+    terminate = kill
+
+    def send_signal(self, sig):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.returncode is None and not exc[0]:
+            self._execute()
+        return False
+
+
+def argv_ok(cmd):
+    return bool(cmd) if isinstance(cmd, (list, tuple)) else bool(str(cmd).strip())
 
 
 def _argv(cmd):
