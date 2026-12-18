@@ -183,6 +183,18 @@ enum ModStore {
         list(tid).filter(\.enabled).map { root(tid).appendingPathComponent($0.name, isDirectory: true) }
     }
 
+    /// romfs-Ordner aktiver Mods, für DM_ROMFS_OVERLAY: nxnative liest beim Start zuerst dort (erster Mod gewinnt),
+    /// sonst aus dem RomFS des Spiels – romfs-Mods brauchen so keinen Neubau.
+    static func romfsOverlays(_ tid: String) -> [URL] {
+        enabled(tid).map { $0.appendingPathComponent("romfs", isDirectory: true) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Hat der Mod Code-Patches (die müssen weiter ins Spiel eingebaut werden)?
+    static func hasCodePatches(_ tid: String, _ name: String) -> Bool {
+        !files(in: root(tid).appendingPathComponent(name, isDirectory: true).appendingPathComponent("exefs"), where: isPatch).isEmpty
+    }
+
     /// Hardlink-Kopie eines Ordners (Mods belegen keinen doppelten Speicher).
     static func linkTree(_ source: URL, to target: URL) throws {
         let fm = FileManager.default
@@ -220,11 +232,12 @@ enum ModStore {
         }
     }
 
-    /// nxnative: Programm mit aktiven romfs-Mods und Code-Patches (Ordner unter <Games>/<ID>/modded, Hardlinks).
-    /// Ohne solche Mods bleibt das Programm unverändert.
+    /// nxnative: Programm mit aktiven Code-Patches (Ordner unter <Games>/<ID>/modded, Hardlinks). romfs-Mods werden nicht
+    /// mehr eingebaut: die lädt das Spiel beim Start über DM_ROMFS_OVERLAY (env.txt) – an/aus ohne Neubau.
+    /// Ohne Code-Patches bleibt das Programm unverändert.
     static func applyForBuild(_ program: GameProgram) async throws -> (program: GameProgram, report: String?) {
         let mods = enabled(program.titleID)
-        let layers = mods.map { $0.appendingPathComponent("romfs") }.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let layers: [URL] = []
         let patches = mods.flatMap { files(in: $0.appendingPathComponent("exefs"), where: isPatch) }
         let out = GameBuilder.gamesRoot.appendingPathComponent(program.titleID, isDirectory: true).appendingPathComponent("modded", isDirectory: true)
         try? FileManager.default.removeItem(at: out)

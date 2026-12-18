@@ -26,11 +26,17 @@ struct GameProgram: Identifiable, Hashable, Sendable {
                  "Profil ist für Update \(wanted) gemacht, deine Dateien: \(have). Nutze „Mit Update entpacken …“ beim Basisspiel, sonst kann die Grafik kaputt sein.")
     }
 
+    /// Titel-ID des echten nxnative-Profils: die eigene, sonst die eines Profils, das genau diesen main-Build registriert
+    /// (dieselbe Version unter anderer Titel-ID, z. B. eine andere Region – der Packer packt sie mit diesem Profil).
+    var profileTitleID: String? {
+        if GameBuilder.profileIndex[titleID] != nil { return titleID }
+        return GameBuilder.mainBuildID(exefs: exefs).flatMap { GameBuilder.buildIndex[$0] }
+    }
     /// Echtes Profil (Index), sonst ein vorläufiges, das NSPiOS aus den Spieldateien erzeugt hat.
-    var profile: GameProfileInfo? { GameBuilder.profileIndex[titleID] ?? GameBuilder.provisionalInfo(titleID) }
+    var profile: GameProfileInfo? { profileTitleID.flatMap { GameBuilder.profileIndex[$0] } ?? GameBuilder.provisionalInfo(titleID) }
     var name: String { profile.flatMap { $0.name.isEmpty || $0.name == titleID ? nil : $0.name } ?? GameBuilder.controlName(exefs.deletingLastPathComponent()) ?? titleID }
     /// Ohne echtes Profil: experimentell (vorläufiges Profil aus den Dateien).
-    var isExperimental: Bool { GameBuilder.profileIndex[titleID] == nil }
+    var isExperimental: Bool { profileTitleID == nil }
     var isSupported: Bool { profile == nil || profile?.status == "ok" || profile?.status == "provisional" }
     /// Grafikweg „vulkan-capture“: das Spiel erzeugt seine Shader erst beim Laufen (Aufnahme nötig).
     var needsCapture: Bool { profile?.route == "vulkan-capture" }
@@ -56,6 +62,8 @@ struct GameProfileInfo: Sendable {
     var versionName: String = ""
     /// Versionen, aus denen die Shader-Tabellen stammen – alle müssen beim Packen da sein (meist nur `version`).
     var shaderVersions: [UInt32] = []
+    /// Build-IDs von main, die das Profil registriert (Kleinbuchstaben, 32 Hex-Ziffern).
+    var mainBuilds: [String] = []
 }
 
 enum GameBuilderError: LocalizedError {
@@ -107,10 +115,37 @@ final class GameBuilder: ObservableObject {
             index[f[0].uppercased()] = GameProfileInfo(name: f[1], route: f[2], status: f[3],
                                                        version: f.count > 4 ? UInt32(f[4]) ?? 0 : 0,
                                                        versionName: f.count > 5 ? f[5] : "",
-                                                       shaderVersions: f.count > 6 ? f[6].split(separator: " ").compactMap { UInt32($0) } : [])
+                                                       shaderVersions: f.count > 6 ? f[6].split(separator: " ").compactMap { UInt32($0) } : [],
+                                                       mainBuilds: f.count > 7 ? f[7].split(separator: " ").map { $0.lowercased() } : [])
         }
         return index
     }()
+
+    /// main-Build-ID → Titel-ID des Profils, das sie registriert.
+    nonisolated static let buildIndex: [String: String] = {
+        var index: [String: String] = [:]
+        for (tid, info) in profileIndex.sorted(by: { $0.key < $1.key }) {
+            for bid in info.mainBuilds where index[bid] == nil { index[bid] = tid }
+        }
+        return index
+    }()
+
+    private nonisolated static let buildIDCache = NSCache<NSString, NSString>()
+
+    /// Build-ID des Hauptprogramms (NSO-Header 0x40, 16 Bytes, wie der Packer sie liest).
+    nonisolated static func mainBuildID(exefs: URL) -> String? {
+        let key = exefs.path as NSString
+        if let hit = buildIDCache.object(forKey: key) { return hit.length == 0 ? nil : hit as String }
+        var id = ""
+        if let handle = try? FileHandle(forReadingFrom: exefs.appendingPathComponent("main")) {
+            defer { try? handle.close() }
+            if let head = try? handle.read(upToCount: 0x50), head.count == 0x50, head.prefix(4) == Data("NSO0".utf8) {
+                id = head[0x40..<0x50].map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        buildIDCache.setObject(id as NSString, forKey: key)
+        return id.isEmpty ? nil : id
+    }
 
     // MARK: - Vorläufige Profile (Spiele ohne nxnative-Profil)
 
@@ -133,7 +168,7 @@ final class GameBuilder: ObservableObject {
 
     /// Legt für ein Spiel ohne Profil ein vorläufiges an (profile_guess.py) – oder meldet, warum es nicht geht.
     func prepareProvisional(_ program: GameProgram) async throws {
-        guard Self.profileIndex[program.titleID] == nil else { return }
+        guard program.profileTitleID == nil else { return }
         if FileManager.default.fileExists(atPath: Self.packerPath.appendingPathComponent("dm/games/\(program.titleID)/game.tsv").path),
            Self.provisionalInfo(program.titleID)?.status == "provisional" { return }
         progress = L("Analysing the game files …", "Analysiere die Spieldateien …")
@@ -325,8 +360,15 @@ final class GameBuilder: ObservableObject {
         let shell = try await ensureShell()
         progress = L("Preparing packer …", "Bereite Packer vor …")
         let packer = try await ensurePacker()
-        if Self.profileIndex[program.titleID] != nil {
-            try await ensureProfile(program.titleID)
+        let fm0 = FileManager.default
+        if let profileID = program.profileTitleID {
+            try await ensureProfile(profileID)
+            if profileID != program.titleID {
+                // Andere Titel-ID, gleicher Build: der Packer findet das Profil über die Build-ID (same_build). Ein früher
+                // erzeugtes vorläufiges Profil unter der eigenen ID würde das verdecken.
+                let own = packer.appendingPathComponent("dm/games/\(program.titleID)", isDirectory: true)
+                if fm0.fileExists(atPath: own.appendingPathComponent("NSPIOS_PROVISIONAL").path) { try? fm0.removeItem(at: own) }
+            }
         } else {
             try await prepareProvisional(program)   // Spiel ohne Profil: vorläufiges aus den Dateien
         }

@@ -107,6 +107,34 @@ class ThreadPoolAsMPPool:
         self.terminate()   # wie multiprocessing.Pool: __exit__ beendet den Pool
 
 
+_clonefile = None
+
+
+def _clone(src, dst):
+    """APFS clonefile(2) für eine reguläre Datei (iOS/macOS); False, wenn es nicht geht (dann wird normal kopiert)."""
+    global _clonefile
+    if _clonefile is None:
+        try:
+            import ctypes
+            fn = ctypes.CDLL(None, use_errno=True).clonefile
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+            fn.restype = ctypes.c_int
+            _clonefile = fn
+        except (OSError, AttributeError):
+            _clonefile = False
+    if not _clonefile:
+        return False
+    try:
+        real = os.path.realpath(src)
+        if not os.path.isfile(real) or os.path.isdir(dst):
+            return False
+        if os.path.lexists(dst):
+            os.remove(dst)
+        return _clonefile(os.fsencode(real), os.fsencode(dst), 0) == 0
+    except OSError:
+        return False
+
+
 def _make_spirv_stub():
     """Platzhalterdatei für spirv-cross: Werkzeug-Prüfungen (which, Fingerabdruck per Datei-Hash) brauchen eine echte
     Datei. Ausgeführt wird sie nie – Aufrufe dieses Pfads leitet _run in NSPiOSNative.framework um."""
@@ -196,8 +224,24 @@ def _install():
                 return target
             except OSError:
                 pass
+        # Sonst: APFS-Klon (sofort, kein doppelter Speicher, Kopie-bei-Änderung – also sicher für alles)
+        target = os.path.join(dst, os.path.basename(s)) if os.path.isdir(dst) else os.fspath(dst)
+        if _clone(s, target):
+            try:
+                shutil.copystat(s, target, follow_symlinks=follow_symlinks)
+            except OSError:
+                pass
+            return target
         return real_copy2(src, dst, follow_symlinks=follow_symlinks)
     shutil.copy2 = link_or_copy2
+
+    real_copyfile = shutil.copyfile
+
+    def clone_copyfile(src, dst, *, follow_symlinks=True):
+        if _clone(os.fspath(src), os.fspath(dst)):
+            return dst
+        return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+    shutil.copyfile = clone_copyfile
 
     # copytree bindet copy2 schon als Standardwert beim Definieren – dort ebenfalls umleiten
     real_copytree = shutil.copytree

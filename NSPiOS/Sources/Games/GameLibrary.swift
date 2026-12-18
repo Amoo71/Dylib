@@ -589,6 +589,29 @@ final class GameLibrary: ObservableObject {
 
     // MARK: - Einstellungen (Documents/env.txt des Spiels)
 
+    /// Ordner mit einem Unterordner pro DLC-Index (Verweise auf die entpackten DLC); nil ohne DLC.
+    private func runtimeAOC(_ titleID: String) -> URL? {
+        let ids = GameBuilder.dlcIDs(titleID)
+        guard !ids.isEmpty, let game = UInt64(titleID, radix: 16) else { return nil }
+        let fm = FileManager.default
+        let dir = GameBuilder.gamesRoot.appendingPathComponent(titleID, isDirectory: true).appendingPathComponent("aoc", isDirectory: true)
+        try? fm.removeItem(at: dir)
+        guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return nil }
+        var any = false
+        for id in ids {
+            guard let tid = UInt64(id, radix: 16), tid > game + 0x1000 else { continue }
+            let link = dir.appendingPathComponent(String(tid - game - 0x1000))
+            if (try? fm.createSymbolicLink(at: link, withDestinationURL: GameBuilder.dlcRoot(titleID).appendingPathComponent("\(id)/romfs"))) != nil { any = true }
+        }
+        return any ? dir : nil
+    }
+
+    /// Mods an/aus: env.txt (romfs-Overlay) und Cheats sofort aktualisieren – gilt beim nächsten Spielstart.
+    func applyModsWithoutRebuild(_ entry: GameEntry) {
+        try? writeEnvironment(entry)
+        ModStore.syncCheats(entry, documents: documents(entry))
+    }
+
     func updateSettings(_ entry: GameEntry, _ settings: [String: String]) {
         var entry = entry
         entry.settings = settings.filter { !$0.value.isEmpty }
@@ -610,6 +633,13 @@ final class GameLibrary: ObservableObject {
                 values[String(key.dropFirst(Self.tvPrefix.count))] = value
             }
         }
+        // romfs-Mods zur Laufzeit (kein Neubau): aktive Mod-Ordner vor dem RomFS des Spiels
+        let overlays = ModStore.romfsOverlays(entry.titleID).map(\.path)
+        if !overlays.isEmpty, values["DM_ROMFS_OVERLAY"] == nil {
+            values["DM_ROMFS_OVERLAY"] = overlays.joined(separator: ":")
+        }
+        // DLC zur Laufzeit: <Index>/ → romfs des DLC (Index = DLC-ID − Spiel-ID − 0x1000), auch ohne Neubau
+        if values["DM_AOC_DIR"] == nil, let aoc = runtimeAOC(entry.titleID) { values["DM_AOC_DIR"] = aoc.path }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,
         // die erst später im Spiel entstehen (Neubau übernimmt sie dann).

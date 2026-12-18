@@ -459,119 +459,147 @@ enum PackageReader {
             try fm.createDirectory(at: destination.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
         }
 
-        let buffer = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 16_384)
-        defer { buffer.deallocate() }
-        let plain = UnsafeMutableRawPointer.allocate(byteCount: bufferSize, alignment: 16_384)
-        defer { plain.deallocate() }
+        // Dateien vorab anlegen (volle Größe), dann parallel füllen: kleine Dateien je ein Stück, große in 32-MB-Stücken.
+        // Alle Leser sind zustandslos bzw. gesperrt (AES-CTR pro Stück, LZ4-Cache mit Lock) – so arbeiten alle Kerne.
+        for job in jobs {
+            let outPath = destination.appendingPathComponent(job.path, isDirectory: false).path
+            let fd = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+            guard fd >= 0 else { throw posixError() }
+            if job.size > 0, ftruncate(fd, off_t(job.size)) != 0 { let e = posixError(); close(fd); throw e }
+            close(fd)
+        }
 
+        struct Piece { let job: Int; let offset: UInt64; let count: UInt64 }
+        let pieceSize: UInt64 = 32 << 20
+        var pieces: [Piece] = []
+        pieces.reserveCapacity(jobs.count)
+        for (i, job) in jobs.enumerated() {
+            var o: UInt64 = 0
+            repeat {
+                let n = min(pieceSize, job.size - o)
+                pieces.append(Piece(job: i, offset: o, count: n))
+                o += n
+            } while o < job.size
+        }
+        // Große Stücke zuerst: am Ende wartet kein Kern auf eine einzelne große Datei
+        pieces.sort { $0.count > $1.count }
+
+        let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 6))
+        let chunkSize = 4 << 20
+        let state = NSLock()
+        var next = 0
         var done: UInt64 = 0
         var lastTick: UInt64 = 0
+        var failure: Error?
         progress(0, totalBytes, jobs.first?.path ?? "")
 
-        for job in jobs {
-            if cancel.isCancelled { throw PackageError.cancelled }
-            let inFD = fds[job.file]
-
-            let outPath = destination.appendingPathComponent(job.path, isDirectory: false).path
-            let outFD = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
-            guard outFD >= 0 else { throw posixError() }
-            defer { close(outFD) }
-
-            let stream: ((UInt64, UnsafeMutableRawPointer, Int) throws -> Void)?
-            switch job.source {
-            case .patched(let patched, _):
-                stream = { try patched.read(fds: fds, at: $0, into: $1, count: $2) }
-            case .compressed(let compressed, _):
-                let file = job.file
-                stream = { try compressed.read(fds: fds, file: file, at: $0, into: $1, count: $2) }
-            default:
-                stream = nil
-            }
-            if let stream {
-                let start = Self.streamStart(job.source)
-                // Basisspiel + Update bzw. komprimierte Section: blockweise aus dem zusammengesetzten Strom
-                var position = start
-                var remaining = job.size
-                while remaining > 0 {
-                    if cancel.isCancelled { throw PackageError.cancelled }
-                    let chunk = Int(min(UInt64(bufferSize), remaining))
-                    try stream(position, plain, chunk)
-                    try writeAll(outFD, plain, chunk)
-                    position += UInt64(chunk)
-                    remaining -= UInt64(chunk)
-                    done += UInt64(chunk)
-                    let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-                    if now &- lastTick >= 80_000_000 {
-                        lastTick = now
-                        progress(done, totalBytes, job.path)
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in
+            let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunkSize + 16, alignment: 16_384)
+            defer { buffer.deallocate() }
+            let plain = UnsafeMutableRawPointer.allocate(byteCount: chunkSize + 16, alignment: 16_384)
+            defer { plain.deallocate() }
+            while true {
+                state.lock()
+                if failure != nil || cancel.isCancelled || next >= pieces.count {
+                    if failure == nil, cancel.isCancelled { failure = PackageError.cancelled }
+                    state.unlock(); return
+                }
+                let piece = pieces[next]
+                next += 1
+                state.unlock()
+                do {
+                    try copyPiece(jobs[piece.job], from: piece.offset, count: piece.count, fds: fds, destination: destination,
+                                  buffer: buffer, plain: plain, chunkSize: chunkSize, cancel: cancel) { n in
+                        state.lock()
+                        done += n
+                        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                        if now &- lastTick >= 80_000_000 {   // max. ~12 UI-Updates pro Sekunde
+                            lastTick = now
+                            progress(done, totalBytes, jobs[piece.job].path)
+                        }
+                        state.unlock()
                     }
-                }
-                continue
-            }
-
-            // Lese-Startposition, ggf. CTR-Stream und zu überspringende Bytes (16-Byte-Ausrichtung)
-            var readOffset: UInt64
-            var skip = 0
-            var ctr: AESCTR?
-            switch job.source {
-            case .raw(let offset):
-                readOffset = offset
-            case .patched, .compressed:
-                continue
-            case .section(let section, let offset):
-                guard offset &+ job.size <= section.size else { throw PackageError.truncated }
-                let absolute = section.offset + offset
-                let aligned = section.encrypted ? absolute & ~UInt64(15) : absolute
-                skip = Int(absolute - aligned)
-                readOffset = section.ncaOffset + aligned
-                if section.encrypted {
-                    ctr = try AESCTR(key: section.key, iv: section.iv(atNCAOffset: aligned))
-                }
-            }
-
-            var remaining = job.size
-            while remaining > 0 {
-                if cancel.isCancelled { throw PackageError.cancelled }
-
-                let want = Int(min(UInt64(bufferSize), UInt64(skip) + remaining))
-                let got = pread(inFD, buffer, want, off_t(readOffset))
-                if got < 0 {
-                    if errno == EINTR { continue }
-                    throw posixError()
-                }
-                if got <= skip { throw PackageError.truncated }
-
-                let data: UnsafeMutableRawPointer
-                if let ctr {
-                    try ctr.process(buffer, plain, count: got)
-                    data = plain
-                } else {
-                    data = buffer
-                }
-
-                let usable = min(got - skip, Int(min(remaining, UInt64(Int.max))))
-                try writeAll(outFD, data + skip, usable)
-
-                readOffset += UInt64(got)
-                remaining -= UInt64(usable)
-                done += UInt64(usable)
-                skip = 0
-
-                // max. ~12 UI-Updates pro Sekunde
-                let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-                if now &- lastTick >= 80_000_000 {
-                    lastTick = now
-                    progress(done, totalBytes, job.path)
+                } catch {
+                    state.lock()
+                    if failure == nil { failure = error }
+                    state.unlock()
+                    return
                 }
             }
         }
+        if let failure { throw failure }
         progress(totalBytes, totalBytes, "")
     }
 
-    private static func streamStart(_ source: CopyJob.Source) -> UInt64 {
-        switch source {
-        case .patched(_, let start), .compressed(_, let start): return start
-        case .raw(let start), .section(_, let start): return start
+    /// Ein Stück einer Datei: `count` Bytes ab `start` (innerhalb der Datei) lesen, ggf. entschlüsseln, an die Stelle schreiben.
+    private static func copyPiece(_ job: CopyJob, from start: UInt64, count: UInt64, fds: [Int32], destination: URL,
+                                  buffer: UnsafeMutableRawPointer, plain: UnsafeMutableRawPointer, chunkSize: Int,
+                                  cancel: CancelFlag, advanced: (UInt64) -> Void) throws {
+        guard count > 0 else { return }
+        let outFD = open(destination.appendingPathComponent(job.path, isDirectory: false).path, O_WRONLY)
+        guard outFD >= 0 else { throw posixError() }
+        defer { close(outFD) }
+        let inFD = fds[job.file]
+
+        var position = start          // Position in der Ausgabedatei
+        var remaining = count
+        while remaining > 0 {
+            if cancel.isCancelled { throw PackageError.cancelled }
+            let n = Int(min(UInt64(chunkSize), remaining))
+            let data: UnsafeMutableRawPointer
+            switch job.source {
+            case .patched(let patched, let base):
+                try patched.read(fds: fds, at: base + position, into: plain, count: n)
+                data = plain
+            case .compressed(let compressed, let base):
+                try compressed.read(fds: fds, file: job.file, at: base + position, into: plain, count: n)
+                data = plain
+            case .raw(let offset):
+                try readExactly(inFD, buffer, n, offset + position)
+                data = buffer
+            case .section(let section, let offset):
+                guard offset &+ job.size <= section.size else { throw PackageError.truncated }
+                let absolute = section.offset + offset + position
+                let aligned = section.encrypted ? absolute & ~UInt64(15) : absolute
+                let skip = Int(absolute - aligned)
+                try readExactly(inFD, buffer, skip + n, section.ncaOffset + aligned)
+                if section.encrypted {
+                    let ctr = try AESCTR(key: section.key, iv: section.iv(atNCAOffset: aligned))
+                    try ctr.process(buffer, plain, count: skip + n)
+                    data = plain + skip
+                } else {
+                    data = buffer + skip
+                }
+            }
+            try pwriteAll(outFD, data, n, position)
+            position += UInt64(n)
+            remaining -= UInt64(n)
+            advanced(UInt64(n))
+        }
+    }
+
+    private static func readExactly(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int, _ offset: UInt64) throws {
+        var got = 0
+        while got < count {
+            let n = pread(fd, buffer + got, count - got, off_t(offset + UInt64(got)))
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw posixError()
+            }
+            if n == 0 { throw PackageError.truncated }
+            got += n
+        }
+    }
+
+    private static func pwriteAll(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int, _ offset: UInt64) throws {
+        var written = 0
+        while written < count {
+            let n = pwrite(fd, buffer + written, count - written, off_t(offset + UInt64(written)))
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw posixError()
+            }
+            written += n
         }
     }
 

@@ -2,7 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Mods eines Spiels: importieren (ZIP, Ordner, .pchtxt/.ips, Cheat-.txt), an/aus, löschen.
-/// nxnative: romfs/Code-Patches brauchen einen Neubau (Code ist signiert), Cheats gelten beim nächsten Start.
+/// nxnative: romfs-Mods und Cheats gelten beim nächsten Start (romfs über DM_ROMFS_OVERLAY), nur Code-Patches
+/// brauchen einen Neubau (Code ist signiert).
 struct ModsSheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
@@ -28,7 +29,7 @@ struct ModsSheet: View {
                     ForEach(mods) { mod in
                         Toggle(isOn: Binding(
                             get: { mod.enabled },
-                            set: { ModStore.setEnabled(game.titleID, mod.name, $0); reload(); dirty = true }
+                            set: { ModStore.setEnabled(game.titleID, mod.name, $0); changed(mod.name) }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(mod.name).font(.body.weight(.medium)).lineLimit(2)
@@ -38,17 +39,18 @@ struct ModsSheet: View {
                         .tint(Theme.accent)
                         .swipeActions {
                             Button(role: .destructive) {
-                                ModStore.delete(game.titleID, mod.name); reload(); dirty = true
+                                let code = ModStore.hasCodePatches(game.titleID, mod.name)
+                                ModStore.delete(game.titleID, mod.name); changed(nil, code: code)
                             } label: { Label(L("Delete", "Löschen"), systemImage: "trash") }
                         }
                     }
                 } footer: {
-                    Text(L("Code patches and romfs mods are built into the game (the code is signed on iPhone) – rebuild after changes. Cheats may only change data, not code; they apply at the next start.",
-                           "Code-Patches und romfs-Mods werden ins Spiel eingebaut (der Code ist auf dem iPhone signiert) – nach Änderungen neu bauen. Cheats dürfen nur Daten ändern, keinen Code; sie gelten beim nächsten Start."))
+                    Text(L("romfs mods (files, textures, add-ons) and cheats apply at the next start of the game – no rebuild. Only code patches (.pchtxt/.ips) are built into the game (the code is signed on iPhone).",
+                           "romfs-Mods (Dateien, Texturen, Add-ons) und Cheats gelten beim nächsten Spielstart – ohne Neubau. Nur Code-Patches (.pchtxt/.ips) werden ins Spiel eingebaut (der Code ist auf dem iPhone signiert)."))
                 }
                 .listRowBackground(Theme.rowBackground)
 
-                CommunitySection(game: game, cheatsChanged: { reload() }, modsChanged: { reload(); dirty = true })
+                CommunitySection(game: game, cheatsChanged: { changed(nil) }, modsChanged: { changed(nil, code: ModStore.list(game.titleID).contains { ModStore.hasCodePatches(game.titleID, $0.name) }) })
 
                 if needsRebuild {
                     Section {
@@ -56,7 +58,7 @@ struct ModsSheet: View {
                             Task { await library.rebuild(library.game(game.titleID) ?? game, recapture: false) }
                             dismiss()
                         } label: {
-                            Label(L("Rebuild with these mods", "Mit diesen Mods neu bauen"), systemImage: "arrow.triangle.2.circlepath")
+                            Label(L("Rebuild with these code patches", "Mit diesen Code-Patches neu bauen"), systemImage: "arrow.triangle.2.circlepath")
                         }
                         .disabled(builder.running)
                     }
@@ -82,7 +84,9 @@ struct ModsSheet: View {
                     do { try ModStore.importMod(game.titleID, from: url) } catch { failures.append("\(url.lastPathComponent): \(error.localizedDescription)") }
                 }
                 if !failures.isEmpty { error = failures.joined(separator: "\n\n") }
-                reload(); dirty = true
+                let before = Set(mods.map(\.name))
+                reload()
+                changed(nil, code: mods.contains { !before.contains($0.name) && ModStore.hasCodePatches(game.titleID, $0.name) })
             }
             .alert(L("Import failed", "Import fehlgeschlagen"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -92,4 +96,11 @@ struct ModsSheet: View {
     }
 
     private func reload() { mods = ModStore.list(game.titleID) }
+
+    /// Nach jeder Änderung: env.txt (romfs-Overlay) und Cheats sofort schreiben; Neubau nur bei Code-Patches.
+    private func changed(_ name: String?, code: Bool = false) {
+        reload()
+        library.applyModsWithoutRebuild(library.game(game.titleID) ?? game)
+        if code || name.map({ ModStore.hasCodePatches(game.titleID, $0) }) == true { dirty = true }
+    }
 }

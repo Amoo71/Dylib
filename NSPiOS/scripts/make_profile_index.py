@@ -35,7 +35,7 @@ def version_number(v):
     v = (v or '').strip().lstrip('vV')
     return int(v) if v.isdigit() else 0
 
-lines = ['# tid\tname\troute\tstatus\tversion\tversion_name\tshader_versions']
+lines = ['# tid\tname\troute\tstatus\tversion\tversion_name\tshader_versions\tmain_builds']
 for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
     r = rows(d / 'game.tsv')
     if (d / 'vk_capture.tsv').is_file():
@@ -59,6 +59,12 @@ for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
     if shown.lstrip('vV').isdigit(): shown = ''
     # Versionen, aus denen die Shader-Tabellen stammen: alle müssen beim Packen vorliegen (Wonder: v0 + v327680)
     shader_versions = ' '.join(str(version_number(v)) for v in r.get('shader_versions', '').split()) or str(ver)
-    lines.append(f'{d.name.upper()}\t{name}\t{route}\t{status}\t{ver}\t{shown}\t{shader_versions}')
+    # Build-IDs von main aus allen build-Zeilen: dieselbe Version unter anderer Titel-ID (andere Region) erkennt NSPiOS daran
+    mains = []
+    for line in (d / 'game.tsv').read_text(encoding='utf-8', errors='replace').splitlines():
+        f = line.split('\t')
+        if f and f[0].strip() == 'build':
+            mains += [x.split('=', 1)[1].strip().lower() for x in f[3:] if x.startswith('main=') and x.split('=', 1)[1].strip()]
+    lines.append(f'{d.name.upper()}\t{name}\t{route}\t{status}\t{ver}\t{shown}\t{shader_versions}\t{" ".join(dict.fromkeys(mains))}')
 out.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 print(f'profile index: {len(lines) - 1} games')

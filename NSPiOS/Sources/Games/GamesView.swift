@@ -420,32 +420,121 @@ struct GameSettingsSheet: View {
         var choices: [Choice] { pairs.map { Choice(value: $0.0, label: $0.1) } }
     }
 
-    private var options: [Option] {
+    private struct Group: Identifiable {
+        let title: String
+        let footer: String
+        let options: [Option]
+        var id: String { title }
+    }
+
+    /// Fertige Kombinationen (nxnative v59, settings.tsv): leer = Standard des Spiels.
+    private struct Preset: Identifiable {
+        let title: String
+        let subtitle: String
+        let icon: String
+        let values: [String: String]
+        var id: String { title }
+    }
+
+    private static let performanceKeys = ["DM_FPS_TARGET", "DM_VARIABLE_STEP", "DM_FRAMEGEN", "DM_DYNAMIC_RESOLUTION", "DM_RENDER_SCALE",
+                                          "DM_PRESENT_UPSCALE", "DM_UPSCALER", "DM_DISPLAY_RES", "DM_PRESENT_SNAP", "DM_FPS_HOLD",
+                                          "DM_NVN_ENC_THREAD", "DM_PSO_MTL4", "DM_PSO_PREBUILD", "DM_PSO_WARM_MAX", "DM_NVN_BARRIER",
+                                          "DM_FRAMEGEN_SCALE"]
+
+    private var presets: [Preset] {
+        [
+            Preset(title: L("Max FPS (heavy games)", "Max. FPS (schwere Spiele)"),
+                   subtitle: L("60 fps with variable step, dynamic & 75 % resolution, MetalFX, frame buffering",
+                               "60 fps mit variabler Bildrate, dynamischer & 75 %-Auflösung, MetalFX, Bildpuffer"),
+                   icon: "hare.fill",
+                   values: ["DM_FPS_TARGET": "60", "DM_VARIABLE_STEP": "1", "DM_DYNAMIC_RESOLUTION": "1", "DM_RENDER_SCALE": "0.75",
+                            "DM_PRESENT_UPSCALE": "metalfx", "DM_PRESENT_SNAP": "1", "DM_FPS_HOLD": "off", "DM_NVN_ENC_THREAD": "1",
+                            "DM_PSO_MTL4": "1", "DM_PSO_PREBUILD": "1", "DM_DISPLAY_RES": "720"]),
+            Preset(title: L("Smooth & cool", "Flüssig & kühl"),
+                   subtitle: L("30 fps + frame generation (shows 60), 75 % resolution – less heat",
+                               "30 fps + Frame-Generierung (zeigt 60), 75 % Auflösung – weniger Hitze"),
+                   icon: "leaf.fill",
+                   values: ["DM_FPS_TARGET": "30", "DM_FRAMEGEN": "1", "DM_FRAMEGEN_SCALE": "0.75", "DM_RENDER_SCALE": "0.75",
+                            "DM_DYNAMIC_RESOLUTION": "1", "DM_PRESENT_UPSCALE": "metalfx", "DM_NVN_ENC_THREAD": "1"]),
+            Preset(title: L("Quality", "Qualität"),
+                   subtitle: L("Full resolution, the game's own frame rate", "Volle Auflösung, Bildrate des Spiels"),
+                   icon: "sparkles",
+                   values: ["DM_RENDER_SCALE": "1.0", "DM_DYNAMIC_RESOLUTION": "0", "DM_PRESENT_UPSCALE": "off"]),
+            Preset(title: L("Tested defaults", "Getestete Standardwerte"),
+                   subtitle: L("Removes all performance changes", "Entfernt alle Leistungs-Änderungen"),
+                   icon: "arrow.uturn.backward", values: [:]),
+        ]
+    }
+
+    private var groups: [Group] {
         let on = L("On", "An"), off = L("Off", "Aus")
         return [
-            Option(key: "DM_OPMODE", title: L("Console mode", "Konsolenmodus"), icon: "tv",
-                   pairs: [("1", "Docked"), ("0", "Handheld")]),
-            Option(key: "DM_FPS_TARGET", title: L("Frame rate", "Bildrate"), icon: "speedometer",
-                   pairs: [("30", "30 fps"), ("60", "60 fps")]),
-            Option(key: "DM_RENDER_SCALE", title: L("Render scale", "Renderskala"), icon: "aspectratio",
-                   pairs: [("0.5", "50 %"), ("0.75", "75 %"), ("1.0", "100 %")]),
-            Option(key: "DM_PICTURE_FIT", title: L("Picture", "Bild"), icon: "rectangle.expand.vertical",
-                   pairs: [("fit", L("Fit (16:9)", "Einpassen (16:9)")), ("fill", L("Fill screen", "Füllen"))]),
-            Option(key: "DM_PRESENT_UPSCALE", title: L("Upscaling", "Hochskalieren"), icon: "wand.and.stars",
-                   pairs: [("off", "Standard"), ("metalfx", "MetalFX")]),
-            Option(key: "DM_SHOW_FPS", title: L("FPS counter", "FPS-Anzeige"), icon: "gauge.with.dots.needle.67percent",
-                   pairs: [("1", on), ("0", off)]),
-            Option(key: "DM_TOUCH_HAPTICS", title: L("Touch feedback", "Touch-Haptik"), icon: "hand.tap",
-                   pairs: [("1", on), ("0", off)]),
-            Option(key: "DM_RUMBLE", title: L("Rumble", "Vibration"), icon: "iphone.radiowaves.left.and.right",
-                   pairs: [("1", on), ("0", off)]),
-            Option(key: "DM_PSO_PREBUILD", title: L("Pipeline prebuild", "Pipelines vorbereiten"), icon: "bolt.horizontal",
-                   pairs: [("1", on), ("0", off)]),
-            Option(key: "DM_LAUNCHER", title: L("Settings screen at start", "Einstellungsbildschirm beim Start"), icon: "list.bullet.rectangle",
-                   pairs: [("1", L("Show", "Zeigen")), ("0", L("Skip", "Überspringen"))]),
-            Option(key: "DM_LANG", title: L("Game language", "Spielsprache"), icon: "globe",
-                   pairs: [("en", "English"), ("de", "Deutsch"), ("fr", "Français"), ("es", "Español"),
-                             ("it", "Italiano"), ("ja", "日本語")]),
+            Group(title: L("Frame rate", "Bildrate"),
+                  footer: L("Variable frame rate lets heavy scenes run between 30 and 60 fps. Frame generation shows 60 pictures while the game draws 30 (only with 30 fps). Options a game does not support are ignored.",
+                            "Variable Bildrate lässt schwere Szenen zwischen 30 und 60 fps laufen. Frame-Generierung zeigt 60 Bilder, während das Spiel 30 zeichnet (nur mit 30 fps). Was ein Spiel nicht kann, wird ignoriert."),
+                  options: [
+                Option(key: "DM_FPS_TARGET", title: L("Frame rate", "Bildrate"), icon: "speedometer",
+                       pairs: [("30", "30 fps"), ("40", "40 fps"), ("60", "60 fps"), ("120", "120 fps")]),
+                Option(key: "DM_VARIABLE_STEP", title: L("Variable frame rate", "Variable Bildrate"), icon: "waveform.path.ecg",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_FRAMEGEN", title: L("Frame generation", "Frame-Generierung"), icon: "square.stack.3d.forward.dottedline",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_FRAMEGEN_SCALE", title: L("Frame generation size", "Größe Frame-Generierung"), icon: "arrow.down.right.and.arrow.up.left",
+                       pairs: [("0.5", "50 %"), ("0.75", "75 %"), ("1.0", "100 %")]),
+                Option(key: "DM_FPS_HOLD", title: L("Hold frames when late", "Bilder bei Verspätung halten"), icon: "pause.circle",
+                       pairs: [("on", on), ("off", off)]),
+            ]),
+            Group(title: L("Resolution", "Auflösung"),
+                  footer: L("Lower render scale = more fps. MetalFX upscales the picture back to full size.",
+                            "Niedrigere Renderskala = mehr fps. MetalFX skaliert das Bild wieder auf volle Größe."),
+                  options: [
+                Option(key: "DM_OPMODE", title: L("Console mode", "Konsolenmodus"), icon: "tv",
+                       pairs: [("1", "Docked"), ("0", L("Handheld (faster)", "Handheld (schneller)"))]),
+                Option(key: "DM_RENDER_SCALE", title: L("Render scale", "Renderskala"), icon: "aspectratio",
+                       pairs: [("0.5", "50 %"), ("0.6", "60 %"), ("0.67", "67 %"), ("0.75", "75 %"), ("0.85", "85 %"), ("1.0", "100 %")]),
+                Option(key: "DM_DYNAMIC_RESOLUTION", title: L("Dynamic resolution", "Dynamische Auflösung"), icon: "arrow.up.and.down.and.arrow.left.and.right",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_DISPLAY_RES", title: L("Docked resolution", "Auflösung im Docked-Modus"), icon: "display",
+                       pairs: [("auto", L("Automatic", "Automatisch")), ("720", "720p"), ("1080", "1080p"), ("1440", "1440p"), ("2160", "4K")]),
+                Option(key: "DM_PRESENT_UPSCALE", title: L("Upscaling", "Hochskalieren"), icon: "wand.and.stars",
+                       pairs: [("off", "Standard"), ("metalfx", "MetalFX")]),
+                Option(key: "DM_UPSCALER", title: L("Game's upscaler", "Upscaler des Spiels"), icon: "wand.and.rays",
+                       pairs: [("game", L("Game's own", "Eigener des Spiels")), ("metalfx", "MetalFX")]),
+                Option(key: "DM_PICTURE_FIT", title: L("Picture", "Bild"), icon: "rectangle.expand.vertical",
+                       pairs: [("fit", L("Fit (16:9)", "Einpassen (16:9)")), ("fill", L("Fill screen", "Füllen"))]),
+            ]),
+            Group(title: L("Performance", "Leistung"),
+                  footer: L("Frame buffering adds up to one frame of latency but keeps the GPU busy. Relaxed GPU barriers is experimental: faster, but can cause graphics glitches.",
+                            "Bildpuffer kostet bis zu ein Bild Verzögerung, hält aber die GPU ausgelastet. Lockere GPU-Barrieren ist experimentell: schneller, kann aber Grafikfehler machen."),
+                  options: [
+                Option(key: "DM_PRESENT_SNAP", title: L("Frame buffering", "Bildpuffer"), icon: "square.stack",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_NVN_ENC_THREAD", title: L("Encode thread", "Eigener Encode-Thread"), icon: "cpu",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_PSO_MTL4", title: L("Metal 4 pipelines", "Metal-4-Pipelines"), icon: "memorychip",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_PSO_PREBUILD", title: L("Pipeline prebuild", "Pipelines vorbereiten"), icon: "bolt.horizontal",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_PSO_WARM_MAX", title: L("Startup shader limit", "Shader-Limit beim Start"), icon: "timer",
+                       pairs: [("0", L("No limit", "Kein Limit")), ("3000", "3000"), ("6000", "6000"), ("12000", "12000"), ("20000", "20000")]),
+                Option(key: "DM_NVN_BARRIER", title: L("Relaxed GPU barriers (experimental)", "Lockere GPU-Barrieren (experimentell)"), icon: "flag.checkered",
+                       pairs: [("game", on), ("full", off)]),
+                Option(key: "DM_SHOW_FPS", title: L("FPS counter", "FPS-Anzeige"), icon: "gauge.with.dots.needle.67percent",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_METAL_HUD", title: L("Metal performance HUD", "Metal-Leistungs-HUD"), icon: "chart.bar.xaxis",
+                       pairs: [("1", on), ("0", off)]),
+            ]),
+            Group(title: L("Game & controls", "Spiel & Steuerung"), footer: "", options: [
+                Option(key: "DM_LANG", title: L("Game language", "Spielsprache"), icon: "globe",
+                       pairs: [("en", "English"), ("de", "Deutsch"), ("fr", "Français"), ("es", "Español"),
+                                 ("it", "Italiano"), ("ja", "日本語")]),
+                Option(key: "DM_TOUCH_HAPTICS", title: L("Touch feedback", "Touch-Haptik"), icon: "hand.tap",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_RUMBLE", title: L("Rumble", "Vibration"), icon: "iphone.radiowaves.left.and.right",
+                       pairs: [("1", on), ("0", off)]),
+                Option(key: "DM_LAUNCHER", title: L("Settings screen at start", "Einstellungsbildschirm beim Start"), icon: "list.bullet.rectangle",
+                       pairs: [("1", L("Show", "Zeigen")), ("0", L("Skip", "Überspringen"))]),
+            ]),
         ]
     }
 
@@ -453,18 +542,49 @@ struct GameSettingsSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(options) { option in
-                        Picker(selection: binding(option.key)) {
-                            Text(L("Game default", "Standard des Spiels")).tag("")
-                            ForEach(option.choices, id: \.self) { choice in
-                                Text(choice.label).tag(choice.value)
-                            }
+                    ForEach(presets) { preset in
+                        Button {
+                            for key in Self.performanceKeys { values[key] = nil }
+                            for (key, value) in preset.values { values[key] = value }
                         } label: {
-                            SettingLabel(option.title, icon: option.icon, color: Theme.accent)
+                            HStack(spacing: 12) {
+                                Image(systemName: preset.icon).foregroundStyle(Theme.accent).frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                    Text(preset.subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if isActive(preset) { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                            }
                         }
-                        .pickerStyle(.menu)
                         .listRowBackground(Theme.rowBackground)
                     }
+                } header: {
+                    Text(L("Profiles", "Profile"))
+                } footer: {
+                    Text(L("Applies at the next start – no rebuild needed.", "Gilt beim nächsten Start – kein Neubau nötig."))
+                }
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.options) { option in
+                            Picker(selection: binding(option.key)) {
+                                Text(L("Game default", "Standard des Spiels")).tag("")
+                                ForEach(option.choices, id: \.self) { choice in
+                                    Text(choice.label).tag(choice.value)
+                                }
+                            } label: {
+                                SettingLabel(option.title, icon: option.icon, color: Theme.accent)
+                            }
+                            .pickerStyle(.menu)
+                            .listRowBackground(Theme.rowBackground)
+                        }
+                    } header: {
+                        Text(group.title)
+                    } footer: {
+                        if !group.footer.isEmpty { Text(group.footer) }
+                    }
+                }
+                Section {
                 } footer: {
                     Text(L("Written to the game's env.txt – it wins over the in-game settings screen.",
                            "Wird in die env.txt des Spiels geschrieben – gilt vor dem Einstellungsbildschirm im Spiel."))
@@ -487,6 +607,10 @@ struct GameSettingsSheet: View {
             }
             .onAppear { values = game.settings }
         }
+    }
+
+    private func isActive(_ preset: Preset) -> Bool {
+        Self.performanceKeys.allSatisfy { (values[$0] ?? "") == (preset.values[$0] ?? "") }
     }
 
     private func binding(_ key: String) -> Binding<String> {
