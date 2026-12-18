@@ -180,7 +180,10 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           {
-            if [ -n "$COMMIT_MESSAGE" ]; then printf '%s\n' "$COMMIT_MESSAGE"
+            # ohne Commit-Trailer (Co-Authored-By, Session-Links): der Text erscheint in der App beim Update
+            if [ -n "$COMMIT_MESSAGE" ]; then printf '%s\n' "$COMMIT_MESSAGE" \
+                | { grep -viE '^(co-authored-by|claude-session|signed-off-by):|claude\.ai/code' || true; } \
+                | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
             elif [ "$EVENT" = schedule ]; then echo "Neues nxnative-Release $NS2IOS_TAG: neue und verbesserte Spielprofile."
             else echo "Manueller Build"; fi
             echo
@@ -205,3 +208,12 @@ jobs:
           gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
             | grep '^nspios-b[0-9]*$' | sort -t b -k2 -n -r | tail -n +6 \
             | xargs -r -I{} gh release delete {} --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          # Commit-Trailer (Co-Authored-By, Session-Links) aus den Texten älterer Releases entfernen
+          gh api "repos/${{ github.repository }}/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("nspios-b")) | .id' \
+            | while read -r id; do
+                body=$(gh api "repos/${{ github.repository }}/releases/$id" --jq '.body // ""')
+                printf '%s' "$body" | grep -qiE '^(co-authored-by|claude-session):|claude\.ai/code' || continue
+                printf '%s\n' "$body" | { grep -viE '^(co-authored-by|claude-session|signed-off-by):|claude\.ai/code' || true; } \
+                  | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > /tmp/body.md
+                gh api -X PATCH "repos/${{ github.repository }}/releases/$id" -F body=@/tmp/body.md > /dev/null || true
+              done

@@ -259,7 +259,7 @@ final class UpdateManager: ObservableObject {
                 return AppRelease(
                     build: build,
                     version: version,
-                    notes: (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                    notes: Self.cleanNotes(release.body ?? ""),
                     ipaURL: asset.browserDownloadUrl,
                     size: asset.size,
                     date: release.publishedAt
@@ -320,5 +320,20 @@ private final class IPADownloader: NSObject, URLSessionDownloadDelegate, @unchec
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error { finish(.failure(error)) }
         session.finishTasksAndInvalidate()
+    }
+}
+
+
+extension UpdateManager {
+    /// Release-Text ohne Commit-Trailer (Co-Authored-By, Session-Links).
+    nonisolated static func cleanNotes(_ body: String) -> String {
+        body.components(separatedBy: .newlines)
+            .filter { line in
+                let l = line.lowercased()
+                return !(l.hasPrefix("co-authored-by:") || l.hasPrefix("claude-session:")
+                         || l.hasPrefix("signed-off-by:") || l.contains("claude.ai/code"))
+            }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
