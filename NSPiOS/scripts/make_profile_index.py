@@ -35,7 +35,7 @@ def version_number(v):
     v = (v or '').strip().lstrip('vV')
     return int(v) if v.isdigit() else 0
 
-lines = ['# tid\tname\troute\tstatus\tversion\tversion_name']
+lines = ['# tid\tname\troute\tstatus\tversion\tversion_name\tshader_versions']
 for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
     r = rows(d / 'game.tsv')
     if (d / 'vk_capture.tsv').is_file():
@@ -57,6 +57,8 @@ for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
     ver = version_number(pkg)
     shown = builds(d / 'game.tsv').get(pkg, '') if ver else ''
     if shown.lstrip('vV').isdigit(): shown = ''
-    lines.append(f'{d.name.upper()}\t{name}\t{route}\t{status}\t{ver}\t{shown}')
+    # Versionen, aus denen die Shader-Tabellen stammen: alle müssen beim Packen vorliegen (Wonder: v0 + v327680)
+    shader_versions = ' '.join(str(version_number(v)) for v in r.get('shader_versions', '').split()) or str(ver)
+    lines.append(f'{d.name.upper()}\t{name}\t{route}\t{status}\t{ver}\t{shown}\t{shader_versions}')
 out.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 print(f'profile index: {len(lines) - 1} games')

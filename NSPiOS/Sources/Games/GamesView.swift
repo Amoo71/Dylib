@@ -218,6 +218,17 @@ private struct GameCard: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.accent)
                 }
+                if !game.program.extraVersions.isEmpty, game.state != .building, game.state != .buildingFinal {
+                    let missing = GameLibrary.missingVersions(for: game.program)
+                    if !missing.isEmpty {
+                        Label(L("Profile also needs: ", "Profil braucht zusätzlich: ")
+                              + missing.map { $0 == 0 ? L("base game", "Basisspiel") : "Update v\($0)" }.joined(separator: ", "),
+                              systemImage: "square.stack.3d.up.badge.automatic")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    }
+                }
                 if game.program.isExperimental {
                     Label(L("Experimental (no profile)", "Experimentell (ohne Profil)"), systemImage: "flask.fill")
                         .font(.caption2)

@@ -188,6 +188,29 @@ final class GameLibrary: ObservableObject {
     }
 
     /// Baut und installiert. `final == false`: Aufnahme-Lauf (Spiel nimmt beim Start seine Shader auf).
+    /// Ordner mit entpackten Spielen (FileStore „Entpackt“).
+    nonisolated static var extractedDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Entpackt", isDirectory: true)
+    }
+
+    /// Die weiteren Versionen, aus denen das Profil seine Shader hat (Basisspiel / anderes Update), aus den entpackten Ordnern.
+    nonisolated static func extraVersionSources(for program: GameProgram) -> [UInt32: GameProgram] {
+        let needed = Set(program.extraVersions)
+        guard !needed.isEmpty else { return [:] }
+        var found: [UInt32: GameProgram] = [:]
+        for candidate in availablePrograms(in: extractedDir, allVersions: true)
+        where candidate.titleID == program.titleID && needed.contains(candidate.version) && found[candidate.version] == nil {
+            found[candidate.version] = candidate
+        }
+        return found
+    }
+
+    /// Benötigte Versionen, die noch fehlen (für den Hinweis auf der Karte).
+    nonisolated static func missingVersions(for program: GameProgram) -> [UInt32] {
+        let found = extraVersionSources(for: program)
+        return program.extraVersions.filter { found[$0] == nil }
+    }
+
     /// Gesicherte ExeFS (Programmcode, klein): Neu bauen geht auch, wenn der entpackte Ordner gelöscht ist.
     nonisolated static func savedExeFS(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid, isDirectory: true).appendingPathComponent("source/exefs", isDirectory: true)
@@ -261,6 +284,12 @@ final class GameLibrary: ObservableObject {
                 message = L("\(program.name): \(program.unsupportedReason ?? "") – not native", "\(program.name): \(program.unsupportedReason ?? "") – nicht nativ")
                 continue
             }
+            // Das Profil braucht noch eine neuere Version dazu (Wonder: Basisspiel + Update): erst mit ihr bauen
+            if let newer = program.extraVersions.filter({ $0 > program.version }).max(), Self.extraVersionSources(for: program)[newer] == nil {
+                message = L("\(program.name): its profile also needs update v\(newer) – import it, then it builds on its own",
+                            "\(program.name): das Profil braucht zusätzlich Update v\(newer) – importiere es, dann baut es sich selbst")
+                continue
+            }
             enqueueJob("add-\(program.titleID)") { [weak self] in
                 guard let self, self.game(program.titleID) == nil else { return }
                 if program.isExperimental {
@@ -309,7 +338,8 @@ final class GameLibrary: ObservableObject {
             let program = try sources(entry)
             // Mods: romfs-Ebenen und Code-Patches (60 fps, Fixes) fließen vor dem Packen ein
             let modded = try await ModStore.applyForBuild(program)
-            let app = try await GameBuilder.shared.build(modded.program, noShaders: !final, vkCapture: capture)
+            let app = try await GameBuilder.shared.build(modded.program, noShaders: !final, vkCapture: capture,
+                                                         extraVersions: Self.extraVersionSources(for: program))
             Self.keepExeFS(program)
             if let report = modded.report { NSLog("NSPiOS mods for \(entry.titleID): \(report)") }
             if entry.expectedShaders == 0 { entry.expectedShaders = Self.expectedShaderCount(entry.titleID) }
@@ -696,9 +726,12 @@ final class GameLibrary: ObservableObject {
     }
 
     /// Alle Programme in den entpackten Ordnern (für „Spiel hinzufügen“).
-    nonisolated static func availablePrograms(in extractedDir: URL) -> [GameProgram] {
+    nonisolated static func availablePrograms(in extractedDir: URL, allVersions: Bool = false) -> [GameProgram] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: extractedDir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
         var seen = Set<String>()
-        return folders.flatMap { GameBuilder.findPrograms(in: $0) }.filter { seen.insert($0.titleID).inserted }
+        let all = folders.flatMap { GameBuilder.findPrograms(in: $0) }
+        if allVersions { return all }
+        // je Spiel die neueste Version zuerst
+        return all.sorted { $0.version > $1.version }.filter { seen.insert($0.titleID).inserted }
     }
 }

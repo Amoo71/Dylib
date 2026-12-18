@@ -229,7 +229,11 @@ final class FileStore: ObservableObject {
                     for meta in PackageReader.contents(of: url, keys: keys) where meta.isUpdate { updatedTitles.insert(meta.baseTitleID) }
                 }
                 for url in imported where !updates.contains(url)
-                    && PackageReader.contents(of: url, keys: keys).contains(where: { $0.type == 0x80 && updatedTitles.contains($0.titleID) }) {
+                    && PackageReader.contents(of: url, keys: keys).contains(where: { meta in
+                        // Basisspiel mit Update: nicht einzeln entpacken – außer das Profil braucht es zusätzlich (Wonder)
+                        meta.type == 0x80 && updatedTitles.contains(meta.titleID)
+                            && !Self.profileNeedsBaseToo(meta.titleID)
+                    }) {
                     skip.insert(url)
                 }
             }
@@ -252,6 +256,12 @@ final class FileStore: ObservableObject {
         }
         refresh()
         autoInstallUpdates(touching: imported)
+    }
+
+    /// Braucht das Profil Basisspiel UND Update gleichzeitig (Shader-Tabellen aus beiden, z. B. Super Mario Bros. Wonder)?
+    nonisolated static func profileNeedsBaseToo(_ titleID: UInt64) -> Bool {
+        let versions = GameBuilder.profileIndex[String(format: "%016llX", titleID)]?.shaderVersions ?? []
+        return versions.count > 1 && versions.contains(0)
     }
 
     /// Ist das Paket ein Update oder DLC (CNMT-Typ Patch / AddOnContent)? Liest nur die kleine CNMT-NCA.
@@ -317,6 +327,12 @@ final class FileStore: ObservableObject {
                                "\(name) v\(update.version): Das Basisspiel fehlt. Importiere auch das NSP/XCI des Basisspiels – dann macht NSPiOS automatisch weiter."))
                 continue
             }
+            // Braucht das Profil Shader aus weiteren Updates, die hier liegen: die zuerst zusammenführen (nur bereitstellen)
+            let needed = GameBuilder.profileIndex[tidHex]?.shaderVersions ?? []
+            let have = Set(GameLibrary.availablePrograms(in: extractedDir, allVersions: true).filter { $0.titleID == tidHex }.map(\.version))
+            for (otherURL, other) in updates where other.version != update.version && needed.contains(other.version) && !have.contains(other.version) {
+                enqueueMerged(base: baseURL, update: otherURL)
+            }
             toast = L("Update v\(update.version) for \(name) – installing", "Update v\(update.version) für \(name) – wird eingespielt")
             enqueueMerged(base: baseURL, update: updateURL, then: then)
         }
@@ -336,6 +352,7 @@ final class FileStore: ObservableObject {
                 await library.update(game, with: program)
                 // alten Ordner aufräumen, wenn das Spiel jetzt aus dem neuen gebaut ist
                 if library.game(tidHex)?.state != .failed,
+                   !program.extraVersions.contains(game.version ?? 0),   // das Profil braucht diese Version weiter
                    UserDefaults.standard.bool(forKey: GameLibrary.cleanAfterBuildKey),
                    oldFolder != folder.standardizedFileURL,
                    oldFolder.deletingLastPathComponent().standardizedFileURL == extracted.standardizedFileURL {

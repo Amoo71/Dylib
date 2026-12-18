@@ -13,6 +13,8 @@ struct GameProgram: Identifiable, Hashable, Sendable {
 
     /// Version, für die das nxnative-Profil gemacht und getestet ist.
     var wantedVersion: UInt32 { profile?.version ?? 0 }
+    /// Weitere Versionen, die das Profil beim Packen zusätzlich braucht (Basisspiel und/oder ein anderes Update).
+    var extraVersions: [UInt32] { (profile?.shaderVersions ?? []).filter { $0 != version } }
     var versionMatches: Bool { wantedVersion == 0 || version == wantedVersion }
 
     /// Hinweis, wenn die Dateien nicht der Version des Profils entsprechen (sonst oft Grafikfehler).
@@ -52,6 +54,8 @@ struct GameProfileInfo: Sendable {
     /// Titelversion, für die das Profil gemacht ist (0 = Basisspiel), und ihr Anzeigename (z. B. 1.4.0).
     var version: UInt32 = 0
     var versionName: String = ""
+    /// Versionen, aus denen die Shader-Tabellen stammen – alle müssen beim Packen da sein (meist nur `version`).
+    var shaderVersions: [UInt32] = []
 }
 
 enum GameBuilderError: LocalizedError {
@@ -102,7 +106,8 @@ final class GameBuilder: ObservableObject {
             guard f.count >= 4 else { continue }
             index[f[0].uppercased()] = GameProfileInfo(name: f[1], route: f[2], status: f[3],
                                                        version: f.count > 4 ? UInt32(f[4]) ?? 0 : 0,
-                                                       versionName: f.count > 5 ? f[5] : "")
+                                                       versionName: f.count > 5 ? f[5] : "",
+                                                       shaderVersions: f.count > 6 ? f[6].split(separator: " ").compactMap { UInt32($0) } : [])
         }
         return index
     }()
@@ -302,7 +307,7 @@ final class GameBuilder: ObservableObject {
 
     /// Baut die Spiel-App. `noShaders` = Aufnahme-Lauf (Spiel erzeugt seine Shader beim ersten Start).
     @discardableResult
-    func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil) async throws -> URL {
+    func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
         guard !running else { throw GameBuilderError.pack(L("A build is already running.", "Es läuft schon ein Build.")) }
         running = true
         // Bildschirm an lassen und kurz im Hintergrund weiterarbeiten dürfen (Builds dauern Minuten)
@@ -341,6 +346,19 @@ final class GameBuilder: ObservableObject {
         try fm.createDirectory(at: versionDir, withIntermediateDirectories: true)
         for (name, target) in [("exefs", program.exefs), ("romfs", program.romfs)] {
             try fm.createSymbolicLink(at: versionDir.appendingPathComponent(name), withDestinationURL: target)
+        }
+        // Weitere Versionen, aus denen das Profil seine Shader-Tabellen hat (Basisspiel / anderes Update): der Packer
+        // packt die neueste und teilt die Shader aus allen auf
+        for (version, other) in extraVersions where version != program.version {
+            let dir = version == 0
+                ? dump.appendingPathComponent("base", isDirectory: true)
+                : dump.appendingPathComponent("updates/\(version)", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for (name, target) in [("exefs", other.exefs), ("romfs", other.romfs)] {
+                let link = dir.appendingPathComponent(name)
+                try? fm.removeItem(at: link)
+                try fm.createSymbolicLink(at: link, withDestinationURL: target)
+            }
         }
         // DLC: dlc/<DLC-ID>/romfs (der Packer macht daraus aoc/<Index>.img)
         for id in Self.dlcIDs(program.titleID) {
