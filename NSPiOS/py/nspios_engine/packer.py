@@ -493,6 +493,36 @@ def _refresh_stale_shaders(dump):
                 old.unlink(missing_ok=True)
 
 
+def _exefs_fingerprint(dump):
+    import hashlib
+    h = hashlib.sha256()
+    dump = Path(dump)
+    for exefs in sorted(list(dump.glob('base/exefs')) + list(dump.glob('updates/*/exefs'))):
+        for f in sorted(exefs.iterdir()) if exefs.is_dir() else []:
+            if f.is_file():
+                h.update(f.name.encode() + b'\0')
+                with open(f, 'rb') as fh:
+                    for chunk in iter(lambda: fh.read(4 << 20), b''):
+                        h.update(chunk)
+    return h.hexdigest()
+
+
+def _refresh_stale_rewrite(dump):
+    """Der Packer nimmt umgeschriebene Module aus build/patched, ohne ihre Quelle zu prüfen: Code-Mods oder ein anderer
+    Stand würden sonst ignoriert. Fingerabdruck der ExeFS merken und bei Änderung neu umschreiben lassen."""
+    import shutil
+    fp = _exefs_fingerprint(dump)
+    for work in Path(dump).glob('*_pack'):
+        stamp = work / 'NSPIOS_EXEFS'
+        old = stamp.read_text().strip() if stamp.is_file() else None
+        if old != fp:
+            shutil.rmtree(work / 'build' / 'patched', ignore_errors=True)
+            try:
+                stamp.write_text(fp + '\n')
+            except OSError:
+                pass
+
+
 def _mark_shaders(dump):
     for work in Path(dump).glob('*_pack'):
         try:
@@ -519,12 +549,20 @@ def pack(args):
     if args.get('version'):
         argv += ['-p', str(args['version'])]
 
+    _refresh_stale_rewrite(args['dump'])
     if not args.get('no_shaders'):
         _refresh_stale_shaders(args['dump'])
     log = Path(args['log'])
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, 'w', encoding='utf-8', errors='replace') as f:
         rc, _, _ = _run_python([str(script)] + argv, None, None, f, subprocess.STDOUT)
+    if rc == 0:
+        fp = _exefs_fingerprint(args['dump'])
+        for work in Path(args['dump']).glob('*_pack'):
+            try:
+                (work / 'NSPIOS_EXEFS').write_text(fp + '\n')
+            except OSError:
+                pass
     if rc == 0 and not args.get('no_shaders'):
         _mark_shaders(args['dump'])
     if rc != 0:
