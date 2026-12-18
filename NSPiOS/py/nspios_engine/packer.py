@@ -416,16 +416,31 @@ def _builtin_tool(base, argv, input, cwd):
     opts = [a for a in argv[1:] if a.startswith('-')]
     args = [a for a in argv[1:] if not a.startswith('-')]
     if base in ('zstd', 'zstd.exe', 'unzstd', 'zstdcat'):
-        if base == 'zstd' and not ({'-d', '--decompress', '-dc', '-cd', '-dcq'} & set(opts)):
-            return None                                   # Packen braucht der Packer nicht
+        decomp = base != 'zstd' or any(o in ('-d', '--decompress') or (not o.startswith('--') and 'd' in o[1:]) for o in opts)
+        to_stdout = base == 'zstdcat' or input is not None or any(o == '--stdout' or (not o.startswith('--') and 'c' in o[1:]) for o in opts)
+        out_name = None
+        if '-o' in argv[1:]:
+            i = argv.index('-o')
+            out_name = argv[i + 1] if i + 1 < len(argv) else None
+            args = [a for a in args if a != out_name]
+        level = next((int(o[1:]) for o in opts if o[1:].isdigit()), 3)
         from backports import zstd as z
         try:
-            if input is not None:
-                data = bytes(input)
-            else:
-                data = b''.join(open(here(a), 'rb').read() for a in args)
-            return 0, z.decompress(data), ''
-        except (z.ZstdError, OSError) as e:
+            data = bytes(input) if input is not None else b''.join(open(here(a), 'rb').read() for a in args)
+            res = z.decompress(data) if decomp else z.compress(data, level=level)
+            if out_name:
+                with open(here(out_name), 'wb') as f:
+                    f.write(res)
+                return 0, b'', ''
+            if to_stdout or not args:
+                return 0, res, ''
+            for a in args:                                # Datei -> Datei.zst / Datei.zst -> Datei
+                src = open(here(a), 'rb').read()
+                dst = (a[:-4] if a.endswith('.zst') else a + '.out') if decomp else a + '.zst'
+                with open(here(dst), 'wb') as f:
+                    f.write(z.decompress(src) if decomp else z.compress(src, level=level))
+            return 0, b'', ''
+        except (z.ZstdError, OSError, ValueError) as e:
             return 1, b'', 'zstd: %s\n' % e
     if base == 'cp':
         if len(args) < 2:
@@ -483,6 +498,65 @@ def _builtin_tool(base, argv, input, cwd):
     return None
 
 
+_MAIN_GUARD = "\nif __name__ == '__main__':\n    main()"
+
+
+def _folder_identity(original):
+    """romfs_index_identity für RomFS-Ordner (Dump-Route).
+
+    Upstream liest dafür nur RomFS-Images ("[Errno 21] Is a directory") und behält dann weder die Shader-Aufteilung noch
+    die übersetzte Shader-Bibliothek – jeder Build fing von vorn an. Für einen Ordner ist die Identität dasselbe wie der
+    Index eines Images: alle Dateinamen mit ihren Größen (nicht der Inhalt, nicht die Zeiten)."""
+    import hashlib
+    memo = {}
+
+    def identity(image):
+        path = os.fspath(image)
+        if not os.path.isdir(path):
+            return original(image)
+        if path not in memo:
+            h, count = hashlib.sha256(b'nspios-romfs-folder-1\0'), 0
+            for top, dirs, files in os.walk(path):
+                dirs.sort()
+                rel = os.path.relpath(top, path)
+                for name in sorted(files):
+                    full = os.path.join(top, name)
+                    try:
+                        size = os.stat(full).st_size
+                    except OSError:
+                        continue
+                    h.update(('%s/%s\0%d\0' % (rel, name, size)).encode('utf-8', 'surrogateescape'))
+                    count += 1
+            memo[path] = (count, count, h.hexdigest()[:16])
+        return memo[path]
+    return identity
+
+
+def _run_nxn_pack(script):
+    """nxn_pack.py als __main__ ausführen, aber vor main() die Ordner-Identität einhängen. False: wie bisher starten."""
+    import types
+    try:
+        src = Path(script).read_text(encoding='utf-8')
+    except OSError:
+        return False
+    cut = src.rstrip().rfind(_MAIN_GUARD)
+    if cut < 0 or src[cut + len(_MAIN_GUARD):].strip():
+        return False
+    mod = types.ModuleType('__main__')
+    mod.__file__, mod.__builtins__ = script, __builtins__
+    saved_main = sys.modules.get('__main__')
+    sys.modules['__main__'] = mod
+    try:
+        exec(compile(src[:cut] + '\n', script, 'exec'), mod.__dict__)
+        if callable(mod.__dict__.get('romfs_index_identity')):
+            mod.romfs_index_identity = _folder_identity(mod.romfs_index_identity)
+        mod.main()
+    finally:
+        if saved_main is not None:
+            sys.modules['__main__'] = saved_main
+    return True
+
+
 def _run_python(args, cwd, env, stdout, stderr):
     """Ein Python-„Prozess“ im selben Interpreter. Gibt (Rückgabewert, stdout, stderr) zurück."""
     code = None
@@ -525,7 +599,10 @@ def _run_python(args, cwd, env, stdout, stderr):
                     script = os.path.abspath(script_args[0])
                     sys.argv = [script] + script_args[1:]
                     sys.path.insert(0, os.path.dirname(script))
-                    runpy.run_path(script, run_name='__main__')
+                    if os.path.basename(script) == 'nxn_pack.py' and _run_nxn_pack(script):
+                        pass
+                    else:
+                        runpy.run_path(script, run_name='__main__')
             except _Exec as e:
                 again = e
             except SystemExit as e:
@@ -757,6 +834,31 @@ def smoke(args):
         return {'rc': 3, 'log': 'zstd decompress is broken'}
     if subprocess.run(['zstd', '-d', '-c', '-q'], input=frame, capture_output=True).stdout != b'NSPiOS zstd ' * 40:
         return {'rc': 3, 'log': 'the zstd command is broken'}
+    # Packen: der Shader-Cache (dm/tools/shader_cache.py) speichert jeden Eintrag als zstd-Frame
+    blob = b'NSPiOS shader cache ' * 500
+    c = zstd.ZstdCompressor(level=1)
+    for _ in range(2):
+        if zstd.decompress(c.compress(blob, mode=zstd.ZstdCompressor.FLUSH_FRAME)) != blob:
+            return {'rc': 3, 'log': 'zstd compress is broken'}
+    if zstd.decompress(subprocess.run(['zstd', '-c', '-q'], input=blob, capture_output=True).stdout) != blob:
+        return {'rc': 3, 'log': 'the zstd command cannot pack'}
+    # Ordner-Identität (Shader-Caches bei der Dump-Route): nxn_pack.py muss so enden, wie _run_nxn_pack es erwartet
+    pack_src = (Path(args['packer']) / 'scripts' / 'nxn_pack.py').read_text(encoding='utf-8')
+    if pack_src.rstrip().rfind(_MAIN_GUARD) < 0 or 'def romfs_index_identity(' not in pack_src:
+        return {'rc': 3, 'log': 'nxn_pack.py changed: the RomFS folder identity hook no longer applies'}
+    sc_dir = Path(args['packer']) / 'dm' / 'tools'
+    if (sc_dir / 'shader_cache.py').is_file():
+        sys.path.insert(0, str(sc_dir))
+        try:
+            import shader_cache as _sc
+            if hasattr(_sc, '_encode') and hasattr(_sc, '_decode'):
+                codec, payload = _sc._encode(blob)
+                if _sc._decode(codec, payload) != blob or codec == getattr(_sc, 'RAW', None):
+                    return {'rc': 3, 'log': 'shader_cache cannot store a compressed entry'}
+        except Exception as e:
+            return {'rc': 3, 'log': 'shader_cache: %r' % e}
+        finally:
+            sys.path.remove(str(sc_dir))
     import tempfile
     tdir = Path(tempfile.mkdtemp(prefix='nspios-smoke-'))
     (tdir / 'again.py').write_text("import os, sys\n"

@@ -31,6 +31,22 @@ for path in sorted(root.rglob('*.py')):
         for pat in PATTERNS:
             if re.search(pat, code) and not any(re.search(h, code) for h in HANDLED):
                 found.append(f'{path.relative_to(root)}:{n}: {line.strip()[:140]}')
+# zstd: NSPiOS bringt backports.zstd selbst mit (py/backports/zstd.py). Jede Funktion, die der Packer davon nutzt,
+# muss es dort geben – sonst scheitert z. B. der Shader-Cache erst auf dem iPhone ("no attribute ZstdCompressor").
+shim = Path(__file__).resolve().parent.parent / 'py' / 'backports' / 'zstd.py'
+if shim.is_file():
+    shim_src = shim.read_text(encoding='utf-8')
+    have = set(re.findall(r'^(?:class|def)\s+(\w+)', shim_src, re.M)) | set(re.findall(r'^(\w+)\s*=', shim_src, re.M))
+    have |= set(re.findall(r'^\s+(CONTINUE|FLUSH_BLOCK|FLUSH_FRAME)\s*=', shim_src, re.M))
+    for path in sorted(root.rglob('*.py')):
+        if SKIP_PARTS & set(path.relative_to(root).parts):
+            continue
+        for n, line in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines(), 1):
+            code = line.split('#', 1)[0]
+            for name in re.findall(r'\b(?:zstd|zstd_mod\(\))\.([A-Za-z_]\w*)(?:\.([A-Z_]+)\b)?', code):
+                for part in filter(None, name):
+                    if part not in have and part not in ('exe',):
+                        found.append(f'{path.relative_to(root)}:{n}: zstd.{part} fehlt in py/backports/zstd.py')
 if found:
     print('check_packer_compat: process APIs NSPiOS does not emulate on iOS:\n  ' + '\n  '.join(found))
     sys.exit(1)

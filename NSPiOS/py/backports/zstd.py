@@ -1,11 +1,15 @@
-"""Entpacken im Stil von compression.zstd (Python 3.14) / backports.zstd über libzstd in NSPiOSNative.framework.
+"""compression.zstd (Python 3.14) / backports.zstd über libzstd in NSPiOSNative.framework.
 
-Der Packer braucht nur die Entpack-Seite: decompress(), ZstdDecompressor (Streaming mit max_length, eof,
-needs_input, unused_data), ZstdDict und ZstdError.
+Entpacken: decompress(), ZstdDecompressor (Streaming mit max_length, eof, needs_input, unused_data).
+Packen: compress(), ZstdCompressor (compress(data, mode), flush(mode), CONTINUE/FLUSH_BLOCK/FLUSH_FRAME) –
+der Shader-Cache des Packers (shader_cache.py) speichert seine Einträge damit.
+Dazu ZstdDict, ZstdError, CompressionParameter, DecompressionParameter, Strategy.
 """
-import ctypes, os
+import ctypes, enum, os
 
-__all__ = ['ZstdError', 'ZstdDict', 'ZstdDecompressor', 'decompress']
+__all__ = ['ZstdError', 'ZstdDict', 'ZstdDecompressor', 'ZstdCompressor', 'decompress', 'compress',
+           'CompressionParameter', 'DecompressionParameter', 'Strategy', 'COMPRESSION_LEVEL_DEFAULT',
+           'zstd_version', 'zstd_version_info', 'train_dict']
 
 _lib = ctypes.CDLL(os.environ['NSPIOS_NATIVE_LIB'])
 
@@ -36,6 +40,25 @@ _lib.ZSTD_DStreamOutSize.restype = ctypes.c_size_t
 _lib.ZSTD_getDictID_fromDict.restype = ctypes.c_uint
 _lib.ZSTD_getDictID_fromDict.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
 
+_lib.ZSTD_createCCtx.restype = ctypes.c_void_p
+_lib.ZSTD_createCCtx.argtypes = []
+_lib.ZSTD_freeCCtx.restype = ctypes.c_size_t
+_lib.ZSTD_freeCCtx.argtypes = [ctypes.c_void_p]
+_lib.ZSTD_CCtx_setParameter.restype = ctypes.c_size_t
+_lib.ZSTD_CCtx_setParameter.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+_lib.ZSTD_CCtx_loadDictionary.restype = ctypes.c_size_t
+_lib.ZSTD_CCtx_loadDictionary.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+_lib.ZSTD_CCtx_refPrefix.restype = ctypes.c_size_t
+_lib.ZSTD_CCtx_refPrefix.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+_lib.ZSTD_compressStream2.restype = ctypes.c_size_t
+_lib.ZSTD_compressStream2.argtypes = [ctypes.c_void_p, ctypes.POINTER(_OutBuffer), ctypes.POINTER(_InBuffer), ctypes.c_int]
+_lib.ZSTD_CStreamOutSize.restype = ctypes.c_size_t
+_lib.ZSTD_CStreamOutSize.argtypes = []
+_lib.ZSTD_versionNumber.restype = ctypes.c_uint
+_lib.ZSTD_versionNumber.argtypes = []
+_lib.ZSTD_defaultCLevel.restype = ctypes.c_int
+_lib.ZSTD_defaultCLevel.argtypes = []
+
 _WINDOWLOG_MAX = 100          # ZSTD_d_windowLogMax
 _CHUNK = max(int(_lib.ZSTD_DStreamOutSize()), 1 << 17)
 
@@ -44,10 +67,58 @@ class ZstdError(Exception):
     pass
 
 
-def _check(code):
+def _check(code, what='decompress'):
     if _lib.ZSTD_isError(code):
-        raise ZstdError('Unable to decompress zstd data: ' + _lib.ZSTD_getErrorName(code).decode(errors='replace'))
+        raise ZstdError(f'Unable to {what} zstd data: ' + _lib.ZSTD_getErrorName(code).decode(errors='replace'))
     return code
+
+
+_v = int(_lib.ZSTD_versionNumber())
+zstd_version_info = (_v // 10000, _v // 100 % 100, _v % 100)
+zstd_version = '%d.%d.%d' % zstd_version_info
+COMPRESSION_LEVEL_DEFAULT = int(_lib.ZSTD_defaultCLevel())
+
+
+class CompressionParameter(enum.IntEnum):   # Werte wie ZSTD_cParameter in zstd.h
+    compression_level = 100
+    window_log = 101
+    hash_log = 102
+    chain_log = 103
+    search_log = 104
+    min_match = 105
+    target_length = 106
+    strategy = 107
+    enable_long_distance_matching = 160
+    ldm_hash_log = 161
+    ldm_min_match = 162
+    ldm_bucket_size_log = 163
+    ldm_hash_rate_log = 164
+    content_size_flag = 200
+    checksum_flag = 201
+    dict_id_flag = 202
+    nb_workers = 400
+    job_size = 401
+    overlap_log = 402
+
+
+class DecompressionParameter(enum.IntEnum):
+    window_log_max = 100
+
+
+class Strategy(enum.IntEnum):
+    fast = 1
+    dfast = 2
+    greedy = 3
+    lazy = 4
+    lazy2 = 5
+    btlazy2 = 6
+    btopt = 7
+    btultra = 8
+    btultra2 = 9
+
+
+def train_dict(samples, dict_size):
+    raise ZstdError('train_dict is not available on iOS (NSPiOS builds libzstd without the dictionary builder)')
 
 
 class ZstdDict:
@@ -148,6 +219,79 @@ class ZstdDecompressor:
         # Weitere Eingabe nötig, wenn alles verbraucht ist und die Ausgabe nicht am Limit hängt
         self._needs_input = not self._pending and (limit is None or total < limit)
         return b''.join(parts)
+
+
+_COUT = max(int(_lib.ZSTD_CStreamOutSize()), 1 << 17)
+
+
+class ZstdCompressor:
+    """Streaming-Packer wie compression.zstd.ZstdCompressor (ohne Worker-Threads: nb_workers wird ignoriert)."""
+    CONTINUE = 0       # ZSTD_e_continue
+    FLUSH_BLOCK = 1    # ZSTD_e_flush
+    FLUSH_FRAME = 2    # ZSTD_e_end
+
+    def __init__(self, level=None, options=None, zstd_dict=None):
+        if level is not None and options is not None:
+            raise TypeError('only one of level or options may be given')
+        self._ctx = _lib.ZSTD_createCCtx()
+        if not self._ctx:
+            raise MemoryError('ZSTD_createCCtx')
+        if level is not None:
+            _check(_lib.ZSTD_CCtx_setParameter(self._ctx, 100, int(level)), 'compress')
+        for k, v in (options or {}).items():
+            k = int(k)
+            if k in (400, 401, 402):           # Multithreading ist nicht eingebaut
+                continue
+            _check(_lib.ZSTD_CCtx_setParameter(self._ctx, k, int(v)), 'compress')
+        self._dict = None
+        if zstd_dict is not None:
+            mode = zstd_dict[1] if isinstance(zstd_dict, tuple) else 0
+            d = _dict_of(zstd_dict)
+            self._dict = d.dict_content        # muss leben, solange der Kontext es braucht (Prefix)
+            if mode == 2:
+                _check(_lib.ZSTD_CCtx_refPrefix(self._ctx, self._dict, len(self._dict)), 'compress')
+            else:
+                _check(_lib.ZSTD_CCtx_loadDictionary(self._ctx, self._dict, len(self._dict)), 'compress')
+        self.last_mode = self.FLUSH_FRAME
+
+    def __del__(self):
+        ctx, self._ctx = getattr(self, '_ctx', None), None
+        if ctx:
+            _lib.ZSTD_freeCCtx(ctx)
+
+    def _run(self, data, mode):
+        if mode not in (self.CONTINUE, self.FLUSH_BLOCK, self.FLUSH_FRAME):
+            raise ValueError(f'invalid mode {mode!r}')
+        data = bytes(data)
+        src = ctypes.create_string_buffer(data, len(data)) if data else None
+        inb = _InBuffer(ctypes.cast(src, ctypes.c_void_p) if src is not None else None, len(data), 0)
+        parts = []
+        dst = ctypes.create_string_buffer(_COUT)
+        while True:
+            outb = _OutBuffer(ctypes.cast(dst, ctypes.c_void_p), _COUT, 0)
+            ret = _check(_lib.ZSTD_compressStream2(self._ctx, ctypes.byref(outb), ctypes.byref(inb), mode), 'compress')
+            if outb.pos:
+                parts.append(dst.raw[:outb.pos])
+            if mode == self.CONTINUE:
+                if inb.pos >= inb.size:
+                    break
+            elif ret == 0 and inb.pos >= inb.size:
+                break
+        self.last_mode = mode
+        return b''.join(parts)
+
+    def compress(self, data, mode=CONTINUE):
+        return self._run(data, mode)
+
+    def flush(self, mode=FLUSH_FRAME):
+        if mode == self.CONTINUE:
+            raise ValueError('flush() needs FLUSH_BLOCK or FLUSH_FRAME')
+        return self._run(b'', mode)
+
+
+def compress(data, level=None, options=None, zstd_dict=None):
+    """Ein vollständiger Frame (wie compression.zstd.compress)."""
+    return ZstdCompressor(level=level, options=options, zstd_dict=zstd_dict).compress(data, mode=ZstdCompressor.FLUSH_FRAME)
 
 
 def _skippable(data, pos):

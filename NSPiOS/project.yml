@@ -14,7 +14,7 @@ settings:
     # Repo, aus dessen Releases sich die App aktualisiert (CI setzt github.repository)
     NSPIOS_UPDATE_REPO: Amoo71/Dylib
 targets:
-  # Native Werkzeuge für die Engine: capstone (AArch64), SPIRV-Cross (CLI als Funktion), lz4, zstd (nur Entpacken).
+  # Native Werkzeuge für die Engine: capstone (AArch64), SPIRV-Cross (CLI als Funktion), lz4, zstd.
   # Quellen lädt scripts/fetch_deps.sh nach Vendor/.
   NSPiOSNative:
     type: framework
@@ -27,7 +27,7 @@ targets:
       - path: Vendor/lz4/lib
         includes: [lz4.c]
       - path: Native
-        includes: [zstd_decoder.c]
+        includes: [zstd_lib.c]
         # zstd bringt eine module.modulemap mit; als Modul importiert fehlte ZSTD_STATIC_LINKING_ONLY
         compilerFlags: ["-fno-modules", "-DZSTD_STATIC_LINKING_ONLY"]
     settings:
