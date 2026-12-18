@@ -94,6 +94,8 @@ echo "Packer: $(du -sh py/packer | cut -f1)"
 rm -rf py/capstone
 cp -R Vendor/capstone/bindings/python/capstone py/capstone
 python3 scripts/patch_vendor.py
+# Neuer nxnative-Stand mit Prozess-Funktionen, die NSPiOS nicht nachbildet? Dann hier abbrechen (kein Release)
+python3 -I scripts/check_packer_compat.py py/packer
 
 # Welcher upstream-Stand in diesem Build steckt: NSPiOS lädt Spiel-Shell und Profile genau davon (py/upstream.json)
 COMMIT=$(git -C Vendor/ns2ios-shell rev-parse HEAD)

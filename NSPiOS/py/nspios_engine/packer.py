@@ -723,6 +723,33 @@ def smoke(args):
     v = multiprocessing.get_context('fork').Value('i', 0)
     with v.get_lock():
         v.value += 1
+    # Werkzeugkette des Shader-Baus, so wie nxnative sie aufruft (upstreams eigene Hilfsfunktionen, im Interpreter):
+    # Übersetzer und spirv-cross über dmsh_pch.spawn_run (Popen), tool_lock --check-tools und dmsh_chain unter nometal_run
+    gfx = Path(args['packer']) / 'dm' / 'gfx' / 'tools'
+    xlate = gfx / 'dmsh_xlate_bin' / 'dmsh_xlate'
+    sys.path.insert(0, str(gfx))
+    try:
+        import dmsh_pch
+        if hasattr(dmsh_pch, 'spawn_run'):
+            r = dmsh_pch.spawn_run([str(xlate), '--source-sha'], capture_output=True, text=True)
+            if r.returncode or len(r.stdout.strip()) != 16:
+                return {'rc': 3, 'log': 'dmsh_xlate through spawn_run: rc %s %r %r' % (r.returncode, r.stdout[-200:], r.stderr[-200:])}
+            r = dmsh_pch.spawn_run([SPIRV, '--revision'], capture_output=True, text=True)
+            if r.returncode or not r.stdout.strip():
+                return {'rc': 3, 'log': 'spirv-cross through spawn_run: rc %s' % r.returncode}
+    finally:
+        sys.path.remove(str(gfx))
+        sys.modules.pop('dmsh_pch', None)
+    genv = dict(os.environ, XLATE=str(xlate), DM_GAME='0100FD8022DAA000')
+    for tool in (['tool_lock.py', '--update-lock'], ['dmsh_chain.py', '--header'], ['dmsh_chain.py']):
+        with open(log, 'a', encoding='utf-8', errors='replace') as f:
+            rc, _, _ = _run_python([str(gfx / 'nometal_run.py'), str(gfx / tool[0])] + tool[1:], None, genv, f, subprocess.STDOUT)
+        if rc:
+            return {'rc': rc, 'log': '%s failed:\n%s' % (' '.join(tool), '\n'.join(log.read_text(errors='replace').splitlines()[-15:]))}
+    import concurrent.futures as _cf
+    if not hasattr(_cf.process, 'BrokenProcessPool'):
+        return {'rc': 3, 'log': 'concurrent.futures.process stand-in missing'}
+
     # zstd (Spieldateien), eingebaute Befehle und ein Skript, das sich per os.execve neu startet
     from backports import zstd
     frame = bytes.fromhex('28b52ffd60e0009d0000604e5350694f53207a737464200100d1574b12')
