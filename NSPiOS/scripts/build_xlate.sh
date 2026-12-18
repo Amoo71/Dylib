@@ -17,7 +17,7 @@ if grep -q "SourceSha" "$SRC" && ! grep -q "const string SourceSha" "$SRC"; then
 fi
 # Aus xlate/ heraus, damit xlate/global.json das .NET-10-SDK wählt
 OUT="$(pwd)/Vendor/xlate"
-for rid in ios-arm64 iossimulator-arm64; do
+for rid in ${XLATE_RIDS:-ios-arm64}; do
   (cd xlate && dotnet publish NSPiOSXlate.csproj -c Release -r "$rid" -o "$OUT/$rid" -nologo -v minimal)
   ls -la "$OUT/$rid"
   test -f "$OUT/$rid/NSPiOSXlate.dylib"

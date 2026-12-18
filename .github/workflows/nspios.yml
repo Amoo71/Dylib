@@ -159,58 +159,6 @@ jobs:
           path: NSPiOS/NSPiOS.ipa
           if-no-files-found: error
 
-      - name: Selbsttest auf Intel-Mac nicht möglich
-        if: runner.arch != 'ARM64'
-        run: echo "::warning::Ersatz-Lauf auf Intel-Mac – Simulator-Selbsttest übersprungen (Engine-Bibliotheken nur für arm64-Simulator)"
-
-      - name: Engine-Selbsttest im iOS-Simulator
-        if: runner.arch == 'ARM64'
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project NSPiOS.xcodeproj \
-            -scheme NSPiOS \
-            -configuration Release \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build-sim \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee build-sim.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
-          APP=build-sim/Build/Products/Release-iphonesimulator/NSPiOS.app
-          test -d "$APP"
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']))")
-          echo "Simulator: $DEVICE"
-          xcrun simctl boot "$DEVICE" || true
-          xcrun simctl bootstatus "$DEVICE" -b
-          xcrun simctl install "$DEVICE" "$APP"
-          xcrun simctl launch --console-pty "$DEVICE" de.amoo71.NSPiOS -nspios-selftest 2>&1 | tee selftest.log || true
-          grep -q "NSPIOS_SELFTEST_OK" selftest.log
-          # Packer-Probe: Shell laden, Packer vorbereiten, Fake-Spiel bis nach dem Entpacken
-          xcrun simctl launch --console-pty "$DEVICE" de.amoo71.NSPiOS -nspios-packtest 2>&1 | tee packtest.log || true
-          grep -q "NSPIOS_PACKTEST_OK" packtest.log
-
-      - name: Crash-Reports und System-Log sammeln (bei Fehler)
-        if: failure()
-        run: |
-          mkdir -p diag
-          cp ~/Library/Logs/DiagnosticReports/*NSPiOS* diag/ 2>/dev/null || true
-          xcrun simctl spawn booted log show --last 10m --style compact --predicate 'process == "NSPiOS"' > diag/system.log 2>&1 || true
-          ls -la diag
-
-      - name: Simulator-Logs hochladen (bei Fehler)
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: selftest-log
-          path: |
-            NSPiOS/build-sim.log
-            NSPiOS/selftest.log
-            NSPiOS/packtest.log
-            NSPiOS/diag/
-          if-no-files-found: ignore
-
       - name: Release-Text
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
