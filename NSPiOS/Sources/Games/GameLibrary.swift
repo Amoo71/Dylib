@@ -172,6 +172,18 @@ final class GameLibrary: ObservableObject {
         entry.state = .building
         entry.lastError = nil
         save(entry)
+        // Ohne nxnative-Profil: erst ein vorläufiges aus den Spieldateien – danach steht auch der Grafikweg fest
+        if program.isExperimental {
+            do {
+                try await GameBuilder.shared.prepareProvisional(program)
+            } catch {
+                entry.state = .failed
+                entry.lastError = error.localizedDescription
+                save(entry)
+                errorMessage = error.localizedDescription
+                return
+            }
+        }
         // Spiele, die ihre Shader erst beim Laufen erzeugen (Galaxy): erst Aufnahme-Lauf. Alle anderen direkt fertig.
         await buildAndInstall(entry, final: !program.needsCapture)
     }

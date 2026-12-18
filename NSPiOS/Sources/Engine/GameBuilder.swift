@@ -24,19 +24,23 @@ struct GameProgram: Identifiable, Hashable, Sendable {
                  "Profil ist für Update \(wanted) gemacht, deine Dateien: \(have). Nutze „Mit Update entpacken …“ beim Basisspiel, sonst kann die Grafik kaputt sein.")
     }
 
-    var profile: GameProfileInfo? { GameBuilder.profileIndex[titleID] }
-    var name: String { profile?.name ?? titleID }
-    var isSupported: Bool { profile?.status == "ok" }
+    /// Echtes Profil (Index), sonst ein vorläufiges, das NSPiOS aus den Spieldateien erzeugt hat.
+    var profile: GameProfileInfo? { GameBuilder.profileIndex[titleID] ?? GameBuilder.provisionalInfo(titleID) }
+    var name: String { profile.flatMap { $0.name.isEmpty || $0.name == titleID ? nil : $0.name } ?? GameBuilder.controlName(exefs.deletingLastPathComponent()) ?? titleID }
+    /// Ohne echtes Profil: experimentell (vorläufiges Profil aus den Dateien).
+    var isExperimental: Bool { GameBuilder.profileIndex[titleID] == nil }
+    var isSupported: Bool { profile == nil || profile?.status == "ok" || profile?.status == "provisional" }
     /// Grafikweg „vulkan-capture“: das Spiel erzeugt seine Shader erst beim Laufen (Aufnahme nötig).
     var needsCapture: Bool { profile?.route == "vulkan-capture" }
 
     var unsupportedReason: String? {
         switch profile?.status {
-        case "ok": return nil
+        case nil, "ok", "provisional": return nil
         case "mac_only": return L("Shaders only unpack on a Mac", "Shader nur auf einem Mac entpackbar")
         case "multi_program": return L("Launcher title – not supported", "Launcher-Titel – nicht unterstützt")
         case "gl": return L("OpenGL game – not yet", "OpenGL-Spiel – noch nicht")
-        default: return L("No nxnative profile", "Kein nxnative-Profil")
+        case "arm32": return L("32-bit game – Apple chips can't run it", "32-Bit-Spiel – läuft nicht auf Apple-Chips")
+        default: return L("Not supported", "Nicht unterstützt")
         }
     }
 }
@@ -94,6 +98,46 @@ final class GameBuilder: ObservableObject {
         }
         return index
     }()
+
+    // MARK: - Vorläufige Profile (Spiele ohne nxnative-Profil)
+
+    nonisolated static func provisionalInfo(_ titleID: String) -> GameProfileInfo? {
+        let mark = packerPath.appendingPathComponent("dm/games/\(titleID)/NSPIOS_PROVISIONAL")
+        guard let data = try? Data(contentsOf: mark),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return GameProfileInfo(name: "", route: json["route"] as? String ?? "nvn", status: json["status"] as? String ?? "provisional")
+    }
+
+    /// Spielname aus control/control.nacp eines entpackten Ordners (erste Sprache mit Namen, Englisch zuerst).
+    nonisolated static func controlName(_ folder: URL) -> String? {
+        guard let nacp = try? Data(contentsOf: folder.appendingPathComponent("control/control.nacp")), nacp.count >= 0x3000 else { return nil }
+        for language in 0..<16 {
+            let raw = nacp.bytes(language * 0x300, 0x200).prefix { $0 != 0 }
+            if !raw.isEmpty { return String(decoding: raw, as: UTF8.self) }
+        }
+        return nil
+    }
+
+    /// Legt für ein Spiel ohne Profil ein vorläufiges an (profile_guess.py) – oder meldet, warum es nicht geht.
+    func prepareProvisional(_ program: GameProgram) async throws {
+        guard Self.profileIndex[program.titleID] == nil else { return }
+        if FileManager.default.fileExists(atPath: Self.packerPath.appendingPathComponent("dm/games/\(program.titleID)/game.tsv").path),
+           Self.provisionalInfo(program.titleID)?.status == "provisional" { return }
+        progress = L("Analysing the game files …", "Analysiere die Spieldateien …")
+        defer { progress = nil }
+        let packer = try await ensurePacker()
+        let result = try await PythonEngine.shared.call("nspios_engine.provisional", "make", args: [
+            "packer": packer.path, "tid": program.titleID, "exefs": program.exefs.path, "romfs": program.romfs.path,
+            "name": Self.controlName(program.exefs.deletingLastPathComponent()) ?? program.titleID,
+            "version": Int(program.version),
+        ])
+        let info = result as? [String: Any] ?? [:]
+        let status = info["status"] as? String ?? ""
+        guard status == "provisional" || status == "registered" else {
+            let reason = info["reason"] as? String ?? status
+            throw GameBuilderError.pack(L("This game can't run natively on iPhone: \(reason)", "Dieses Spiel kann nicht nativ auf dem iPhone laufen: \(reason)"))
+        }
+    }
 
     @Published private(set) var running = false
     @Published private(set) var progress: String?
@@ -263,7 +307,11 @@ final class GameBuilder: ObservableObject {
         let shell = try await ensureShell()
         progress = L("Preparing packer …", "Bereite Packer vor …")
         let packer = try await ensurePacker()
-        try await ensureProfile(program.titleID)
+        if Self.profileIndex[program.titleID] != nil {
+            try await ensureProfile(program.titleID)
+        } else {
+            try await prepareProvisional(program)   // Spiel ohne Profil: vorläufiges aus den Dateien
+        }
 
         // Spielordner: base/exefs + base/romfs (Basisspiel) oder updates/<Version>/… (mit Update entpackt: das ganze
         // Spiel im Update-Stand, so wie es der Packer für einen Dump ohne base/ erwartet) – als Verweise, nichts wird kopiert

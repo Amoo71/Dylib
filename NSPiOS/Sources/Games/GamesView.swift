@@ -232,6 +232,11 @@ private struct GameCard: View {
                         .foregroundStyle(.secondary)
                 }
                 status
+                if !game.isMeloNX, game.program.isExperimental {
+                    Label(L("Experimental (no profile)", "Experimentell (ohne Profil)"), systemImage: "flask.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 if !game.isMeloNX, !game.program.versionMatches, game.state != .building, game.state != .buildingFinal {
                     Label(L("Needs update \(game.program.profile?.versionName ?? "") – graphics may break",
                             "Braucht Update \(game.program.profile?.versionName ?? "") – Grafik kann kaputt sein"),
@@ -371,6 +376,13 @@ struct AddGameSheet: View {
                                      ?? "\(program.titleID) · \(program.exefs.deletingLastPathComponent().lastPathComponent)")
                                     .font(.caption.monospaced())
                                     .foregroundStyle(program.isSupported ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                                if program.isSupported, program.isExperimental {
+                                    Label(L("Experimental: no nxnative profile – NSPiOS guesses one from the game files. May run, may not.",
+                                            "Experimentell: kein nxnative-Profil – NSPiOS errät eins aus den Spieldateien. Kann laufen, muss nicht."),
+                                          systemImage: "flask.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
                                 if program.isSupported, let hint = program.versionHint {
                                     Label(hint, systemImage: "exclamationmark.triangle.fill")
                                         .font(.caption)
