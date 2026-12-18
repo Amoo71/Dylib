@@ -10,7 +10,7 @@ struct FileItem: Identifiable, Hashable {
     var id: URL { url }
     var name: String { url.lastPathComponent }
     var isPackage: Bool {
-        !isDirectory && PackageReader.supportedExtensions.contains(url.pathExtension.lowercased())
+        !isDirectory && (PackageReader.supportedExtensions.contains(url.pathExtension.lowercased()) || NUP.isNUP(url))
     }
 }
 

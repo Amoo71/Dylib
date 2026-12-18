@@ -213,7 +213,11 @@ final class FileStore: ObservableObject {
                 do {
                     try FS.coordinatedCopy(from: url, to: destination)
                     do {
-                        _ = try PackageReader.entries(of: destination)
+                        if NUP.isNUP(destination) {
+                            guard NUP.hasMagic(destination) else { throw PackageError.invalidMagic }
+                        } else {
+                            _ = try PackageReader.entries(of: destination)
+                        }
                     } catch {
                         try? FileManager.default.removeItem(at: destination)
                         throw error
@@ -578,6 +582,10 @@ final class FileStore: ObservableObject {
             startDLCJob(next, game: dlc.game, ids: dlc.ids, flag: flag)
             return
         }
+        if NUP.isNUP(next.source) {
+            startNUPJob(next, flag: flag)
+            return
+        }
 
         let baseName = next.source.deletingPathExtension().lastPathComponent
         let finalURL = FS.uniqueURL(in: extractedDir, fileName: baseName, isDirectory: true)
@@ -618,6 +626,83 @@ final class FileStore: ObservableObject {
             await self.finishJob(name: next.source.lastPathComponent, folder: finalURL.lastPathComponent, outcome: outcome)
             if case .success = outcome {
                 await MainActor.run { GameLibrary.shared.autoAdd(folder: finalURL) }   // nativ möglich → automatisch bauen
+            }
+        }
+    }
+
+    /// NUP-Container (Basisspiel, Updates, DLC, unverschlüsselt): neueste Version lose entpacken, weitere Versionen, die das
+    /// Profil für seine Shader braucht, daneben; DLC direkt unter das Spiel. Danach automatisch hinzufügen/bauen.
+    private func startNUPJob(_ next: PendingExtraction, flag: CancelFlag) {
+        let source = next.source
+        let extracted = extractedDir
+        Task { @MainActor in
+            let fm = FileManager.default
+            let work = fm.temporaryDirectory.appendingPathComponent("nup-\(UUID().uuidString)", isDirectory: true)
+            try? fm.createDirectory(at: work, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: work) }
+            let progressFile = work.appendingPathComponent("progress").path
+            let cancelFile = work.appendingPathComponent("cancel").path
+            // Fortschritt aus der Datei, die nup.py schreibt; Abbrechen über eine Datei, die nup.py prüft
+            let watcher = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if flag.isCancelled { fm.createFile(atPath: cancelFile, contents: Data()) }
+                    if let text = try? String(contentsOfFile: progressFile, encoding: .utf8) {
+                        let parts = text.split(separator: "\t", maxSplits: 2).map(String.init)
+                        if parts.count == 3, let done = UInt64(parts[0]), let total = UInt64(parts[1]) {
+                            self.updateProgress(flag: flag, done: done, total: total, file: parts[2])
+                        }
+                    }
+                }
+            }
+            defer { watcher.cancel() }
+
+            var folders: [URL] = []
+            let outcome: Result<PackageReader.ExtractResult, Error>
+            do {
+                let packer = try await GameBuilder.shared.ensurePacker()
+                let info = try await PythonEngine.shared.call("nspios_engine.nup", "info",
+                                                              args: ["nup": source.path, "packer": packer.path]) as? [String: Any] ?? [:]
+                guard let tid = info["title_id"] as? String else { throw PackageError.invalidMagic }
+                let versions = (info["versions"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.uint32Value }
+                let hasBase = info["has_base"] as? Bool ?? false
+                let dlc = info["dlc"] as? [String] ?? []
+                let newest = versions.max() ?? 0
+                // Weitere Versionen für die Shader-Tabellen des Profils (z. B. Basisspiel + Update)
+                let wanted = Set(GameBuilder.profileIndex[tid]?.shaderVersions ?? [])
+                var picks: [UInt32] = [newest]
+                for v in wanted.sorted() where v != newest && (v == 0 ? hasBase : versions.contains(v)) { picks.append(v) }
+                let baseName = source.deletingPathExtension().lastPathComponent
+                var copied = 0
+                for (n, version) in picks.enumerated() {
+                    if flag.isCancelled { throw PackageError.cancelled }
+                    let label = picks.count > 1 || version != 0 ? "\(baseName) [v\(version)]" : baseName
+                    let final = FS.uniqueURL(in: extracted, fileName: label, isDirectory: true)
+                    let part = extracted.appendingPathComponent(final.lastPathComponent + ".part", isDirectory: true)
+                    try? fm.removeItem(at: part)
+                    try? fm.removeItem(atPath: progressFile)
+                    do {
+                        _ = try await PythonEngine.shared.call("nspios_engine.nup", "extract", args: [
+                            "nup": source.path, "packer": packer.path, "out": part.path, "version": NSNumber(value: version),
+                            "dlc_root": GameBuilder.dlcRoot(tid).path, "with_dlc": n == 0 && !dlc.isEmpty,
+                            "progress": progressFile, "cancel": cancelFile,
+                        ])
+                    } catch {
+                        try? fm.removeItem(at: part)
+                        throw flag.isCancelled ? PackageError.cancelled : error
+                    }
+                    try fm.moveItem(at: part, to: final)
+                    folders.append(final)
+                    copied += 1
+                }
+                if next.deleteSource { try? fm.removeItem(at: source) }
+                outcome = .success(PackageReader.ExtractResult(fileCount: copied, decryptedCount: 1, ncaCount: 0, warnings: []))
+            } catch {
+                outcome = .failure(error)
+            }
+            self.finishJob(name: source.lastPathComponent, folder: folders.first?.lastPathComponent ?? "", outcome: outcome)
+            if case .success = outcome, let first = folders.first {
+                GameLibrary.shared.autoAdd(folder: first)   // nativ möglich → automatisch bauen
             }
         }
     }

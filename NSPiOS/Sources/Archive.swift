@@ -37,9 +37,12 @@ enum Archive {
     }
 
     private static let api: API? = {
-        let handle = ["/usr/lib/libarchive.2.dylib", "libarchive.2.dylib", "/usr/lib/libarchive.dylib"]
-            .lazy.compactMap { dlopen($0, RTLD_NOW) }.first
-        guard let handle else { return nil }
+        let paths: [String] = ["/usr/lib/libarchive.2.dylib", "libarchive.2.dylib", "/usr/lib/libarchive.dylib"]
+        var found: UnsafeMutableRawPointer?
+        for path in paths where found == nil {
+            found = dlopen(path, RTLD_NOW)
+        }
+        guard let handle = found else { return nil }
         func sym<T>(_ name: String, _: T.Type) -> T? {
             dlsym(handle, name).map { unsafeBitCast($0, to: T.self) }
         }
