@@ -23,7 +23,7 @@
   <ItemGroup>
     <!-- gen/Program.cs: the original with Main made internal (callable from Exports.cs); the ORIGINAL files are embedded,
          so the source-sha option reports the same digest as the packer's copy (tool_lock.py compares them) -->
-    <Compile Include="gen/Program.cs" />
+    <Compile Include="gen/*.cs" />
     <Compile Include="Exports.cs" />
     <EmbeddedResource Include="$(XlateSrc)/Program.cs" LogicalName="src0" />
     <EmbeddedResource Include="$(XlateSrc)/dmsh_xlate.csproj" LogicalName="src1" />
