@@ -16,7 +16,9 @@ final class MeloNX: ObservableObject {
     static let shared = MeloNX()
 
     static let version = "2.6"
-    static let ipaURL = URL(string: "https://git.ryujinx.app/projects/MeloNX/releases/download/2.6/MeloNX.ipa")!
+    // Direkter Anhang-Link: der normale Release-Link führt durch einen Anti-Bot-Check (HTML statt IPA)
+    static let ipaURL = URL(string: "https://git.ryujinx.app/attachments/5e736585-3ce4-40f1-a746-a3d6b5913144")!
+    static let ipaSHA256 = "27e57f50aba01623f66436442db68bfc0ae975e1f123a1e87ba20cf1eb9cf3b3"
     static let bundleName = "MeloNX.app"
     private static let installedVersionKey = "meloNXInstalledVersion"
 
@@ -59,6 +61,11 @@ final class MeloNX: ObservableObject {
             let (temp, response) = try await URLSession.shared.download(from: Self.ipaURL)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 throw GameBuilderError.shellDownload("HTTP \(http.statusCode)")
+            }
+            guard (try? GameBuilder.sha256(of: temp)) == Self.ipaSHA256 else {
+                try? FileManager.default.removeItem(at: temp)
+                throw GameBuilderError.pack(L("The download is not the MeloNX \(Self.version) IPA (the server may have shown a check page). Try again later.",
+                                              "Der Download ist nicht die MeloNX-\(Self.version)-IPA (der Server zeigte evtl. eine Prüfseite). Versuche es später erneut."))
             }
             busy = L("Installing MeloNX …", "Installiere MeloNX …")
             let previous = installedApp.flatMap { GameLibrary.readPlist($0.appendingPathComponent("LCAppInfo.plist")) }
