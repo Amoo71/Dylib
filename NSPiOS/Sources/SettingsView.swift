@@ -191,6 +191,18 @@ struct SettingsView: View {
             .listRowBackground(Theme.rowBackground)
         }
         Section("Games") {
+            NavigationLink {
+                SupportedGamesView()
+            } label: {
+                HStack {
+                    SettingLabel(L("Game profiles", "Spielprofile"), icon: "list.bullet.rectangle", color: .blue)
+                    Spacer()
+                    Text("\(GameBuilder.profileIndex.values.filter { $0.status == "ok" }.count)")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            .listRowBackground(Theme.rowBackground)
             Toggle(isOn: $autoBuild) {
                 SettingLabel(L("Build native games automatically", "Native Spiele automatisch bauen"), icon: "wand.and.stars", color: .green)
             }

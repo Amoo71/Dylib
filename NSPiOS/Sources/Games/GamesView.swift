@@ -57,6 +57,14 @@ struct GamesView: View {
             }
             .navigationTitle("Games")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        SupportedGamesView()
+                    } label: {
+                        Image(systemName: "list.bullet.rectangle")
+                    }
+                    .accessibilityLabel(L("Game profiles", "Spielprofile"))
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { showAdd = true } label: {
