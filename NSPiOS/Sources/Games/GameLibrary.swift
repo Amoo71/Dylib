@@ -46,13 +46,10 @@ struct GameEntry: Codable, Identifiable, Hashable {
     var builtShaders: Int?
     /// Titelversion der Spieldateien (nil/0 = Basisspiel).
     var version: UInt32?
-    /// "melonx": läuft im Emulator MeloNX direkt aus dem Paket; nil: nxnative (eigene App).
+    /// Früher: "melonx" für Spiele im Emulator MeloNX (nicht mehr unterstützt, solche Einträge werden ignoriert).
     var engine: String?
-    /// MeloNX: das Spielpaket (NSP/XCI).
-    var packagePath: String?
 
     var id: String { titleID }
-    var isMeloNX: Bool { engine == "melonx" }
     var bundleName: String { "NSPiOS-\(titleID).app" }
     var program: GameProgram {
         GameProgram(titleID: titleID, exefs: URL(fileURLWithPath: exefsPath), romfs: URL(fileURLWithPath: romfsPath),
@@ -94,12 +91,13 @@ final class GameLibrary: ObservableObject {
         let decoder = JSONDecoder()
         games = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
-            return try? decoder.decode(GameEntry.self, from: data)
+            guard let entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
+            return entry
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// Eintrag speichern (von außen, z. B. neue Version bei MeloNX-Updates).
+    /// Eintrag speichern (von außen).
     func store(_ entry: GameEntry) { save(entry) }
 
     private func save(_ entry: GameEntry) {
@@ -119,7 +117,6 @@ final class GameLibrary: ObservableObject {
     // MARK: - Pfade im Spiel-Container
 
     func installedApp(_ entry: GameEntry) -> URL? {
-        if entry.isMeloNX { return MeloNX.shared.installedApp }
         guard let apps = LiveContainer.applicationsDir else { return nil }
         let url = apps.appendingPathComponent(entry.bundleName, isDirectory: true)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -191,33 +188,6 @@ final class GameLibrary: ObservableObject {
     }
 
     /// Baut und installiert. `final == false`: Aufnahme-Lauf (Spiel nimmt beim Start seine Shader auf).
-    /// Spiel mit MeloNX spielen: Paket in MeloNX verlinken, Name/Symbol aus dem Paket, sofort spielbereit.
-    func addToMeloNX(package: URL, titleID: String) async {
-        let keys = KeyStore.load()
-        let info = await Task.detached(priority: .userInitiated) { () -> (name: String?, icon: Data?) in
-            guard let keys else { return (nil, nil) }
-            return PackageReader.controlInfo(of: package, keys: keys)
-        }.value
-        do {
-            _ = try MeloNX.shared.addGame(package)
-            let name = GameBuilder.profileIndex[titleID]?.name ?? info.name ?? package.deletingPathExtension().lastPathComponent
-            var entry = game(titleID) ?? GameEntry(
-                titleID: titleID, name: name, exefsPath: "", romfsPath: "", dataUUID: UUID().uuidString,
-                state: .ready, packerTag: "MeloNX \(MeloNX.version)", expectedShaders: 0)
-            entry.engine = "melonx"
-            entry.packagePath = package.path
-            entry.state = .ready
-            entry.name = name
-            entry.builtAt = Date()
-            try? FileManager.default.createDirectory(at: GameBuilder.gamesRoot.appendingPathComponent(titleID), withIntermediateDirectories: true)
-            if let icon = info.icon { try? icon.write(to: Self.iconURL(titleID)) }
-            save(entry)
-            message = L("\(name) is ready in MeloNX", "\(name) ist in MeloNX bereit")
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     /// Gesicherte ExeFS (Programmcode, klein): Neu bauen geht auch, wenn der entpackte Ordner gelöscht ist.
     nonisolated static func savedExeFS(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid, isDirectory: true).appendingPathComponent("source/exefs", isDirectory: true)
@@ -475,7 +445,6 @@ final class GameLibrary: ObservableObject {
 
     /// Hat LiveContainer das (aktuelle) Spiel schon vorbereitet und signiert? Erst dann klappt der Start aus NSPiOS.
     func isPreparedByLiveContainer(_ entry: GameEntry) -> Bool {
-        if entry.isMeloNX { return MeloNX.shared.isPrepared }
         guard let app = installedApp(entry),
               let info = Self.readPlist(app.appendingPathComponent("LCAppInfo.plist")) else { return false }
         return info["LCPatchRevision"] != nil
@@ -625,7 +594,7 @@ final class GameLibrary: ObservableObject {
 
     func refresh() async {
         load()
-        for entry in games where !entry.isMeloNX { repairLiveContainerInfo(entry) }
+        for entry in games { repairLiveContainerInfo(entry) }
         for entry in games where entry.state == .ready {
             captured[entry.titleID] = capturedCount(entry)
         }
@@ -666,11 +635,6 @@ final class GameLibrary: ObservableObject {
     // MARK: - Starten / Löschen
 
     func launch(_ entry: GameEntry, tv: Bool = false) {
-        if entry.isMeloNX {
-            ModStore.syncMeloNX(entry)
-            MeloNX.shared.launch(titleID: entry.titleID)
-            return
-        }
         guard installedApp(entry) != nil else {
             errorMessage = L("The game is not installed in LiveContainer.", "Das Spiel ist nicht in LiveContainer installiert.")
             return
@@ -694,13 +658,6 @@ final class GameLibrary: ObservableObject {
 
     func delete(_ entry: GameEntry, keepSaves: Bool) {
         let fm = FileManager.default
-        if entry.isMeloNX {
-            MeloNX.shared.removeGame(titleID: entry.titleID, package: entry.packagePath)
-            try? fm.removeItem(at: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID))
-            games.removeAll { $0.titleID == entry.titleID }
-            message = L("\(entry.name) removed", "\(entry.name) entfernt")
-            return
-        }
         if !keepSaves, let docs = documents(entry) {
             try? fm.removeItem(at: docs.deletingLastPathComponent())
         }

@@ -72,9 +72,6 @@ private struct ItemActions: ViewModifier {
                     Button { store.enqueueExtraction(of: item.url) } label: {
                         Label(L("Extract", "Entpacken"), systemImage: "arrow.down.to.line")
                     }
-                    Button { store.playWithMeloNX(item.url) } label: {
-                        Label(L("Play with MeloNX", "Mit MeloNX spielen"), systemImage: "cpu")
-                    }
                     if store.packages.count > 1 {
                         Button { store.mergeBase = item } label: {
                             Label(L("Extract with update…", "Mit Update entpacken …"), systemImage: "arrow.triangle.merge")

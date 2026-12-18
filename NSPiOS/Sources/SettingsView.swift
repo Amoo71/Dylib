@@ -37,7 +37,7 @@ struct SettingsView: View {
                 appearanceSection
                 extractionSection
                 romfsSection
-                MeloNXSection()
+                SystemCheckSection()
                 updateSection
                 engineSection
             }
@@ -450,51 +450,6 @@ private struct ThemeSwatch: View {
             return AnyShapeStyle(LinearGradient(colors: [c, c.mix(with: .black, by: 0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
         case .rain:
             return AnyShapeStyle(LinearGradient(colors: [Color(red: 0.2, green: 0.28, blue: 0.4), Color(red: 0.05, green: 0.07, blue: 0.11)], startPoint: .top, endPoint: .bottom))
-        }
-    }
-}
-
-/// MeloNX: installieren/aktualisieren, Status, Hinweise (JIT, Firmware).
-struct MeloNXSection: View {
-    @ObservedObject private var melonx = MeloNX.shared
-
-    var body: some View {
-        Section {
-            Button {
-                Task { await melonx.install() }
-            } label: {
-                HStack {
-                    SettingLabel("MeloNX", icon: "cpu", color: melonx.isInstalled ? .green : .indigo)
-                    Spacer()
-                    if let busy = melonx.busy {
-                        ProgressView().controlSize(.small)
-                        Text(busy).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    } else {
-                        Text(!melonx.isInstalled ? L("Install \(MeloNX.version)", "\(MeloNX.version) installieren")
-                             : melonx.needsUpdate ? L("Update to \(MeloNX.version)", "Auf \(MeloNX.version) aktualisieren")
-                             : (melonx.installedVersion ?? MeloNX.version))
-                            .foregroundStyle(melonx.isInstalled && !melonx.needsUpdate ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.accent))
-                    }
-                }
-            }
-            .disabled(melonx.busy != nil || (melonx.isInstalled && !melonx.needsUpdate))
-            .listRowBackground(Theme.rowBackground)
-            if melonx.isInstalled {
-                Label(melonx.isPrepared ? L("Signed by LiveContainer – games start from NSPiOS", "Von LiveContainer signiert – Spiele starten aus NSPiOS")
-                                        : L("Open MeloNX once in LiveContainer (with JIT), install the firmware there", "MeloNX einmal in LiveContainer öffnen (mit JIT), dort die Firmware installieren"),
-                      systemImage: melonx.isPrepared ? "checkmark.seal.fill" : "info.circle")
-                    .font(.footnote)
-                    .foregroundStyle(melonx.isPrepared ? .green : .orange)
-                    .listRowBackground(Theme.rowBackground)
-            }
-        } header: {
-            Text("MeloNX")
-                .alert("MeloNX", isPresented: Binding(get: { melonx.errorMessage != nil }, set: { if !$0 { melonx.errorMessage = nil } })) {
-                    Button("OK", role: .cancel) {}
-                } message: { Text(melonx.errorMessage ?? "") }
-        } footer: {
-            Text(L("Emulator for every game, straight from the NSP/XCI – no profile needed. Needs JIT (set a JIT method in LiveContainer, e.g. StikDebug) and your console's firmware.",
-                   "Emulator für jedes Spiel, direkt aus dem NSP/XCI – kein Profil nötig. Braucht JIT (in LiveContainer eine JIT-Methode einrichten, z. B. StikDebug) und die Firmware deiner Konsole."))
         }
     }
 }

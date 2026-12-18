@@ -283,15 +283,6 @@ final class FileStore: ObservableObject {
                 let tidHex = String(format: "%016llX", dlc.baseTitleID)
                 let dlcHex = String(format: "%016llX", dlc.titleID)
                 let name = GameLibrary.shared.game(tidHex)?.name ?? GameBuilder.profileIndex[tidHex]?.name ?? tidHex
-                if GameLibrary.shared.game(tidHex)?.isMeloNX == true, let keys = KeyStore.load() {
-                    do {
-                        try MeloNX.shared.addDLC(titleID: tidHex, package: url, keys: keys)
-                        toast = L("DLC for \(name) added to MeloNX", "DLC für \(name) in MeloNX eingetragen")
-                    } catch {
-                        alert = AlertMessage(title: "DLC", message: error.localizedDescription)
-                    }
-                    continue
-                }
                 toast = L("DLC for \(name) – installing", "DLC für \(name) – wird eingespielt")
                 enqueueDLC(url, gameTitleID: tidHex, dlcTitleID: dlcHex)
             }
@@ -306,20 +297,6 @@ final class FileStore: ObservableObject {
             let (updateURL, update) = newest
             let tidHex = String(format: "%016llX", tid)
             let library = GameLibrary.shared
-            if let game = library.game(tidHex), game.isMeloNX {
-                if (game.version ?? 0) >= update.version { continue }
-                // MeloNX spielt Updates selbst ein: Datei eintragen, fertig
-                do {
-                    try MeloNX.shared.addUpdate(titleID: tidHex, package: updateURL)
-                    var updated = game
-                    updated.version = update.version
-                    library.store(updated)
-                    toast = L("Update v\(update.version) for \(game.name) added to MeloNX", "Update v\(update.version) für \(game.name) in MeloNX eingetragen")
-                } catch {
-                    alert = AlertMessage(title: "Update", message: error.localizedDescription)
-                }
-                continue
-            }
             if let game = library.game(tidHex), (game.version ?? 0) >= update.version { continue }
             let name = library.game(tidHex)?.name ?? GameBuilder.profileIndex[tidHex]?.name ?? tidHex
             let then: @MainActor @Sendable (URL) -> Void = { folder in
@@ -342,32 +319,6 @@ final class FileStore: ObservableObject {
             }
             toast = L("Update v\(update.version) for \(name) – installing", "Update v\(update.version) für \(name) – wird eingespielt")
             enqueueMerged(base: baseURL, update: updateURL, then: then)
-        }
-    }
-
-    /// Paket direkt mit MeloNX spielen (jedes Basisspiel, auch ohne nxnative-Profil).
-    func playWithMeloNX(_ url: URL) {
-        guard keyCount > 0 else {
-            alert = AlertMessage(title: L("prod.keys missing", "prod.keys fehlt"),
-                                 message: L("Load your prod.keys in Settings › RomFS first.", "Lade zuerst deine prod.keys unter Einstellungen › RomFS."))
-            return
-        }
-        guard MeloNX.shared.isInstalled else {
-            alert = AlertMessage(title: "MeloNX", message: L("Install MeloNX first (Settings › MeloNX).", "Installiere zuerst MeloNX (Einstellungen › MeloNX)."))
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            guard let keys = KeyStore.load() else { return }
-            let contents = PackageReader.contents(of: url, keys: keys)
-            await MainActor.run {
-                if let base = contents.first(where: { $0.type == 0x80 }) {
-                    Task { await GameLibrary.shared.addToMeloNX(package: url, titleID: String(format: "%016llX", base.titleID)) }
-                } else if contents.contains(where: { $0.isUpdate || $0.isDLC }) {
-                    self.autoInstallUpdates(touching: [url])
-                } else {
-                    self.alert = AlertMessage(title: "MeloNX", message: L("No game found in this package.", "In diesem Paket ist kein Spiel."))
-                }
-            }
         }
     }
 

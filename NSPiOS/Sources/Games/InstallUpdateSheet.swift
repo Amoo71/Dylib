@@ -39,7 +39,7 @@ struct InstallUpdateSheet: View {
         store.extracted.filter { $0.isDirectory && !FS.ncaFiles(in: $0.url).ncas.isEmpty }
     }
 
-    private var canInstall: Bool { game.isMeloNX || ((base != nil || installedRomFS != nil) && store.job == nil) }
+    private var canInstall: Bool { (base != nil || installedRomFS != nil) && store.job == nil }
 
     var body: some View {
         NavigationStack {
@@ -52,11 +52,7 @@ struct InstallUpdateSheet: View {
                     .listRowBackground(Theme.rowBackground)
                 } else {
                     Section {
-                        if game.isMeloNX {
-                            statusRow(ok: true, title: "MeloNX",
-                                      detail: L("The update file is added to MeloNX, which applies it itself.",
-                                                "Die Update-Datei wird in MeloNX eingetragen, MeloNX spielt sie selbst ein."))
-                        } else if installedRomFS != nil {
+                        if installedRomFS != nil {
                             statusRow(ok: true, title: L("Installed game", "Installiertes Spiel"),
                                       detail: L("No base package needed: unchanged data comes from the installed game and is checked against the update's hashes.",
                                                 "Kein Basispaket nötig: unveränderte Daten kommen aus dem installierten Spiel und werden gegen die Prüfsummen des Updates geprüft."))
@@ -192,19 +188,6 @@ struct InstallUpdateSheet: View {
 
     private func install(_ url: URL, securityScoped: Bool) {
         let tid = game.titleID
-        if game.isMeloNX {
-            // MeloNX: Update-Datei eintragen, MeloNX spielt es selbst ein
-            let scoped = securityScoped && url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                try MeloNX.shared.addUpdate(titleID: tid, package: url)
-                store.toast = L("Update added to MeloNX", "Update in MeloNX eingetragen")
-            } catch {
-                store.alert = AlertMessage(title: "Update", message: error.localizedDescription)
-            }
-            dismiss()
-            return
-        }
         let then: @MainActor @Sendable (URL) -> Void = { [store] folder in store.finishUpdate(tidHex: tid, folder: folder) }
         let isPackage = PackageReader.supportedExtensions.contains(url.pathExtension.lowercased())
         if let romfs = installedRomFS {

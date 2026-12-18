@@ -29,7 +29,7 @@ enum ModStoreError: LocalizedError {
 
 /// Mods pro Spiel: <Games>/<ID>/mods/<Name>/{romfs,exefs,cheats}, aktiv/inaktiv in mods.json.
 /// nxnative: romfs und Code-Patches fließen beim Bauen ein (Code ist auf dem iPhone signiert, Patches also vorher),
-/// Cheats beim Start nach Documents/ns2ios/cheats. MeloNX: alles nach Documents/mods/contents/<ID>/ (Ryujinx-Format).
+/// Cheats beim Start nach Documents/ns2ios/cheats.
 enum ModStore {
     static func root(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid, isDirectory: true).appendingPathComponent("mods", isDirectory: true)
@@ -193,22 +193,6 @@ enum ModStore {
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             do { try fm.linkItem(at: file, to: dest) } catch { try fm.copyItem(at: file, to: dest) }
         }
-    }
-
-    /// MeloNX: aktive Mods nach Documents/mods/contents/<ID>/<Name> (Ryujinx liest romfs, exefs und cheats selbst).
-    @MainActor static func syncMeloNX(_ entry: GameEntry) {
-        guard let docs = MeloNX.shared.documents else { return }
-        let fm = FileManager.default
-        let dir = docs.appendingPathComponent("mods/contents/\(entry.titleID.lowercased())", isDirectory: true)
-        let manifest = dir.appendingPathComponent(".nspios-mods")
-        let previous = (try? String(contentsOf: manifest, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
-        for name in previous { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
-        let mods = list(entry.titleID).filter(\.enabled)
-        for mod in mods {
-            try? linkTree(root(entry.titleID).appendingPathComponent(mod.name), to: dir.appendingPathComponent(mod.name))
-        }
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? mods.map(\.name).joined(separator: "\n").write(to: manifest, atomically: true, encoding: .utf8)
     }
 
     /// nxnative: Cheats aktiver Mods nach Documents/ns2ios/cheats (die Shell liest <BuildID>.txt beim Start).

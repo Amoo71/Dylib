@@ -5,7 +5,6 @@ struct GamesView: View {
     @EnvironmentObject private var store: FileStore
     @ObservedObject private var library = GameLibrary.shared
     @ObservedObject private var builder = GameBuilder.shared
-    @ObservedObject private var melonx = MeloNX.shared
 
     @State private var showAdd = false
     @State private var settingsFor: GameEntry?
@@ -15,7 +14,6 @@ struct GamesView: View {
     @State private var tvFor: GameEntry?
     @State private var installUpdateFor: GameEntry?
     @State private var modsFor: GameEntry?
-    @State private var showAddMeloNX = false
 
     var body: some View {
         NavigationStack {
@@ -66,15 +64,8 @@ struct GamesView: View {
                     .accessibilityLabel(L("Game profiles", "Spielprofile"))
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button { showAdd = true } label: {
-                            Label(L("nxnative app (extracted game)", "nxnative-App (entpacktes Spiel)"), systemImage: "hammer")
-                        }
+                    Button { showAdd = true } label: { Image(systemName: "plus") }
                         .disabled(builder.running)
-                        Button { showAddMeloNX = true } label: {
-                            Label(L("MeloNX (any NSP/XCI)", "MeloNX (jedes NSP/XCI)"), systemImage: "cpu")
-                        }
-                    } label: { Image(systemName: "plus") }
                 }
             }
             .refreshable { await library.refresh() }
@@ -88,16 +79,6 @@ struct GamesView: View {
             .sheet(item: $modsFor) { game in
                 ModsSheet(game: game)
                     .presentationDetents([.medium, .large])
-            }
-            .sheet(isPresented: $showAddMeloNX) {
-                AddMeloNXSheet()
-                    .presentationDetents([.medium, .large])
-            }
-            .alert(L("MeloNX", "MeloNX"),
-                   isPresented: Binding(get: { melonx.errorMessage != nil }, set: { if !$0 { melonx.errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(melonx.errorMessage ?? "")
             }
             .sheet(item: $updateFor) { game in
                 AddGameSheet(programs: GameLibrary.availablePrograms(in: store.extractedDir).filter { $0.titleID == game.titleID },
@@ -158,17 +139,7 @@ struct GamesView: View {
 
     @ViewBuilder
     private func menu(for game: GameEntry) -> some View {
-        if game.isMeloNX {
-            Button { library.launch(game) } label: { Label(L("Play (MeloNX)", "Spielen (MeloNX)"), systemImage: "play.fill") }
-            Button { modsFor = game } label: { Label("Mods", systemImage: "puzzlepiece.extension") }
-            Button { installUpdateFor = game } label: {
-                Label(L("Install update…", "Update installieren …"), systemImage: "arrow.down.app")
-            }
-            Divider()
-            Button(role: .destructive) { deleteFor = game } label: { Label(L("Remove", "Entfernen"), systemImage: "trash") }
-        } else {
-            nxnativeMenu(for: game)
-        }
+        nxnativeMenu(for: game)
     }
 
     @ViewBuilder
@@ -241,18 +212,18 @@ private struct GameCard: View {
                         .foregroundStyle(.secondary)
                 }
                 status
-                if !game.isMeloNX, game.state == .ready, game.packerTag != GameBuilder.shellTag {
+                if game.state == .ready, game.packerTag != GameBuilder.shellTag {
                     Label(L("New nxnative \(GameBuilder.shellTag) – hold › Rebuild", "Neues nxnative \(GameBuilder.shellTag) – halten › Neu bauen"),
                           systemImage: "arrow.up.circle")
                         .font(.caption2)
                         .foregroundStyle(Theme.accent)
                 }
-                if !game.isMeloNX, game.program.isExperimental {
+                if game.program.isExperimental {
                     Label(L("Experimental (no profile)", "Experimentell (ohne Profil)"), systemImage: "flask.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
-                if !game.isMeloNX, !game.program.versionMatches, game.state != .building, game.state != .buildingFinal {
+                if !game.program.versionMatches, game.state != .building, game.state != .buildingFinal {
                     Label(L("Needs update \(game.program.profile?.versionName ?? "") – graphics may break",
                             "Braucht Update \(game.program.profile?.versionName ?? "") – Grafik kann kaputt sein"),
                           systemImage: "exclamationmark.triangle.fill")
@@ -303,12 +274,6 @@ private struct GameCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
-        case .ready where game.isMeloNX:
-            Label(prepared ? L("MeloNX · ready", "MeloNX · bereit")
-                           : L("MeloNX · open it once in LiveContainer (JIT)", "MeloNX · einmal in LiveContainer öffnen (JIT)"),
-                  systemImage: prepared ? "cpu.fill" : "info.circle")
-                .font(.caption)
-                .foregroundStyle(prepared ? .green : .orange)
         case .ready:
             VStack(alignment: .leading, spacing: 4) {
                 if prepared {
