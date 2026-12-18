@@ -14,3 +14,4 @@ __pycache__/
 xlate/gen/
 xlate/bin/
 xlate/obj/
+py/upstream.json

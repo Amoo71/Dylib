@@ -75,14 +75,22 @@ enum GameBuilderError: LocalizedError {
 final class GameBuilder: ObservableObject {
     static let shared = GameBuilder()
 
-    // ns2ios-shell-Release, zu dem der gebündelte Packer gehört (scripts/fetch_deps.sh: NS2IOS_TAG)
-    static let shellTag = "v0.0.0047"
-    static let shellFile = "ns2ios-20261121-ba34f1b-ba34f1b.zip"
-    static let shellURL = URL(string: "https://github.com/xinerqu/ns2ios-shell/releases/download/v0.0.0047/ns2ios-20261121-ba34f1b-ba34f1b.zip")!
-    static let shellSHA256 = "fb5175921a6ac63c82797093d2d66ddf7737952d7e2c56452eebfcc0c23dec4c"
+    // ns2ios-shell-Release, zu dem der gebündelte Packer gehört. Jeder Build nimmt das neueste upstream-Release
+    // (scripts/fetch_deps.sh) und schreibt es nach py/upstream.json: Shell, Packer und Profile passen immer zusammen.
+    private nonisolated static let upstream: [String: String] = {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("py/upstream.json"),
+              let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
+        return json
+    }()
+    nonisolated static let shellTag = upstream["tag"] ?? "v0.0.0047"
+    nonisolated static let shellFile = upstream["shellFile"] ?? "ns2ios-20261121-ba34f1b-ba34f1b.zip"
+    nonisolated static let shellURL = URL(string: upstream["shellURL"] ?? "")
+        ?? URL(string: "https://github.com/xinerqu/ns2ios-shell/releases/download/v0.0.0047/ns2ios-20261121-ba34f1b-ba34f1b.zip")!
+    nonisolated static let shellSHA256 = upstream["shellSHA256"] ?? "fb5175921a6ac63c82797093d2d66ddf7737952d7e2c56452eebfcc0c23dec4c"
 
     /// Commit von ns2ios-shell, zu dem der Packer gehört (Profile werden von genau diesem Stand geladen).
-    static let packerCommit = "ba34f1ba3e22ed18d215d73f50f76dfdb60f015e"
+    nonisolated static let packerCommit = upstream["commit"] ?? "ba34f1ba3e22ed18d215d73f50f76dfdb60f015e"
 
     /// Alle Spiele mit nxnative-Profil (aus profiles_index.tsv im gebündelten Packer).
     nonisolated static let profileIndex: [String: GameProfileInfo] = {
@@ -220,6 +228,11 @@ final class GameBuilder: ObservableObject {
         }
         guard try Self.sha256(of: temp) == Self.shellSHA256 else { throw GameBuilderError.shellChecksum }
         try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Shells älterer nxnative-Stände werden nicht mehr gebraucht
+        for old in (try? FileManager.default.contentsOfDirectory(at: path.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        where old.lastPathComponent != path.lastPathComponent {
+            try? FileManager.default.removeItem(at: old)
+        }
         try? FileManager.default.removeItem(at: path)
         try FileManager.default.moveItem(at: temp, to: path)
         return path

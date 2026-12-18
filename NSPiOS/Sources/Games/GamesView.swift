@@ -233,6 +233,12 @@ private struct GameCard: View {
                         .foregroundStyle(.secondary)
                 }
                 status
+                if !game.isMeloNX, game.state == .ready, game.packerTag != GameBuilder.shellTag {
+                    Label(L("New nxnative \(GameBuilder.shellTag) – hold › Rebuild", "Neues nxnative \(GameBuilder.shellTag) – halten › Neu bauen"),
+                          systemImage: "arrow.up.circle")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.accent)
+                }
                 if !game.isMeloNX, game.program.isExperimental {
                     Label(L("Experimental (no profile)", "Experimentell (ohne Profil)"), systemImage: "flask.fill")
                         .font(.caption2)

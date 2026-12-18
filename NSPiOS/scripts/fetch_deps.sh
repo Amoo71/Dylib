@@ -10,8 +10,33 @@ CAPSTONE_TAG=5.0.6
 SPIRV_TAG=vulkan-sdk-1.4.357.0
 LZ4_TAG=v1.10.0
 ZSTD_TAG=v1.5.7
-# ns2ios-shell (nxnative ohne Mac): Packer-Quellen; die Shell-App lädt NSPiOS zur Laufzeit aus demselben Release
-NS2IOS_TAG=v0.0.0047
+# ns2ios-shell (nxnative ohne Mac): Packer, Profile und Spiel-Shell kommen zusammen aus EINEM Release – standardmäßig
+# dem neuesten (NS2IOS_TAG=latest), damit neue und verbesserte Profile automatisch in jeden Build kommen. Ein fester
+# Stand: NS2IOS_TAG=v0.0.0047. Fällt die Abfrage aus, gilt der zuletzt bekannte Stand unten.
+NS2IOS_TAG="${NS2IOS_TAG:-latest}"
+FALLBACK_TAG=v0.0.0047
+FALLBACK_SHELL=ns2ios-20261121-ba34f1b-ba34f1b.zip
+API=https://api.github.com/repos/xinerqu/ns2ios-shell/releases
+AUTH=()
+[ -n "${GITHUB_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer $GITHUB_TOKEN")
+if [ "$NS2IOS_TAG" = latest ]; then URL="$API/latest"; else URL="$API/tags/$NS2IOS_TAG"; fi
+RELEASE_JSON=$(curl -fsSL ${AUTH[@]+"${AUTH[@]}"} "$URL" 2>/dev/null || true)
+read -r NS2IOS_TAG SHELL_FILE SHELL_URL < <(printf '%s' "$RELEASE_JSON" | python3 -c '
+import json, re, sys
+try:
+    d = json.load(sys.stdin)
+    zips = [a for a in d["assets"] if re.match(r"^ns2ios-.*\.zip$", a["name"])]
+    print(d["tag_name"], zips[0]["name"], zips[0]["browser_download_url"])
+except Exception:
+    print("")
+' || true)
+if [ -z "${NS2IOS_TAG:-}" ] || [ -z "${SHELL_FILE:-}" ]; then
+  echo "fetch_deps: upstream release not readable, using $FALLBACK_TAG"
+  NS2IOS_TAG=$FALLBACK_TAG
+  SHELL_FILE=$FALLBACK_SHELL
+  SHELL_URL="https://github.com/xinerqu/ns2ios-shell/releases/download/$FALLBACK_TAG/$FALLBACK_SHELL"
+fi
+echo "fetch_deps: ns2ios-shell $NS2IOS_TAG ($SHELL_FILE)"
 
 mkdir -p Vendor
 if [ ! -d Vendor/Python.xcframework ]; then
@@ -29,6 +54,9 @@ clone lz4 "$LZ4_TAG" https://github.com/lz4/lz4
 clone zstd "$ZSTD_TAG" https://github.com/facebook/zstd
 rm -f Vendor/zstd/lib/module.modulemap   # sonst importiert Clang zstd.h als Modul, ohne die erweiterten Typen
 
+if [ -d Vendor/ns2ios-shell ] && [ "$(git -C Vendor/ns2ios-shell describe --tags --exact-match 2>/dev/null)" != "$NS2IOS_TAG" ]; then
+  rm -rf Vendor/ns2ios-shell   # anderer Stand: neu holen
+fi
 clone ns2ios-shell "$NS2IOS_TAG" https://github.com/xinerqu/ns2ios-shell
 
 # Nur die Teile des Packers, die beim Packen gebraucht werden (das ganze Repo hat ~800 MB Spielprofile)
@@ -66,5 +94,19 @@ echo "Packer: $(du -sh py/packer | cut -f1)"
 rm -rf py/capstone
 cp -R Vendor/capstone/bindings/python/capstone py/capstone
 python3 scripts/patch_vendor.py
+
+# Welcher upstream-Stand in diesem Build steckt: NSPiOS lädt Spiel-Shell und Profile genau davon (py/upstream.json)
+COMMIT=$(git -C Vendor/ns2ios-shell rev-parse HEAD)
+SHELL_SHA=""
+TMPZIP=$(mktemp)
+if curl -fsSL -o "$TMPZIP" "$SHELL_URL"; then SHELL_SHA=$(shasum -a 256 "$TMPZIP" | cut -d' ' -f1); fi
+rm -f "$TMPZIP"
+[ -n "$SHELL_SHA" ] || { echo "fetch_deps: shell $SHELL_FILE not downloadable" >&2; exit 1; }
+python3 - "$NS2IOS_TAG" "$SHELL_FILE" "$SHELL_URL" "$SHELL_SHA" "$COMMIT" > py/upstream.json <<'PY'
+import json, sys
+tag, file, url, sha, commit = sys.argv[1:6]
+print(json.dumps({"tag": tag, "shellFile": file, "shellURL": url, "shellSHA256": sha, "commit": commit}, indent=1))
+PY
+echo "upstream: $(cat py/upstream.json | tr -d '\n')"
 
 echo "Python.xcframework:"; ls Vendor/Python.xcframework
