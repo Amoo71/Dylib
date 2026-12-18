@@ -57,6 +57,22 @@ struct CopyJob: Sendable {
         case section(NCASection, UInt64)
         /// Daten des gepatchten RomFS (Basisspiel + Update) ab virtuellem Offset.
         case patched(PatchedSection, UInt64)
+        /// Komprimierte Section (LZ4-Blöcke) ab virtuellem Offset.
+        case compressed(CompressedSection, UInt64)
+
+        /// Die ersten Bytes (für kleine Metadaten wie CNMT).
+        func read(fds: [Int32], file: Int, count: Int) throws -> Data {
+            switch self {
+            case .raw(let offset):
+                var data = Data(count: count)
+                let got = data.withUnsafeMutableBytes { pread(fds[file], $0.baseAddress, count, off_t(offset)) }
+                guard got == count else { throw PackageError.truncated }
+                return data
+            case .section(let s, let offset): return try s.read(fd: fds[file], at: offset, count: count)
+            case .patched(let p, let offset): return try p.read(fds: fds, at: offset, count: count)
+            case .compressed(let c, let offset): return try c.read(fds: fds, file: file, at: offset, count: count)
+            }
+        }
     }
 
     let path: String
@@ -83,6 +99,7 @@ enum NCAError: LocalizedError {
     case personalizedTicket
     case compressed
     case compressedSection
+    case sparseSection
     case missingBase(String)
     case baseUnavailable
     case updateNeedsBase(String)
@@ -100,7 +117,9 @@ enum NCAError: LocalizedError {
         case .compressed:
             return L("NCZ (compressed) – RomFS needs .nca.", "NCZ (komprimiert) – RomFS nur aus .nca.")
         case .compressedSection:
-            return L("This NCA uses compressed/sparse storage – not supported yet.", "Diese NCA nutzt komprimierten/sparse Speicher – noch nicht unterstützt.")
+            return L("This NCA's compressed storage could not be read.", "Der komprimierte Speicher dieser NCA lässt sich nicht lesen.")
+        case .sparseSection:
+            return L("This NCA uses sparse storage – not supported yet.", "Diese NCA nutzt Sparse-Speicher – noch nicht unterstützt.")
         case .baseUnavailable:
             return L("This part of the update needs the base game's package.", "Dieser Teil des Updates braucht das Paket des Basisspiels.")
         case .updateNeedsBase(let why):
@@ -227,34 +246,41 @@ enum NCAReader {
     // MARK: - RomFS
 
     static func planRomFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
-        try planRomFS(fsHeader: fs, root: root,
-                      read: { try section.read(fd: fd, at: $0, count: $1) },
-                      source: { .section(section, $0) })
+        if hasSparseLayer(fs) { throw NCAError.sparseSection }
+        let region = try romfsRegion(fs)
+        if compressionInfo(fs) != nil {
+            let (c, start) = try compressed(under: .section(section), fs: fs, region: region, fds: [fd], file: 0, check: isRomFSHeader)
+            return try planRomFS(romfsOffset: start, root: root,
+                                 read: { try c.read(fds: [fd], file: 0, at: $0, count: $1) },
+                                 source: { .compressed(c, $0) })
+        }
+        return try planRomFS(romfsOffset: region, root: root,
+                             read: { try section.read(fd: fd, at: $0, count: $1) },
+                             source: { .section(section, $0) })
     }
 
     /// Gepatchtes RomFS (Basisspiel + Update): Tabellen und Dateien kommen aus dem zusammengesetzten Strom.
     static func planRomFS(patched: PatchedSection, fds: [Int32], fsHeader fs: Data, root: String) throws -> [CopyJob] {
-        try planRomFS(fsHeader: fs, root: root,
-                      read: { try patched.read(fds: fds, at: $0, count: $1) },
-                      source: { .patched(patched, $0) })
-    }
-
-    static func checkPlainStorage(_ fs: Data) throws {
-        // Sparse (0x148) oder Kompression (0x178): eigene Bucket-Tree-Schichten, die hier fehlen
-        // wie LibHac: Sparse-Schicht bei Generation ≠ 0, Kompression bei Tabelle mit Offset und Größe
-        let sparseGeneration = fs.count >= 0x172 ? UInt16(fs[fs.startIndex + 0x170]) | UInt16(fs[fs.startIndex + 0x171]) << 8 : 0
-        if fs.count >= 0x1A0, sparseGeneration != 0 || (fs.le64(0x178) != 0 && fs.le64(0x180) != 0) {
-            throw NCAError.compressedSection
+        if hasSparseLayer(fs) { throw NCAError.sparseSection }
+        let region = try romfsRegion(fs)
+        if compressionInfo(fs) != nil {
+            let (c, start) = try compressed(under: .patched(patched), fs: fs, region: region, fds: fds, file: 0, check: isRomFSHeader)
+            return try planRomFS(romfsOffset: start, root: root,
+                                 read: { try c.read(fds: fds, file: 0, at: $0, count: $1) },
+                                 source: { .compressed(c, $0) })
         }
+        return try planRomFS(romfsOffset: region, root: root,
+                             read: { try patched.read(fds: fds, at: $0, count: $1) },
+                             source: { .patched(patched, $0) })
     }
 
-    private static func planRomFS(fsHeader fs: Data, root: String,
-                                  read: (UInt64, Int) throws -> Data,
-                                  source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
-        try checkPlainStorage(fs)
-        // Position der RomFS-Daten in der Section
-        let romfsOffset: UInt64
-        switch fs[3] {
+    static func isRomFSHeader(_ d: Data) -> Bool {
+        d.count >= 0x50 && d.le64(0) == 0x50 && d.le64(72) >= 0x50
+    }
+
+    /// Wo das RomFS (letztes Hash-Level) in der Section beginnt.
+    static func romfsRegion(_ fs: Data) throws -> UInt64 {
+        switch fs[fs.startIndex + 3] {
         case 3: // HierarchicalIntegrity (IVFC)
             guard String(decoding: fs.bytes(0x8, 4), as: UTF8.self) == "IVFC" else {
                 throw PackageError.corruptHeader("IVFC fehlt")
@@ -262,15 +288,19 @@ enum NCAReader {
             let levels = Int(fs.le32(0x8 + 0xC))
             let last = min(levels - 2, 5)
             guard last >= 0 else { throw PackageError.corruptHeader("IVFC-Level") }
-            romfsOffset = fs.le64(0x8 + 0x10 + last * 0x18)
+            return fs.le64(0x8 + 0x10 + last * 0x18)
         case 2: // HierarchicalSha256
             let layers = Int(fs.le32(0x2C))
             guard (1...5).contains(layers) else { throw PackageError.corruptHeader("Hash-Layer") }
-            romfsOffset = fs.le64(0x30 + (layers - 1) * 0x10)
+            return fs.le64(0x30 + (layers - 1) * 0x10)
         default:
-            throw PackageError.corruptHeader("unbekannter RomFS-Hashtyp \(fs[3])")
+            throw PackageError.corruptHeader("unbekannter RomFS-Hashtyp \(fs[fs.startIndex + 3])")
         }
+    }
 
+    private static func planRomFS(romfsOffset: UInt64, root: String,
+                                  read: (UInt64, Int) throws -> Data,
+                                  source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
         let header = try read(romfsOffset, 0x50)
         let dirMetaOffset = header.le64(24), dirMetaSize = header.le64(32)
         let fileMetaOffset = header.le64(56), fileMetaSize = header.le64(64)
@@ -334,18 +364,34 @@ enum NCAReader {
     // MARK: - ExeFS
 
     static func planExeFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
-        guard fs[3] == 2 else { throw PackageError.corruptHeader("ExeFS-Hashtyp") }
+        guard fs[fs.startIndex + 3] == 2 else { throw PackageError.corruptHeader("ExeFS-Hashtyp") }
+        if hasSparseLayer(fs) { throw NCAError.sparseSection }
         let layers = Int(fs.le32(0x2C))
         guard (1...5).contains(layers) else { throw PackageError.corruptHeader("Hash-Layer") }
-        let pfsOffset = fs.le64(0x30 + (layers - 1) * 0x10)
+        let region = fs.le64(0x30 + (layers - 1) * 0x10)
+        if compressionInfo(fs) != nil {
+            let (c, start) = try compressed(under: .section(section), fs: fs, region: region, fds: [fd], file: 0) {
+                $0.count >= 4 && String(decoding: $0.bytes(0, 4), as: UTF8.self) == "PFS0"
+            }
+            return try planExeFS(pfsOffset: start, root: root,
+                                 read: { try c.read(fds: [fd], file: 0, at: $0, count: $1) },
+                                 source: { .compressed(c, $0) })
+        }
+        return try planExeFS(pfsOffset: region, root: root,
+                             read: { try section.read(fd: fd, at: $0, count: $1) },
+                             source: { .section(section, $0) })
+    }
 
-        let head = try section.read(fd: fd, at: pfsOffset, count: 16)
+    private static func planExeFS(pfsOffset: UInt64, root: String,
+                                  read: (UInt64, Int) throws -> Data,
+                                  source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
+        let head = try read(pfsOffset, 16)
         guard String(decoding: head.bytes(0, 4), as: UTF8.self) == "PFS0" else { throw PackageError.invalidMagic }
         let count = Int(head.le32(4))
         let stringSize = Int(head.le32(8))
         guard count <= 4096, stringSize <= 1024 * 1024 else { throw PackageError.corruptHeader("ExeFS") }
 
-        let table = try section.read(fd: fd, at: pfsOffset + 16, count: count * 0x18 + stringSize)
+        let table = try read(pfsOffset + 16, count * 0x18 + stringSize)
         let strings = table.bytes(count * 0x18, stringSize)
         let dataStart = pfsOffset + UInt64(16 + count * 0x18 + stringSize)
 
@@ -357,7 +403,7 @@ enum NCAReader {
             return CopyJob(
                 path: root + "/" + sanitizeComponent(fileName.isEmpty ? "datei_\(i)" : fileName),
                 size: table.le64(at + 8),
-                source: .section(section, dataStart + table.le64(at))
+                source: source(dataStart + table.le64(at))
             )
         }
     }

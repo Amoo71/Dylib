@@ -434,6 +434,10 @@ extension PackageReader {
                     if fs[2] == 0 {
                         if section.isPatch {
                             patchFound = true
+                            if NCAReader.compressionInfo(fs) != nil {
+                                // komprimiertes RomFS: die Prüfsummen-Suche arbeitet auf den unkomprimierten Basisdaten
+                                throw NCAError.updateNeedsBase(L("compressed game data", "komprimierte Spieldaten"))
+                            }
                             let patched = try PatchedSection(baseSource: .none, patch: section, patchFile: nca.file, patchFS: fs, fds: fds)
                             _ = try ReconstructedBase.build(patched: patched, fds: fds, patchFS: fs, installedRomFS: installedRomFS,
                                                             cancel: cancel, progress: progress)

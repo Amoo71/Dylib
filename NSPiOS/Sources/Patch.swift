@@ -63,11 +63,11 @@ final class PatchedSection: @unchecked Sendable {
         let ctrExData = try plainPatch.read(fd: fd, at: ctrEx.offset, count: Int(ctrEx.size))
 
         var relocations: [Relocation] = []
-        let indirectEnd = try Self.entries(indirectData, entrySize: 0x14, count: indirect.count) { d, at in
+        let indirectEnd = try Self.bucketEntries(indirectData, entrySize: 0x14, count: indirect.count) { d, at in
             relocations.append(Relocation(virtual: d.le64(at), physical: d.le64(at + 8), fromPatch: d.le32(at + 16) != 0))
         }
         var subsections: [Subsection] = []
-        _ = try Self.entries(ctrExData, entrySize: 0x10, count: ctrEx.count) { d, at in
+        _ = try Self.bucketEntries(ctrExData, entrySize: 0x10, count: ctrEx.count) { d, at in
             subsections.append(Subsection(offset: d.le64(at), plain: d[d.startIndex + at + 8] == 1, generation: d.le32(at + 12)))
         }
         guard !relocations.isEmpty else { throw PackageError.corruptHeader("BKTR leer") }
@@ -77,7 +77,7 @@ final class PatchedSection: @unchecked Sendable {
     }
 
     /// Liest alle Einträge eines Bucket-Trees (Knotengröße 0x4000). Gibt das Ende des abgedeckten Bereichs zurück.
-    private static func entries(_ data: Data, entrySize: Int, count: Int, _ each: (Data, Int) -> Void) throws -> UInt64 {
+    static func bucketEntries(_ data: Data, entrySize: Int, count: Int, _ each: (Data, Int) -> Void) throws -> UInt64 {
         guard count > 0 else { return 0 }
         let perSet = (nodeSize - 0x10) / entrySize
         let offsetsPerNode = (nodeSize - 0x10) / 8
@@ -225,8 +225,7 @@ enum ContentMeta {
         for (_, fs, section) in header.sections where fs[2] == 1 || fs[3] == 2 {
             guard let jobs = try? NCAReader.planExeFS(fd: fd, section: section, fsHeader: fs, root: "cnmt"),
                   let cnmt = jobs.first(where: { $0.path.hasSuffix(".cnmt") }),
-                  case .section(let s, let offset) = cnmt.source,
-                  let data = try? s.read(fd: fd, at: offset, count: 0x10) else { continue }
+                  let data = try? cnmt.source.read(fds: [fd], file: 0, count: 0x10) else { continue }
             return Info(titleID: data.le64(0), version: data.le32(8), type: data[data.startIndex + 0xC])
         }
         return nil

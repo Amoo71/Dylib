@@ -477,14 +477,25 @@ enum PackageReader {
             guard outFD >= 0 else { throw posixError() }
             defer { close(outFD) }
 
-            if case .patched(let patched, let start) = job.source {
-                // Basisspiel + Update: blockweise aus dem zusammengesetzten Strom
+            let stream: ((UInt64, UnsafeMutableRawPointer, Int) throws -> Void)?
+            switch job.source {
+            case .patched(let patched, _):
+                stream = { try patched.read(fds: fds, at: $0, into: $1, count: $2) }
+            case .compressed(let compressed, _):
+                let file = job.file
+                stream = { try compressed.read(fds: fds, file: file, at: $0, into: $1, count: $2) }
+            default:
+                stream = nil
+            }
+            if let stream {
+                let start = Self.streamStart(job.source)
+                // Basisspiel + Update bzw. komprimierte Section: blockweise aus dem zusammengesetzten Strom
                 var position = start
                 var remaining = job.size
                 while remaining > 0 {
                     if cancel.isCancelled { throw PackageError.cancelled }
                     let chunk = Int(min(UInt64(bufferSize), remaining))
-                    try patched.read(fds: fds, at: position, into: plain, count: chunk)
+                    try stream(position, plain, chunk)
                     try writeAll(outFD, plain, chunk)
                     position += UInt64(chunk)
                     remaining -= UInt64(chunk)
@@ -505,7 +516,7 @@ enum PackageReader {
             switch job.source {
             case .raw(let offset):
                 readOffset = offset
-            case .patched:
+            case .patched, .compressed:
                 continue
             case .section(let section, let offset):
                 guard offset &+ job.size <= section.size else { throw PackageError.truncated }
@@ -555,6 +566,13 @@ enum PackageReader {
             }
         }
         progress(totalBytes, totalBytes, "")
+    }
+
+    private static func streamStart(_ source: CopyJob.Source) -> UInt64 {
+        switch source {
+        case .patched(_, let start), .compressed(_, let start): return start
+        case .raw(let start), .section(_, let start): return start
+        }
     }
 
     private static func readFully(_ fd: Int32, offset: UInt64, count: Int) -> Data? {
