@@ -373,7 +373,11 @@ extension PackageReader {
     ) throws -> ExtractResult {
         guard keys.headerKey != nil else { throw NCAError.missingKey("header_key") }
         var fds: [Int32] = []
-        defer { fds.forEach { close($0) } }
+        let nczTemp = PackageReader.nczTemp(near: destination)
+        defer {
+            fds.forEach { close($0) }
+            try? FileManager.default.removeItem(at: nczTemp)
+        }
         var ncas: [(name: String, file: Int, offset: UInt64, size: UInt64)] = []
         var tickets: [Data: Data] = [:]
 
@@ -389,9 +393,9 @@ extension PackageReader {
         }
 
         let isDirectory = (try? source.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-        if isDirectory || source.pathExtension.lowercased() == "nca" {
+        if isDirectory || ["nca", "ncz"].contains(source.pathExtension.lowercased()) {
             let found = FS.ncaFiles(in: source)
-            for url in found.ncas where url.pathExtension.lowercased() == "nca" {
+            for url in found.ncas where ["nca", "ncz"].contains(url.pathExtension.lowercased()) {
                 let size = UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                 ncas.append((url.lastPathComponent, try openFile(url), 0, size))
             }
@@ -407,9 +411,15 @@ extension PackageReader {
                 let got = data.withUnsafeMutableBytes { pread(fds[file], $0.baseAddress, Int(entry.size), off_t(entry.dataOffset)) }
                 if got == Int(entry.size) { addTicket(data) }
             }
-            for entry in entries where entry.name.lowercased().hasSuffix(".nca") {
+            for entry in entries where entry.name.lowercased().hasSuffix(".nca") || NCZ.isNCZ(entry.name) {
                 ncas.append((entry.name, file, entry.dataOffset, entry.size))
             }
+        }
+        // NSZ/XCZ: .ncz zur Original-NCA
+        if ncas.contains(where: { NCZ.isNCZ($0.name) }) {
+            let resolved = try resolveNCZ(ncas.map { NCACandidate(name: $0.name, path: $0.name, file: $0.file, offset: $0.offset, size: $0.size) },
+                                          fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
+            ncas = resolved.map { ($0.name, $0.file, $0.offset, $0.size) }
         }
 
         var jobs: [CopyJob] = []

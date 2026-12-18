@@ -233,6 +233,19 @@ private struct GameCard: View {
                     Label(L("Experimental (no profile)", "Experimentell (ohne Profil)"), systemImage: "flask.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
+                    if game.program.profile?.guessedMemory == true {
+                        Label(L("Memory layout guessed (nxnative checks it on a Mac) – black screen possible",
+                                "Speicher-Layout geraten (nxnative prüft es auf einem Mac) – schwarzer Bildschirm möglich"),
+                              systemImage: "memorychip")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    }
+                } else if let alias = game.program.profileTitleID, alias != game.program.titleID {
+                    Label(L("Profile \(alias) (same game build, other region)", "Profil \(alias) (gleicher Spiel-Build, andere Region)"),
+                          systemImage: "globe")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
                 if !game.program.versionMatches, game.state != .building, game.state != .buildingFinal {
                     Label(L("Needs update \(game.program.profile?.versionName ?? "") – graphics may break",
@@ -436,7 +449,7 @@ struct GameSettingsSheet: View {
         var id: String { title }
     }
 
-    private static let performanceKeys = ["DM_FPS_TARGET", "DM_VARIABLE_STEP", "DM_FRAMEGEN", "DM_DYNAMIC_RESOLUTION", "DM_RENDER_SCALE",
+    private static let performanceKeys = ["DM_OPMODE", "DM_SCREEN_ASPECT", "DM_FPS_TARGET", "DM_VARIABLE_STEP", "DM_FRAMEGEN", "DM_DYNAMIC_RESOLUTION", "DM_RENDER_SCALE",
                                           "DM_PRESENT_UPSCALE", "DM_UPSCALER", "DM_DISPLAY_RES", "DM_PRESENT_SNAP", "DM_FPS_HOLD",
                                           "DM_NVN_ENC_THREAD", "DM_PSO_MTL4", "DM_PSO_PREBUILD", "DM_PSO_WARM_MAX", "DM_NVN_BARRIER",
                                           "DM_FRAMEGEN_SCALE"]
@@ -444,10 +457,11 @@ struct GameSettingsSheet: View {
     private var presets: [Preset] {
         [
             Preset(title: L("Max FPS (heavy games)", "Max. FPS (schwere Spiele)"),
-                   subtitle: L("60 fps with variable step, dynamic & 75 % resolution, MetalFX, frame buffering",
-                               "60 fps mit variabler Bildrate, dynamischer & 75 %-Auflösung, MetalFX, Bildpuffer"),
+                   subtitle: L("Handheld resolution, 60 fps with variable step, dynamic & 75 % resolution, MetalFX, frame buffering",
+                               "Handheld-Auflösung, 60 fps mit variabler Bildrate, dynamischer & 75 %-Auflösung, MetalFX, Bildpuffer"),
                    icon: "hare.fill",
-                   values: ["DM_FPS_TARGET": "60", "DM_VARIABLE_STEP": "1", "DM_DYNAMIC_RESOLUTION": "1", "DM_RENDER_SCALE": "0.75",
+                   values: ["DM_OPMODE": "0", "DM_SCREEN_ASPECT": "0",
+                            "DM_FPS_TARGET": "60", "DM_VARIABLE_STEP": "1", "DM_DYNAMIC_RESOLUTION": "1", "DM_RENDER_SCALE": "0.75",
                             "DM_PRESENT_UPSCALE": "metalfx", "DM_PRESENT_SNAP": "1", "DM_FPS_HOLD": "off", "DM_NVN_ENC_THREAD": "1",
                             "DM_PSO_MTL4": "1", "DM_PSO_PREBUILD": "1", "DM_DISPLAY_RES": "720"]),
             Preset(title: L("Smooth & cool", "Flüssig & kühl"),
@@ -485,23 +499,23 @@ struct GameSettingsSheet: View {
                        pairs: [("on", on), ("off", off)]),
             ]),
             Group(title: L("Resolution", "Auflösung"),
-                  footer: L("Lower render scale = more fps. MetalFX upscales the picture back to full size.",
-                            "Niedrigere Renderskala = mehr fps. MetalFX skaliert das Bild wieder auf volle Größe."),
+                  footer: L("Lower render scale = more fps (only games with a render-scale fix; others keep their size). MetalFX upscales the picture back to full size. Handheld renders fewer pixels than Docked.",
+                            "Niedrigere Renderskala = mehr fps (nur Spiele mit Renderskala-Fix; andere behalten ihre Größe). MetalFX skaliert das Bild wieder auf volle Größe. Handheld rendert weniger Pixel als Docked."),
                   options: [
                 Option(key: "DM_OPMODE", title: L("Console mode", "Konsolenmodus"), icon: "tv",
                        pairs: [("1", "Docked"), ("0", L("Handheld (faster)", "Handheld (schneller)"))]),
                 Option(key: "DM_RENDER_SCALE", title: L("Render scale", "Renderskala"), icon: "aspectratio",
-                       pairs: [("0.5", "50 %"), ("0.6", "60 %"), ("0.67", "67 %"), ("0.75", "75 %"), ("0.85", "85 %"), ("1.0", "100 %")]),
+                       pairs: [("0.5", "50 %"), ("0.6", "60 %"), ("0.65", "65 %"), ("0.7", "70 %"), ("0.75", "75 %"), ("0.85", "85 %"), ("0.9", "90 %"), ("1.0", "100 %")]),
                 Option(key: "DM_DYNAMIC_RESOLUTION", title: L("Dynamic resolution", "Dynamische Auflösung"), icon: "arrow.up.and.down.and.arrow.left.and.right",
                        pairs: [("1", on), ("0", off)]),
-                Option(key: "DM_DISPLAY_RES", title: L("Docked resolution", "Auflösung im Docked-Modus"), icon: "display",
+                Option(key: "DM_DISPLAY_RES", title: L("Docked resolution (Switch 2 games)", "Docked-Auflösung (Switch-2-Spiele)"), icon: "display",
                        pairs: [("auto", L("Automatic", "Automatisch")), ("720", "720p"), ("1080", "1080p"), ("1440", "1440p"), ("2160", "4K")]),
                 Option(key: "DM_PRESENT_UPSCALE", title: L("Upscaling", "Hochskalieren"), icon: "wand.and.stars",
                        pairs: [("off", "Standard"), ("metalfx", "MetalFX")]),
                 Option(key: "DM_UPSCALER", title: L("Game's upscaler", "Upscaler des Spiels"), icon: "wand.and.rays",
                        pairs: [("game", L("Game's own", "Eigener des Spiels")), ("metalfx", "MetalFX")]),
-                Option(key: "DM_PICTURE_FIT", title: L("Picture", "Bild"), icon: "rectangle.expand.vertical",
-                       pairs: [("fit", L("Fit (16:9)", "Einpassen (16:9)")), ("fill", L("Fill screen", "Füllen"))]),
+                Option(key: "DM_SCREEN_ASPECT", title: L("Picture shape", "Bildform"), icon: "rectangle.expand.vertical",
+                       pairs: [("0", L("16:9 (Switch, faster)", "16:9 (Switch, schneller)")), ("auto", L("Match screen", "Wie Bildschirm"))]),
             ]),
             Group(title: L("Performance", "Leistung"),
                   footer: L("Frame buffering adds up to one frame of latency but keeps the GPU busy. Relaxed GPU barriers is experimental: faster, but can cause graphics glitches.",

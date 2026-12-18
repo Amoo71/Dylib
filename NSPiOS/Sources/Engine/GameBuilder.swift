@@ -64,6 +64,9 @@ struct GameProfileInfo: Sendable {
     var shaderVersions: [UInt32] = []
     /// Build-IDs von main, die das Profil registriert (Kleinbuchstaben, 32 Hex-Ziffern).
     var mainBuilds: [String] = []
+    /// Vorläufiges Profil eines Spiels mit virtuellem Adressspeicher und eigenem Heap: das Speicher-Layout ist nur geraten
+    /// (upstream prüft es mit einem Probelauf auf dem Mac) – schwarzer Bildschirm möglich.
+    var guessedMemory = false
 }
 
 enum GameBuilderError: LocalizedError {
@@ -153,7 +156,8 @@ final class GameBuilder: ObservableObject {
         let mark = packerPath.appendingPathComponent("dm/games/\(titleID)/NSPIOS_PROVISIONAL")
         guard let data = try? Data(contentsOf: mark),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return GameProfileInfo(name: "", route: json["route"] as? String ?? "nvn", status: json["status"] as? String ?? "provisional")
+        return GameProfileInfo(name: "", route: json["route"] as? String ?? "nvn", status: json["status"] as? String ?? "provisional",
+                               guessedMemory: json["heap_check"] as? Bool ?? false)
     }
 
     /// Spielname aus control/control.nacp eines entpackten Ordners (erste Sprache mit Namen, Englisch zuerst).

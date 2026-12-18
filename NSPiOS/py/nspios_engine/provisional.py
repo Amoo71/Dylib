@@ -42,13 +42,20 @@ def make(args):
     mark = pdir / PROVISIONAL_MARK
 
     def result(route, status, reason):
-        info = {'route': route, 'status': status, 'reason': reason, 'profile': str(pdir)}
+        info = {'route': route, 'status': status, 'reason': reason, 'profile': str(pdir), 'heap_check': heap_check}
         if status == 'provisional':
             mark.write_text(json.dumps(info), encoding='utf-8')
         return info
 
     if (pdir / 'game.tsv').is_file() and not mark.is_file():
         return {'route': '', 'status': 'registered', 'reason': 'the game has a real profile', 'profile': str(pdir)}
+
+    # Virtueller Adressspeicher + eigener Heap: upstream misst das Speicher-Layout mit einem Probelauf im Mac-Host
+    # (build_ipa_from_nsp.py heap_check). Auf dem iPhone bleibt es geraten – oft schwarzer Bildschirm oder Absturz.
+    try:
+        heap_check = bool(pg.heap_check_needed(exefs))
+    except Exception:
+        heap_check = False
 
     if not pg.aarch64(exefs / 'main.npdm'):
         return result('', 'arm32', 'a 32-bit ARM program, which Apple chips cannot run')

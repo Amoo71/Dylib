@@ -589,21 +589,61 @@ final class GameLibrary: ObservableObject {
 
     // MARK: - Einstellungen (Documents/env.txt des Spiels)
 
-    /// Ordner mit einem Unterordner pro DLC-Index (Verweise auf die entpackten DLC); nil ohne DLC.
-    private func runtimeAOC(_ titleID: String) -> URL? {
-        let ids = GameBuilder.dlcIDs(titleID)
-        guard !ids.isEmpty, let game = UInt64(titleID, radix: 16) else { return nil }
+    /// Mods und DLC für den Start ohne Neubau: als Hardlinks (kein Extra-Speicher) in den Documents-Ordner des Spiels,
+    /// damit das Spiel sie auch in einem anderen LiveContainer-Prozess sieht. Gibt die Pfade relativ zu Documents zurück
+    /// (die Shell wechselt vor dem Start nach Documents, wie bei DM_VK_CAPTURE=vkcap).
+    /// Unveränderte Quellen (gleiche Dateien, Größen, Zeiten) werden nicht neu verlinkt.
+    private func syncRuntimeContent(_ entry: GameEntry, docs: URL) -> (overlays: [String], aoc: String?) {
         let fm = FileManager.default
-        let dir = GameBuilder.gamesRoot.appendingPathComponent(titleID, isDirectory: true).appendingPathComponent("aoc", isDirectory: true)
-        try? fm.removeItem(at: dir)
-        guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil else { return nil }
-        var any = false
-        for id in ids {
-            guard let tid = UInt64(id, radix: 16), tid > game + 0x1000 else { continue }
-            let link = dir.appendingPathComponent(String(tid - game - 0x1000))
-            if (try? fm.createSymbolicLink(at: link, withDestinationURL: GameBuilder.dlcRoot(titleID).appendingPathComponent("\(id)/romfs"))) != nil { any = true }
+        let root = docs.appendingPathComponent("nspios", isDirectory: true)
+
+        var wanted: [(rel: String, source: URL)] = []
+        for (i, mod) in ModStore.romfsOverlays(entry.titleID).enumerated() {
+            let name = mod.deletingLastPathComponent().lastPathComponent
+            let safe = String(name.map { $0.isLetter || $0.isNumber ? $0 : "_" }.prefix(40))
+            wanted.append(("nspios/mods/\(String(format: "%02d", i))_\(safe)/romfs", mod))
         }
-        return any ? dir : nil
+        var aocRel: String?
+        if let game = UInt64(entry.titleID, radix: 16) {
+            for id in GameBuilder.dlcIDs(entry.titleID) {
+                guard let tid = UInt64(id, radix: 16), tid > game + 0x1000 else { continue }
+                wanted.append(("nspios/aoc/\(tid - game - 0x1000)", GameBuilder.dlcRoot(entry.titleID).appendingPathComponent("\(id)/romfs")))
+                aocRel = "nspios/aoc"
+            }
+        }
+
+        // Fingerabdruck der Quellen: ändert sich nichts, bleibt alles, wie es ist (Spielstart bleibt schnell)
+        var stamp = ""
+        for (rel, source) in wanted {
+            var count = 0, bytes: Int64 = 0, newest = 0.0
+            if let walker = fm.enumerator(at: source, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]) {
+                for case let url as URL in walker {
+                    guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                          v.isRegularFile == true else { continue }
+                    count += 1; bytes += Int64(v.fileSize ?? 0)
+                    newest = max(newest, v.contentModificationDate?.timeIntervalSince1970 ?? 0)
+                }
+            }
+            stamp += "\(rel)\t\(source.path)\t\(count)\t\(bytes)\t\(Int(newest))\n"
+        }
+        let stampURL = root.appendingPathComponent("content.stamp")
+        if (try? String(contentsOf: stampURL, encoding: .utf8)) != stamp {
+            try? fm.removeItem(at: root.appendingPathComponent("mods"))
+            try? fm.removeItem(at: root.appendingPathComponent("aoc"))
+            for (rel, source) in wanted {
+                do { try ModStore.linkTree(source, to: docs.appendingPathComponent(rel, isDirectory: true)) }
+                catch { errorMessage = L("Mods/DLC could not be prepared: ", "Mods/DLC konnten nicht vorbereitet werden: ") + error.localizedDescription }
+            }
+            if wanted.isEmpty {
+                try? fm.removeItem(at: stampURL)
+            } else {
+                try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+                try? stamp.write(to: stampURL, atomically: true, encoding: .utf8)
+            }
+        }
+        // Ordner von früher (Verweise neben dem Spiel) aufräumen
+        try? fm.removeItem(at: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID, isDirectory: true).appendingPathComponent("aoc"))
+        return (wanted.filter { $0.rel.hasPrefix("nspios/mods/") }.map(\.rel), aocRel)
     }
 
     /// Mods an/aus: env.txt (romfs-Overlay) und Cheats sofort aktualisieren – gilt beim nächsten Spielstart.
@@ -633,13 +673,13 @@ final class GameLibrary: ObservableObject {
                 values[String(key.dropFirst(Self.tvPrefix.count))] = value
             }
         }
-        // romfs-Mods zur Laufzeit (kein Neubau): aktive Mod-Ordner vor dem RomFS des Spiels
-        let overlays = ModStore.romfsOverlays(entry.titleID).map(\.path)
-        if !overlays.isEmpty, values["DM_ROMFS_OVERLAY"] == nil {
-            values["DM_ROMFS_OVERLAY"] = overlays.joined(separator: ":")
+        // romfs-Mods zur Laufzeit (kein Neubau): aktive Mod-Ordner vor dem RomFS des Spiels (erster gewinnt);
+        // DLC: <Index>/ → romfs des DLC (Index = DLC-ID − Spiel-ID − 0x1000), auch ohne Neubau
+        let runtime = syncRuntimeContent(entry, docs: docs)
+        if !runtime.overlays.isEmpty, values["DM_ROMFS_OVERLAY"] == nil {
+            values["DM_ROMFS_OVERLAY"] = runtime.overlays.joined(separator: ":")
         }
-        // DLC zur Laufzeit: <Index>/ → romfs des DLC (Index = DLC-ID − Spiel-ID − 0x1000), auch ohne Neubau
-        if values["DM_AOC_DIR"] == nil, let aoc = runtimeAOC(entry.titleID) { values["DM_AOC_DIR"] = aoc.path }
+        if values["DM_AOC_DIR"] == nil, let aoc = runtime.aoc { values["DM_AOC_DIR"] = aoc }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,
         // die erst später im Spiel entstehen (Neubau übernimmt sie dann).

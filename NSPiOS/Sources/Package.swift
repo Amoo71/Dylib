@@ -173,6 +173,41 @@ enum PackageReader {
         let size: UInt64
     }
 
+    /// NSZ/XCZ: jede .ncz zur Original-NCA entpacken (Temp-Ordner `temp`, gleiches Volume wie das Ziel) und als normale
+    /// NCA-Kandidatin weiterreichen (neuer Eintrag in `fds`, Pfad bleibt der des Containers).
+    static func resolveNCZ(_ candidates: [NCACandidate], fds: inout [Int32], temp: URL, cancel: CancelFlag,
+                           progress: @escaping (_ done: UInt64, _ total: UInt64, _ currentFile: String) -> Void) throws -> [NCACandidate] {
+        let compressed = candidates.filter { NCZ.isNCZ($0.name) }
+        guard !compressed.isEmpty else { return candidates }
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        let total = compressed.reduce(UInt64(0)) { $0 + $1.size }
+        var done: UInt64 = 0
+        var result: [NCACandidate] = []
+        for c in candidates {
+            guard NCZ.isNCZ(c.name) else { result.append(c); continue }
+            if cancel.isCancelled { throw PackageError.cancelled }
+            let name = String(c.name.dropLast(4)) + ".nca"
+            let url = temp.appendingPathComponent("\(result.count)-\(name)")
+            let before = done
+            let label = L("Unpacking NSZ: ", "NSZ entpacken: ") + c.name
+            var lastTick: UInt64 = 0
+            let size = try NCZ.decode(fd: fds[c.file], offset: c.offset, size: c.size, to: url, cancel: cancel) { d, _ in
+                let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                if now &- lastTick >= 80_000_000 { lastTick = now; progress(before + d, total, label) }
+            }
+            done += c.size
+            let fd = open(url.path, O_RDONLY)
+            guard fd >= 0 else { throw posixError() }
+            fds.append(fd)
+            result.append(NCACandidate(name: name, path: c.path, file: fds.count - 1, offset: 0, size: size))
+        }
+        return result
+    }
+
+    static func nczTemp(near destination: URL) -> URL {
+        destination.deletingLastPathComponent().appendingPathComponent(".nspios-ncz-\(UUID().uuidString)", isDirectory: true)
+    }
+
     /// Entpackt den Container nach `destination` – optional inkl. RomFS/ExeFS.
     ///
     /// Nutzt POSIX `pread`/`write` mit festen 16-MiB-Puffern und hardwarebeschleunigtem AES-CTR:
@@ -189,8 +224,13 @@ enum PackageReader {
 
         let inFD = open(source.path, O_RDONLY)
         guard inFD >= 0 else { throw posixError() }
-        defer { close(inFD) }
         _ = fcntl(inFD, F_RDAHEAD, 1)
+        var fds: [Int32] = [inFD]
+        let nczTemp = Self.nczTemp(near: destination)
+        defer {
+            fds.forEach { close($0) }
+            try? FileManager.default.removeItem(at: nczTemp)
+        }
 
         // 1) Container-Dateien
         var entries = info.entries.map { (path: $0.path, entry: $0) }
@@ -210,7 +250,7 @@ enum PackageReader {
 
         // NCAs (bei XCI nur aus der secure-Partition)
         let relevant = info.entries.filter { info.format == .nsp || $0.path.hasPrefix("secure/") }
-        let candidates = relevant
+        var candidates = relevant
             .filter { entry in
                 let lower = entry.name.lowercased()
                 return lower.hasSuffix(".nca") || lower.hasSuffix(".ncz")
@@ -226,7 +266,9 @@ enum PackageReader {
                     tickets[ticket.rightsID] = ticket.encryptedTitleKey
                 }
             }
-            let plan = planDecryption(fds: [inFD], candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
+            // NSZ/XCZ: .ncz erst zur Original-NCA (nur Inhalte, die nicht ausgeschlossen sind)
+            candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
+            let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
             jobs += plan.jobs
             warnings += plan.warnings
             decryptedNCAs = plan.decryptedNCAs
@@ -239,7 +281,7 @@ enum PackageReader {
             let roots = Set(only.map { "romfs_\($0.lowercased())" })
             jobs = jobs.filter { job in roots.contains(where: { job.path.lowercased().hasPrefix($0 + "/") }) }
         }
-        try run(jobs, fds: [inFD], destination: destination, cancel: cancel, progress: progress)
+        try run(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
         return ExtractResult(fileCount: jobs.count, decryptedCount: decryptedNCAs.count, ncaCount: candidates.count, warnings: warnings)
     }
 
@@ -253,7 +295,11 @@ enum PackageReader {
         progress: @escaping (_ done: UInt64, _ total: UInt64, _ currentFile: String) -> Void
     ) throws -> ExtractResult {
         var fds: [Int32] = []
-        defer { fds.forEach { close($0) } }
+        let nczTemp = Self.nczTemp(near: destination)
+        defer {
+            fds.forEach { close($0) }
+            try? FileManager.default.removeItem(at: nczTemp)
+        }
 
         var candidates: [NCACandidate] = []
         for url in ncaFiles {
@@ -274,6 +320,7 @@ enum PackageReader {
         }
 
         var usedPaths = Set<String>()
+        candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
         guard !plan.jobs.isEmpty else {
             throw PackageError.corruptHeader(
@@ -317,7 +364,11 @@ enum PackageReader {
         let updateInfo = try inspect(updateURL)
 
         var fds: [Int32] = []
-        defer { fds.forEach { close($0) } }
+        let nczTemp = Self.nczTemp(near: destination)
+        defer {
+            fds.forEach { close($0) }
+            try? FileManager.default.removeItem(at: nczTemp)
+        }
         for url in [baseURL, updateURL] {
             let fd = open(url.path, O_RDONLY)
             guard fd >= 0 else { throw posixError() }
@@ -328,9 +379,12 @@ enum PackageReader {
         func candidates(_ info: PackageInfo, file: Int) -> [NCACandidate] {
             info.entries
                 .filter { info.format == .nsp || $0.path.hasPrefix("secure/") }
-                .filter { $0.name.lowercased().hasSuffix(".nca") }
+                .filter { $0.name.lowercased().hasSuffix(".nca") || NCZ.isNCZ($0.name) }
                 .map { NCACandidate(name: $0.name, path: $0.path, file: file, offset: $0.dataOffset, size: $0.size) }
         }
+        // NSZ/XCZ: .ncz zur Original-NCA (eigene Datei-Einträge in fds)
+        let baseCandidates = try resolveNCZ(candidates(baseInfo, file: 0), fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
+        let updateCandidates = try resolveNCZ(candidates(updateInfo, file: 1), fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         var tickets: [Data: Data] = [:]
         for (info, fd) in [(baseInfo, fds[0]), (updateInfo, fds[1])] {
             for entry in info.entries where entry.name.lowercased().hasSuffix(".tik") && entry.size <= 0x10000 {
@@ -343,19 +397,19 @@ enum PackageReader {
 
         var warnings: [String] = []
         // RomFS-Sections der Basis-Programme
-        var baseRomFS: [UInt64: NCASection] = [:]
-        for c in candidates(baseInfo, file: 0) where !c.name.lowercased().hasSuffix(".cnmt.nca") {
+        var baseRomFS: [UInt64: (section: NCASection, file: Int)] = [:]
+        for c in baseCandidates where !c.name.lowercased().hasSuffix(".cnmt.nca") {
             do {
-                let header = try NCAReader.open(fd: fds[0], ncaOffset: c.offset, ncaSize: c.size, keys: keys, tickets: tickets)
+                let header = try NCAReader.open(fd: fds[c.file], ncaOffset: c.offset, ncaSize: c.size, keys: keys, tickets: tickets)
                 guard header.isProgram else { continue }
                 for (_, fs, section) in header.sections where fs[2] == 0 && !section.isPatch {
-                    baseRomFS[header.titleID] = section
+                    baseRomFS[header.titleID] = (section, c.file)
                 }
             } catch {
                 warnings.append("\(c.name): \(error.localizedDescription)")
             }
         }
-        func baseSection(for titleID: UInt64) -> NCASection? {
+        func baseSection(for titleID: UInt64) -> (section: NCASection, file: Int)? {
             baseRomFS[titleID] ?? baseRomFS[titleID & ~0x800] ?? (baseRomFS.count == 1 ? baseRomFS.values.first : nil)
         }
 
@@ -367,9 +421,9 @@ enum PackageReader {
         // Alle NCAs des Updates öffnen. Liegt das Basisspiel im selben Paket (XCI/NSP mit Spiel + Update), gehört dessen
         // ungepatchtes Programm nicht zum Ergebnis: nur das Programm mit Update-Patch zählt
         var updateNCAs: [(candidate: NCACandidate, header: NCAHeader)] = []
-        for c in candidates(updateInfo, file: 1) {
+        for c in updateCandidates {
             do {
-                updateNCAs.append((c, try NCAReader.open(fd: fds[1], ncaOffset: c.offset, ncaSize: c.size, keys: keys, tickets: tickets)))
+                updateNCAs.append((c, try NCAReader.open(fd: fds[c.file], ncaOffset: c.offset, ncaSize: c.size, keys: keys, tickets: tickets)))
             } catch {
                 warnings.append("\(c.name): \(error.localizedDescription)")
             }
@@ -383,7 +437,7 @@ enum PackageReader {
             }
             if c.name.lowercased().hasSuffix(".cnmt.nca") {
                 // Paket mit Spiel + Update hat zwei CNMTs: maßgeblich ist das Update (Typ Patch), nicht das Basisspiel (v0)
-                if let meta = ContentMeta.info(fd: fds[1], header: header) {
+                if let meta = ContentMeta.info(fd: fds[c.file], header: header) {
                     if meta.isUpdate {
                         updateVersion = max(updateVersion ?? 0, meta.version)
                     } else {
@@ -403,22 +457,22 @@ enum PackageReader {
                             guard let base = baseSection(for: header.titleID) else {
                                 throw NCAError.missingBase(String(format: "%016llX", header.titleID & ~0x800))
                             }
-                            let patched = try PatchedSection(base: base, baseFile: 0, patch: section, patchFile: 1, patchFS: fs, fds: fds)
+                            let patched = try PatchedSection(base: base.section, baseFile: base.file, patch: section, patchFile: c.file, patchFS: fs, fds: fds)
                             planned += try NCAReader.planRomFS(patched: patched, fds: fds, fsHeader: fs, root: "romfs" + suffix)
                         } else {
-                            planned += try NCAReader.planRomFS(fd: fds[1], section: section, fsHeader: fs, root: "romfs" + suffix)
+                            planned += try NCAReader.planRomFS(fd: fds[c.file], section: section, fsHeader: fs, root: "romfs" + suffix)
                         }
                     } else if fs[2] == 1, index == 0 {
-                        planned += try NCAReader.planExeFS(fd: fds[1], section: section, fsHeader: fs, root: "exefs" + suffix)
+                        planned += try NCAReader.planExeFS(fd: fds[c.file], section: section, fsHeader: fs, root: "exefs" + suffix)
                     }
                 }
             } else if header.isControl {
                 for (_, fs, section) in header.sections where fs[2] == 0 && !section.isPatch {
-                    planned += try NCAReader.planRomFS(fd: fds[1], section: section, fsHeader: fs, root: "control")
+                    planned += try NCAReader.planRomFS(fd: fds[c.file], section: section, fsHeader: fs, root: "control")
                 }
             }
             for job in planned {
-                jobs.append(CopyJob(path: uniquePath(job.path, used: &usedPaths), size: job.size, source: job.source, file: 1))
+                jobs.append(CopyJob(path: uniquePath(job.path, used: &usedPaths), size: job.size, source: job.source, file: c.file))
             }
         }
         guard programIndex > 0 else {

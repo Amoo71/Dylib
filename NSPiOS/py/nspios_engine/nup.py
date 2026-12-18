@@ -9,7 +9,7 @@ jede Datei gegen ihre SHA-256 prüft. Geschrieben wird lose, wie beim Entpacken 
 
 So gelten Mods, Profile, Shader-Aufteilung und Neubau unverändert.
 """
-import os, sys, time
+import os, sys, threading, time
 from pathlib import Path
 
 VERSION_MARKER = 'nspios-version.txt'
@@ -30,8 +30,16 @@ class Cancelled(Exception):
 class _Progress:
     def __init__(self, path, cancel, total):
         self.path, self.cancel, self.total, self.done, self.last = path, cancel, total, 0, 0.0
+        self.lock = threading.Lock()
+        self.stopped = False
 
     def step(self, n, name):
+        with self.lock:
+            self._step(n, name)
+
+    def _step(self, n, name):
+        if self.stopped:
+            raise Cancelled('cancelled')
         self.done += n
         now = time.monotonic()
         if now - self.last >= 0.25:
@@ -63,16 +71,44 @@ def _safe(name):
     return s
 
 
-def _tree(n, d, dst, progress, rel=''):
-    """Ordner d des Containers lose nach dst (Inhalt gegen SHA-256 geprüft)."""
+def _walk(n, d, dst, rel, files):
     dst.mkdir(parents=True, exist_ok=True)
     for name, isdir, i in n.children(d):
         s = _safe(name)
         if isdir:
-            _tree(n, i, dst / s, progress, rel + s + '/')
+            _walk(n, i, dst / s, rel + s + '/', files)
         else:
-            with open(dst / s, 'wb') as f:
-                n.copy(i, _Counting(f, progress, rel + s))
+            files.append((i, dst / s, rel + s))
+
+
+def _tree(n, d, dst, progress, rel=''):
+    """Ordner d des Containers lose nach dst (Inhalt gegen SHA-256 geprüft) – mehrere Dateien gleichzeitig:
+    der Reader liest nur aus seiner mmap, zstd/SHA-256/Schreiben geben die GIL frei."""
+    files = []
+    _walk(n, d, dst, rel, files)
+    files.sort(key=lambda f: -n.files[f[0]][1])   # große zuerst: am Ende wartet kein Thread auf eine einzelne große Datei
+
+    def one(item):
+        i, path, name = item
+        with open(path, 'wb') as f:
+            n.copy(i, _Counting(f, progress, name))
+
+    workers = max(1, min(os.cpu_count() or 4, 6))
+    if workers == 1 or len(files) < 2:
+        for item in files:
+            one(item)
+        return
+    import concurrent.futures as cf
+    with cf.ThreadPoolExecutor(workers) as ex:
+        futures = [ex.submit(one, item) for item in files]
+        try:
+            for fut in cf.as_completed(futures):
+                fut.result()
+        except BaseException:
+            progress.stopped = True        # laufende Kopien brechen beim nächsten Block ab
+            for fut in futures:
+                fut.cancel()
+            raise
 
 
 def _info(pn, n):

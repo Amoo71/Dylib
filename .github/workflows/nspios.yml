@@ -105,6 +105,18 @@ jobs:
           ./scripts/fetch_deps.sh
           echo "NS2IOS_TAG=$(python3 -c 'import json;print(json.load(open("py/upstream.json"))["tag"])')" >> "$GITHUB_ENV"
 
+      - name: NCZ-Dekoder testen (NSZ/XCZ, künstliche Testdaten)
+        run: |
+          python3 -m venv /tmp/nczvenv
+          /tmp/nczvenv/bin/pip -q install zstandard cryptography
+          mkdir -p build-test
+          /tmp/nczvenv/bin/python scripts/ncz_test/make_ncz.py build-test/ncz
+          clang -O2 -dynamiclib -DZSTD_STATIC_LINKING_ONLY Native/zstd_lib.c -o build-test/libzstd.dylib
+          xcrun swiftc -O Sources/NCZ.swift Sources/Crypto.swift Sources/BinaryData.swift \
+            scripts/ncz_test/Support.swift scripts/ncz_test/main.swift -o build-test/ncztest
+          NCZ_ZSTD_LIB="$PWD/build-test/libzstd.dylib" build-test/ncztest build-test/ncz
+          rm -rf build-test
+
       - name: .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
