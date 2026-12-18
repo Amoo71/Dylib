@@ -362,6 +362,7 @@ enum PackageReader {
         var jobs: [CopyJob] = []
         var usedPaths = Set<String>()
         var version: UInt32?
+        var updateVersion: UInt32?
         var programIndex = 0
         // Alle NCAs des Updates öffnen. Liegt das Basisspiel im selben Paket (XCI/NSP mit Spiel + Update), gehört dessen
         // ungepatchtes Programm nicht zum Ergebnis: nur das Programm mit Update-Patch zählt
@@ -381,7 +382,14 @@ enum PackageReader {
                 continue
             }
             if c.name.lowercased().hasSuffix(".cnmt.nca") {
-                version = version ?? ContentMeta.version(fd: fds[1], header: header)
+                // Paket mit Spiel + Update hat zwei CNMTs: maßgeblich ist das Update (Typ Patch), nicht das Basisspiel (v0)
+                if let meta = ContentMeta.info(fd: fds[1], header: header) {
+                    if meta.isUpdate {
+                        updateVersion = max(updateVersion ?? 0, meta.version)
+                    } else {
+                        version = max(version ?? 0, meta.version)
+                    }
+                }
                 continue
             }
             let titleHex = String(format: "%016llx", header.titleID & ~0x800)
@@ -418,7 +426,7 @@ enum PackageReader {
         }
 
         try run(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
-        if let version {
+        if let version = updateVersion ?? version {
             try? "\(version)\n".write(to: destination.appendingPathComponent(versionMarker), atomically: true, encoding: .utf8)
         }
         return ExtractResult(fileCount: jobs.count, decryptedCount: programIndex, ncaCount: jobs.count, warnings: warnings)

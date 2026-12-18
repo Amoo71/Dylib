@@ -99,6 +99,7 @@ struct RootView: View {
             if phase == .active {
                 Task { await GameLibrary.shared.refresh() }   // Shader-Aufnahme fertig? → automatisch fertig bauen
                 store.refresh()          // Änderungen aus der Dateien-App übernehmen
+                store.checkUpdatesForInstalledGames()   // Update liegt schon da (auch im NSP/XCI des Spiels)? → einspielen
                 updater.checkIfDue()
             }
         }

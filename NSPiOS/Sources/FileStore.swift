@@ -103,6 +103,8 @@ final class FileStore: ObservableObject {
     private var watchers: [DirectoryWatcher] = []
     private var refreshTask: Task<Void, Never>?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// Updates, die in dieser Sitzung schon eingeplant sind ("<TID>-<Version>")
+    private var updatesInFlight: Set<String> = []
 
     init() {
         documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -275,20 +277,44 @@ final class FileStore: ObservableObject {
 
     /// Nach einem Import: Gibt es für ein Spiel ein neueres Update und das Basisspiel unter Pakete, werden beide
     /// zusammengeführt und das Spiel neu gebaut (Spielstände bleiben). Noch nicht im Games-Tab → wird hinzugefügt.
-    func autoInstallUpdates(touching urls: [URL]) {
+    /// `force`: auch zusammenführen, wenn das Spiel laut Bibliothek schon diesen Stand hat (Nutzer hat „Entpacken“ gewählt).
+    func autoInstallUpdates(touching urls: [URL], force: Bool = false) {
         guard keyCount > 0, !urls.isEmpty else { return }
         let all = Array(Set(packages.map(\.url) + urls))
         Task.detached(priority: .userInitiated) {
             guard let keys = KeyStore.load() else { return }
             var metas: [URL: [ContentMeta.Info]] = [:]
             for url in all { metas[url] = PackageReader.contents(of: url, keys: keys) }
-            await self.applyUpdates(touching: urls, metas: metas)
+            await self.applyUpdates(touching: urls, metas: metas, force: force)
         }
     }
 
-    private func applyUpdates(touching urls: [URL], metas: [URL: [ContentMeta.Info]]) {
+    /// Beim Öffnen der App: Liegt unter Pakete ein Update (auch im selben NSP/XCI wie das Spiel), das neuer ist als der
+    /// Stand eines Spiels im Games-Tab, wird es eingespielt – auch ohne neuen Import.
+    func checkUpdatesForInstalledGames() {
+        guard keyCount > 0, !packages.isEmpty else { return }
+        let games = Dictionary(GameLibrary.shared.games.map { ($0.titleID, $0.version ?? 0) }, uniquingKeysWith: max)
+        guard !games.isEmpty else { return }
+        let urls = packages.map(\.url)
+        Task.detached(priority: .utility) {
+            guard let keys = KeyStore.load() else { return }
+            var metas: [URL: [ContentMeta.Info]] = [:]
+            for url in urls { metas[url] = PackageReader.contents(of: url, keys: keys) }
+            let touching = metas.filter { _, list in
+                list.contains { meta in
+                    guard meta.isUpdate, let have = games[String(format: "%016llX", meta.baseTitleID)] else { return false }
+                    return meta.version > have
+                }
+            }.map(\.key)
+            guard !touching.isEmpty else { return }
+            await self.applyUpdates(touching: touching, metas: metas, onlyUpdates: true)
+        }
+    }
+
+    private func applyUpdates(touching urls: [URL], metas: [URL: [ContentMeta.Info]], force: Bool = false,
+                              onlyUpdates: Bool = false) {
         // DLC: Inhalt unter dem Spiel ablegen, Spiel neu bauen (oder beim Hinzufügen mitnehmen)
-        for url in urls {
+        for url in urls where !onlyUpdates {
             let dlcs = (metas[url] ?? []).filter(\.isDLC)
             for (base, group) in Dictionary(grouping: dlcs, by: \.baseTitleID) {
                 let tidHex = String(format: "%016llX", base)
@@ -307,7 +333,11 @@ final class FileStore: ObservableObject {
             let (updateURL, update) = newest
             let tidHex = String(format: "%016llX", tid)
             let library = GameLibrary.shared
-            if let game = library.game(tidHex), (game.version ?? 0) >= update.version { continue }
+            if !force, let game = library.game(tidHex), (game.version ?? 0) >= update.version { continue }
+            // schon unterwegs (z. B. beim erneuten Öffnen der App)
+            let key = "\(tidHex)-\(update.version)"
+            guard !updatesInFlight.contains(key) || force else { continue }
+            updatesInFlight.insert(key)
             let name = library.game(tidHex)?.name ?? GameBuilder.profileIndex[tidHex]?.name ?? tidHex
             let then: @MainActor @Sendable (URL) -> Void = { folder in
                 self.finishUpdate(tidHex: tidHex, folder: folder)
@@ -420,9 +450,23 @@ final class FileStore: ObservableObject {
     // MARK: - Entpacken
 
     func enqueueExtraction(of url: URL, securityScoped: Bool = false) {
-        if !securityScoped, keyCount > 0, packages.contains(where: { $0.url == url }), Self.isAddOnPackage(url) {
-            autoInstallUpdates(touching: [url])
-            return
+        if !securityScoped, keyCount > 0, packages.contains(where: { $0.url == url }) {
+            if Self.isAddOnPackage(url) {
+                autoInstallUpdates(touching: [url])
+                return
+            }
+            // Spiel + Update im selben NSP/XCI: im Update-Stand entpacken (sonst käme nur das Basisspiel v0 heraus).
+            // Braucht das Profil auch das Basisspiel, wird es zusätzlich einzeln entpackt
+            if let keys = KeyStore.load() {
+                let metas = PackageReader.contents(of: url, keys: keys)
+                let combined = metas.filter { $0.type == 0x80 }.map(\.titleID).filter { tid in
+                    metas.contains { $0.isUpdate && $0.baseTitleID == tid }
+                }
+                if !combined.isEmpty {
+                    autoInstallUpdates(touching: [url], force: true)
+                    if !combined.contains(where: { Self.profileNeedsBaseToo($0) }) { return }
+                }
+            }
         }
         let isOwnCopy = url.deletingLastPathComponent().resolvingSymlinksInPath().path
             == packagesDir.resolvingSymlinksInPath().path

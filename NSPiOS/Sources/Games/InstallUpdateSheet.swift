@@ -190,10 +190,11 @@ struct InstallUpdateSheet: View {
         let tid = game.titleID
         let then: @MainActor @Sendable (URL) -> Void = { [store] folder in store.finishUpdate(tidHex: tid, folder: folder) }
         let isPackage = PackageReader.supportedExtensions.contains(url.pathExtension.lowercased())
-        if let romfs = installedRomFS {
-            store.enqueueUpdateOnInstalled(update: url, installedRomFS: romfs, securityScoped: securityScoped, then: then)
-        } else if let base, isPackage, !securityScoped {
+        // Basisspiel als Paket da (auch im selben NSP/XCI wie das Update): daraus zusammenführen – exakt und ohne Prüfsummen-Suche
+        if isPackage, !securityScoped, let base {
             store.enqueueMerged(base: base.url, update: url, then: then)
+        } else if let romfs = installedRomFS {
+            store.enqueueUpdateOnInstalled(update: url, installedRomFS: romfs, securityScoped: securityScoped, then: then)
         } else {
             store.alert = AlertMessage(title: L("Base game missing", "Basisspiel fehlt"),
                                        message: L("Build the game once, or import the base game's NSP/XCI.",

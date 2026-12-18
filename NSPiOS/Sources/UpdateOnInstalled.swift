@@ -420,7 +420,10 @@ extension PackageReader {
             let fd = fds[nca.file]
             guard let header = try? NCAReader.open(fd: fd, ncaOffset: nca.offset, ncaSize: nca.size, keys: keys, tickets: tickets) else { continue }
             if nca.name.lowercased().hasSuffix(".cnmt.nca") {
-                version = version ?? ContentMeta.version(fd: fd, header: header)
+                // nur das CNMT des Updates zählt (im selben Paket kann auch das des Basisspiels liegen, v0)
+                if let meta = ContentMeta.info(fd: fd, header: header), meta.isUpdate {
+                    version = max(version ?? 0, meta.version)
+                }
                 continue
             }
             var planned: [CopyJob] = []
