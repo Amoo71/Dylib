@@ -360,9 +360,22 @@ final class GameBuilder: ObservableObject {
                 try fm.createSymbolicLink(at: link, withDestinationURL: target)
             }
         }
-        // DLC: dlc/<DLC-ID>/romfs (der Packer macht daraus aoc/<Index>.img)
+        // Der Packer erkennt einen Dump nur mit base/exefs + base/romfs (sonst will er NSPs und prod.keys: "give prod.keys
+        // with -k"). Gibt es kein Basisspiel (mit Update entpackt), steht dort der Update-Stand: gepackt wird die Version
+        // aus updates/, base/ liefert nur die Titel-ID
+        let baseDir = dump.appendingPathComponent("base", isDirectory: true)
+        if !fm.fileExists(atPath: baseDir.appendingPathComponent("exefs/main.npdm").path) {
+            try? fm.removeItem(at: baseDir)
+            try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+            for (name, target) in [("exefs", program.exefs), ("romfs", program.romfs)] {
+                try fm.createSymbolicLink(at: baseDir.appendingPathComponent(name), withDestinationURL: target)
+            }
+        }
+        // DLC: dlc/<DLC-ID>/<Add-on-Index>/romfs – Index = DLC-ID − Spiel-ID − 0x1000 (ab 1); der Packer macht daraus aoc/<Index>
         for id in Self.dlcIDs(program.titleID) {
-            let dir = dump.appendingPathComponent("dlc/\(id)", isDirectory: true)
+            guard let dlcTID = UInt64(id, radix: 16), let gameTID = UInt64(program.titleID, radix: 16),
+                  dlcTID > gameTID + 0x1000 else { continue }
+            let dir = dump.appendingPathComponent("dlc/\(id)/\(dlcTID - gameTID - 0x1000)", isDirectory: true)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try fm.createSymbolicLink(at: dir.appendingPathComponent("romfs"),
                                       withDestinationURL: Self.dlcRoot(program.titleID).appendingPathComponent("\(id)/romfs"))
