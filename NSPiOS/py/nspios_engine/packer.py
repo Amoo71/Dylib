@@ -145,7 +145,8 @@ def _install():
     os.environ['DMSH_PROCS'] = '0'         # dmsh_build.py: Shader in Threads statt Prozessen fertigstellen
     os.environ['NXN_METAL_TOOLS'] = 'off'  # kein Metal-Compiler: Quellen ins Paket, das Gerät kompiliert beim 1. Start
     os.environ['NSPIOS_ONE_LIBRARY'] = '1' # Reflexion ohne entry_u_side (keine <key>_bx, siehe scripts/patch_vendor.py)
-    os.environ.setdefault('J', '4')
+    # Threads für Übersetzung/spirv-cross: alle Kerne (der Übersetzer läuft jetzt parallel, siehe native.dmsh_xlate)
+    os.environ.setdefault('J', str(max(2, min(os.cpu_count() or 4, 8))))
 
     # Prozess-Pools (shader_split.py u. a.) → Thread-Pools: iOS startet keine Zusatzprozesse.
     import concurrent.futures as cf

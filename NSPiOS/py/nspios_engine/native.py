@@ -61,8 +61,8 @@ def xlate_available():
 def dmsh_xlate(args):
     """Führt dmsh_xlate im Prozess aus (wie die CLI). Gibt (Rückgabewert, stdout, stderr) zurück.
 
-    Der Übersetzer schreibt auf die Datei-Deskriptoren 1/2; die werden für die Dauer des Aufrufs in Temp-Dateien
-    umgeleitet (seriell, damit sich Aufrufe nicht die Ausgabe teilen).
+    Neue Builds: jeder Aufruf schreibt in eigene Temp-Dateien (nspios_dmsh_xlate_run) – Aufrufe laufen parallel.
+    Ältere Bibliothek (oder NSPIOS_XLATE_SERIAL=1): Deskriptoren 1/2 umleiten, seriell.
     """
     global _xlate
     if not xlate_available():
@@ -73,33 +73,45 @@ def dmsh_xlate(args):
         _xlate.nspios_dmsh_xlate_main.restype = ctypes.c_int
     argv = [str(a).encode() for a in args]
     arr = (ctypes.c_char_p * max(len(argv), 1))(*argv)
-    with _xlate_lock:
-        out_fd, out_path = tempfile.mkstemp(suffix='.out')
-        err_fd, err_path = tempfile.mkstemp(suffix='.err')
-        import sys
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:
-                pass
-        saved_out, saved_err = os.dup(1), os.dup(2)
-        try:
-            os.dup2(out_fd, 1)
-            os.dup2(err_fd, 2)
-            rc = _xlate.nspios_dmsh_xlate_main(len(argv), arr)
-        finally:
-            os.dup2(saved_out, 1)
-            os.dup2(saved_err, 2)
-            os.close(saved_out)
-            os.close(saved_err)
-            os.close(out_fd)
-            os.close(err_fd)
-        with open(out_path, encoding='utf-8', errors='replace') as f:
-            out = f.read()
-        with open(err_path, encoding='utf-8', errors='replace') as f:
-            err = f.read()
-        os.remove(out_path)
-        os.remove(err_path)
+    run_to = getattr(_xlate, 'nspios_dmsh_xlate_run', None)
+    if run_to is not None and os.environ.get('NSPIOS_XLATE_SERIAL') != '1':
+        # Eigene Ausgabe-Deskriptoren pro Aufruf: mehrere Übersetzungen laufen gleichzeitig (ctypes gibt die GIL frei),
+        # so nutzt dmsh_build.py seine J Threads wirklich
+        run_to.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.c_int, ctypes.c_int]
+        run_to.restype = ctypes.c_int
+        with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+            rc = run_to(len(argv), arr, fo.fileno(), fe.fileno())
+            fo.seek(0); fe.seek(0)
+            out = fo.read().decode('utf-8', 'replace')
+            err = fe.read().decode('utf-8', 'replace')
+    else:
+      with _xlate_lock:
+          out_fd, out_path = tempfile.mkstemp(suffix='.out')
+          err_fd, err_path = tempfile.mkstemp(suffix='.err')
+          import sys
+          for stream in (sys.stdout, sys.stderr):
+              try:
+                  stream.flush()
+              except Exception:
+                  pass
+          saved_out, saved_err = os.dup(1), os.dup(2)
+          try:
+              os.dup2(out_fd, 1)
+              os.dup2(err_fd, 2)
+              rc = _xlate.nspios_dmsh_xlate_main(len(argv), arr)
+          finally:
+              os.dup2(saved_out, 1)
+              os.dup2(saved_err, 2)
+              os.close(saved_out)
+              os.close(saved_err)
+              os.close(out_fd)
+              os.close(err_fd)
+          with open(out_path, encoding='utf-8', errors='replace') as f:
+              out = f.read()
+          with open(err_path, encoding='utf-8', errors='replace') as f:
+              err = f.read()
+          os.remove(out_path)
+          os.remove(err_path)
     # Falls .NET doch über NSLog schreibt ("2026-01-01 12:00:00.000 NSPiOS[1:2] text"): Präfix entfernen, und
     # Ausgaben ohne [RED] als stdout werten (dort erwartet der Packer z. B. die Quell-Prüfsumme).
     import re
