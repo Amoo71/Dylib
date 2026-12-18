@@ -74,9 +74,11 @@ final class GameLibrary: ObservableObject {
 
     nonisolated static let cleanAfterBuildKey = "gamesCleanAfterBuild"
     nonisolated static let deleteSourceNCAKey = "gamesDeleteSourceNCAs"
+    /// Jedes Spiel, das nativ laufen kann, nach dem Entpacken automatisch bauen.
+    nonisolated static let autoBuildKey = "gamesAutoBuild"
 
     init() {
-        UserDefaults.standard.register(defaults: [Self.cleanAfterBuildKey: true])
+        UserDefaults.standard.register(defaults: [Self.cleanAfterBuildKey: true, Self.autoBuildKey: true])
         load()
     }
 
@@ -271,7 +273,52 @@ final class GameLibrary: ObservableObject {
         Task { await rebuild(entry, recapture: false) }
     }
 
+    /// Warteschlange für automatische Arbeit (Spiele bauen, Updates einspielen): nacheinander, nie zwei Builds gleichzeitig.
+    private var pendingJobs: [(id: String, run: @MainActor () async -> Void)] = []
+    private var jobRunning = false
+
+    func enqueueJob(_ id: String, _ run: @escaping @MainActor () async -> Void) {
+        guard !pendingJobs.contains(where: { $0.id == id }) else { return }
+        pendingJobs.append((id, run))
+        runQueuedRebuild()
+    }
+
+    /// Nach dem Entpacken: jedes Programm im Ordner, das nativ laufen kann und noch nicht im Games-Tab ist, bauen.
+    func autoAdd(folder: URL) {
+        guard UserDefaults.standard.bool(forKey: Self.autoBuildKey) else { return }
+        for program in GameBuilder.findPrograms(in: folder) where game(program.titleID) == nil {
+            guard program.isSupported else {
+                message = L("\(program.name): \(program.unsupportedReason ?? "") – not native", "\(program.name): \(program.unsupportedReason ?? "") – nicht nativ")
+                continue
+            }
+            enqueueJob("add-\(program.titleID)") { [weak self] in
+                guard let self, self.game(program.titleID) == nil else { return }
+                if program.isExperimental {
+                    // erst prüfen, ob es nativ geht – sonst keine Karte anlegen, nur kurz Bescheid geben
+                    do {
+                        try await GameBuilder.shared.prepareProvisional(program)
+                    } catch {
+                        self.message = "\(program.name): \(error.localizedDescription)"
+                        return
+                    }
+                }
+                await self.add(program)
+            }
+        }
+    }
+
     private func runQueuedRebuild() {
+        if GameBuilder.shared.running || jobRunning { return }
+        if !pendingJobs.isEmpty {
+            let job = pendingJobs.removeFirst()
+            jobRunning = true
+            Task {
+                await job.run()
+                jobRunning = false
+                runQueuedRebuild()
+            }
+            return
+        }
         while !rebuildQueued.isEmpty {
             let tid = rebuildQueued.removeFirst()
             if let entry = game(tid) {

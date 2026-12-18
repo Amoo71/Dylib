@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(FileStore.decryptKey) private var decrypt = true
     @AppStorage(FileStore.keepNCAKey) private var keepNCA = false
     @AppStorage(GameLibrary.cleanAfterBuildKey) private var cleanAfterBuild = true
+    @AppStorage(GameLibrary.autoBuildKey) private var autoBuild = true
     @AppStorage(GameLibrary.deleteSourceNCAKey) private var deleteSourceNCAs = false
 
     @AppStorage(UpdateManager.autoCheckKey) private var autoCheck = true
@@ -190,6 +191,10 @@ struct SettingsView: View {
             .listRowBackground(Theme.rowBackground)
         }
         Section("Games") {
+            Toggle(isOn: $autoBuild) {
+                SettingLabel(L("Build native games automatically", "Native Spiele automatisch bauen"), icon: "wand.and.stars", color: .green)
+            }
+            .listRowBackground(Theme.rowBackground)
             Toggle(isOn: $cleanAfterBuild) {
                 SettingLabel(L("Clean up after building", "Nach dem Bauen aufräumen"), icon: "sparkles", color: .teal)
             }

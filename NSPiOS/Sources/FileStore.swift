@@ -197,6 +197,7 @@ final class FileStore: ObservableObject {
     func importFiles(_ urls: [URL], extractAfterwards: Bool) {
         guard !urls.isEmpty else { return }
         let dir = packagesDir
+        let existing = packages.map(\.url)
         busy = L("Importing …", "Importiere …")
 
         Task.detached(priority: .userInitiated) {
@@ -221,7 +222,18 @@ final class FileStore: ObservableObject {
                 }
             }
             let updates = Set(imported.filter { Self.isAddOnPackage($0) })
-            await self.didImport(imported, errors: errors, extract: extractAfterwards, updates: updates)
+            var skip = updates
+            if let keys = KeyStore.load() {
+                var updatedTitles = Set<UInt64>()
+                for url in imported + existing {
+                    for meta in PackageReader.contents(of: url, keys: keys) where meta.isUpdate { updatedTitles.insert(meta.baseTitleID) }
+                }
+                for url in imported where !updates.contains(url)
+                    && PackageReader.contents(of: url, keys: keys).contains(where: { $0.type == 0x80 && updatedTitles.contains($0.titleID) }) {
+                    skip.insert(url)
+                }
+            }
+            await self.didImport(imported, errors: errors, extract: extractAfterwards, updates: skip)
         }
     }
 
@@ -232,8 +244,10 @@ final class FileStore: ObservableObject {
         } else if !imported.isEmpty {
             toast = L("\(imported.count) imported", "\(imported.count) importiert")
         }
-        if extract {
-            // Updates allein zu entpacken bringt nichts (nur Änderungen): die spielt autoInstallUpdates ein
+        // Automatisch: Spiele entpacken (danach baut NSPiOS jedes, das nativ laufen kann). Updates allein zu entpacken
+        // bringt nichts (nur Änderungen): die spielt autoInstallUpdates ein
+        let auto = keyCount > 0 && UserDefaults.standard.bool(forKey: GameLibrary.autoBuildKey)
+        if extract || auto {
             for url in imported where !updates.contains(url) { enqueueExtraction(of: url) }
         }
         refresh()
@@ -365,7 +379,7 @@ final class FileStore: ObservableObject {
             library.errorMessage = L("The merged folder holds no program for this game.", "Im zusammengeführten Ordner ist kein Programm für dieses Spiel.")
             return
         }
-        Task { @MainActor in
+        library.enqueueJob("update-\(tidHex)-\(folder.lastPathComponent)") {
             if let game = library.game(tidHex) {
                 let oldFolder = URL(fileURLWithPath: game.exefsPath).deletingLastPathComponent().standardizedFileURL
                 await library.update(game, with: program)
@@ -378,6 +392,12 @@ final class FileStore: ObservableObject {
                     self.refresh()
                 }
             } else if program.isSupported {
+                if program.isExperimental {
+                    do { try await GameBuilder.shared.prepareProvisional(program) } catch {
+                        library.message = "\(program.name): \(error.localizedDescription)"
+                        return
+                    }
+                }
                 await library.add(program)
             }
         }
@@ -583,6 +603,9 @@ final class FileStore: ObservableObject {
                 outcome = .failure(error)
             }
             await self.finishJob(name: next.source.lastPathComponent, folder: finalURL.lastPathComponent, outcome: outcome)
+            if case .success = outcome {
+                await MainActor.run { GameLibrary.shared.autoAdd(folder: finalURL) }   // nativ möglich → automatisch bauen
+            }
         }
     }
 
@@ -700,6 +723,9 @@ final class FileStore: ObservableObject {
                 outcome = .failure(error)
             }
             await self.finishJob(name: source.lastPathComponent, folder: targetDir.lastPathComponent, outcome: outcome)
+            if case .success = outcome {
+                await MainActor.run { GameLibrary.shared.autoAdd(folder: targetDir) }
+            }
         }
     }
 
