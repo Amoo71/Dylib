@@ -46,7 +46,8 @@ jobs:
           fi
 
   # Schneller Check: bekommt der Build-Job nach 4 Min keinen Mac, wird sofort ein
-  # Ersatz-Lauf auf macos-15 gestartet (der alte Lauf wird per Concurrency abgebrochen).
+  # Ersatz-Lauf auf Intel-Mac (macos-15-intel) gestartet – arm64-Macs haben bei GitHub oft
+  # keine Kapazität (der alte Lauf wird per Concurrency abgebrochen).
   mac-watchdog:
     needs: upstream
     if: needs.upstream.outputs.build == 'true' && (inputs.runner || 'macos-26') == 'macos-26'
@@ -67,9 +68,9 @@ jobs:
               *) echo "Mac-Runner zugeteilt ✓"; exit 0 ;;
             esac
           done
-          echo "::warning::Kein macos-26-Runner nach 4 Min – starte Ersatz-Lauf auf macos-15"
+          echo "::warning::Kein macos-26-Runner nach 4 Min – starte Ersatz-Lauf auf macos-15-intel"
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/nspios.yml/dispatches" \
-            -f ref="${{ github.ref_name }}" -f 'inputs[runner]=macos-15'
+            -f ref="${{ github.ref_name }}" -f 'inputs[runner]=macos-15-intel'
 
   build:
     needs: upstream
@@ -158,7 +159,12 @@ jobs:
           path: NSPiOS/NSPiOS.ipa
           if-no-files-found: error
 
+      - name: Selbsttest auf Intel-Mac nicht möglich
+        if: runner.arch != 'ARM64'
+        run: echo "::warning::Ersatz-Lauf auf Intel-Mac – Simulator-Selbsttest übersprungen (Engine-Bibliotheken nur für arm64-Simulator)"
+
       - name: Engine-Selbsttest im iOS-Simulator
+        if: runner.arch == 'ARM64'
         timeout-minutes: 20
         run: |
           set -o pipefail
@@ -213,6 +219,9 @@ jobs:
           {
             # ohne Commit-Trailer (Co-Authored-By, Session-Links): der Text erscheint in der App beim Update
             if [ -n "$COMMIT_MESSAGE" ]; then printf '%s\n' "$COMMIT_MESSAGE" \
+                | { grep -viE '^(co-authored-by|claude-session|signed-off-by):|claude\.ai/code' || true; } \
+                | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+            elif [ "$EVENT" = workflow_dispatch ]; then git log -1 --format=%B \
                 | { grep -viE '^(co-authored-by|claude-session|signed-off-by):|claude\.ai/code' || true; } \
                 | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
             elif [ "$EVENT" = schedule ]; then echo "Neues nxnative-Release $NS2IOS_TAG: neue und verbesserte Spielprofile."
