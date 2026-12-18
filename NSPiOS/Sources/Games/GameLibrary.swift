@@ -559,6 +559,7 @@ final class GameLibrary: ObservableObject {
     /// Spiel-Shell, Packer-Arbeitskopie und geladene Profile – NSPiOS holt bzw. erstellt sie beim nächsten Bauen neu.
     nonisolated static func cleanTools() -> Int64 {
         remove(GameBuilder.shellPath.deletingLastPathComponent()) + remove(GameBuilder.packerPath)
+            + remove(GameBuilder.root.appendingPathComponent("cache", isDirectory: true))
     }
 
     /// Temporäre Dateien der Engine (Python-Aufrufe, Downloads, Probeläufe).

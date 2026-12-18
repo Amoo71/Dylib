@@ -541,6 +541,12 @@ def pack(args):
     _install()
     packer = Path(args['packer'])
     script = packer / 'scripts' / 'nxn_pack.py'
+    # Der Packer legt seinen Cache (umgeschriebene Module, Shader-Bibliotheken) sonst neben das Arbeitsverzeichnis –
+    # auf dem iPhone ist das „/“ und nicht beschreibbar
+    cache = packer.parent / 'cache'
+    cache.mkdir(parents=True, exist_ok=True)
+    os.environ['NXN_SHADER_CACHE'] = str(cache)
+    os.environ.setdefault('NXN_SHADER_CACHE_GB', '2')   # upstream: 12 GB – zu viel für ein iPhone
     argv = [str(args['shell']), str(args['dump']), '--stop-after', 'assemble', '--keep-work']
     if args.get('no_shaders'):
         argv.append('--no-shaders')
