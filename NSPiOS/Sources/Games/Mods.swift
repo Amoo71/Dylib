@@ -108,6 +108,8 @@ enum ModStore {
             try fm.copyItem(at: source, to: input)
         } else if source.pathExtension.lowercased() == "zip" {
             try Unzip.extract(source, to: input)
+        } else if Archive.canOpen(source) {
+            try Archive.extract(source, to: input)       // RAR, 7z, tar …
         } else {
             try fm.createDirectory(at: input, withIntermediateDirectories: true)
             try fm.copyItem(at: source, to: input.appendingPathComponent(source.lastPathComponent))

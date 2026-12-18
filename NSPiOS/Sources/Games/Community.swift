@@ -42,7 +42,9 @@ enum Community {
         let name: String
         let size: Int
         let url: URL
-        var isInstallable: Bool { name.lowercased().hasSuffix(".zip") }
+        var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+        /// ZIP immer; RAR, 7z … über die libarchive des Systems
+        var isInstallable: Bool { fileExtension == "zip" || (Archive.canOpen(URL(fileURLWithPath: name)) && Archive.isAvailable) }
     }
 
     enum Failure: LocalizedError {
@@ -52,8 +54,8 @@ enum Community {
             switch self {
             case .http(let code): return L("Server answered HTTP \(code).", "Server antwortet mit HTTP \(code).")
             case .notZip(let name):
-                return L("\(name) is not a ZIP – open it on GameBanana and import it by hand.",
-                         "\(name) ist kein ZIP – auf GameBanana öffnen und von Hand importieren.")
+                return L("\(name) can't be unpacked here – open it on GameBanana and import it by hand.",
+                         "\(name) lässt sich hier nicht entpacken – auf GameBanana öffnen und von Hand importieren.")
             }
         }
     }
@@ -168,9 +170,9 @@ enum Community {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
         let clean = modName.replacingOccurrences(of: "/", with: "_").trimmingCharacters(in: .whitespaces)
-        let zip = dir.appendingPathComponent((clean.isEmpty ? "Mod" : clean) + ".zip")
-        try fm.moveItem(at: temp, to: zip)
-        return try ModStore.importMod(titleID, from: zip)
+        let archive = dir.appendingPathComponent((clean.isEmpty ? "Mod" : clean) + "." + file.fileExtension)
+        try fm.moveItem(at: temp, to: archive)
+        return try ModStore.importMod(titleID, from: archive)
     }
 
     // MARK: - Cheats als Mod
@@ -411,8 +413,8 @@ struct CommunityModsView: View {
                         .disabled(loading)
                 }
             } footer: {
-                Text(L("GameBanana: \(gbGame.name). ZIP files install with one tap; romfs mods and code patches need a rebuild.",
-                       "GameBanana: \(gbGame.name). ZIP-Dateien installieren mit einem Tipp; romfs-Mods und Code-Patches brauchen einen Neubau."))
+                Text(L("GameBanana: \(gbGame.name). ZIP, RAR and 7z install with one tap; romfs mods and code patches need a rebuild.",
+                       "GameBanana: \(gbGame.name). ZIP, RAR und 7z installieren mit einem Tipp; romfs-Mods und Code-Patches brauchen einen Neubau."))
             }
             .listRowBackground(Theme.rowBackground)
         }
@@ -461,7 +463,7 @@ struct CommunityModFilesView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(file.name).lineLimit(2)
                                     Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)
-                                         + (file.isInstallable ? "" : " · " + L("not a ZIP", "kein ZIP")))
+                                         + (file.isInstallable ? "" : " · " + L("open on GameBanana", "auf GameBanana öffnen")))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()

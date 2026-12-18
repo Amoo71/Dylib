@@ -108,6 +108,34 @@ struct RootView: View {
 
 /// `-nspios-selftest`: Engine-Selbsttest ausgeben und beenden (für CI im Simulator).
 enum EngineSelfTest {
+    /// Mods aus RAR/7z: libarchive des Systems laden und ein kleines tar damit entpacken.
+    static func archiveSelfTest() throws -> String {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("archive-selftest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let payload = Data("NSPiOS mod\n".utf8)
+        var header = [UInt8](repeating: 0, count: 512)
+        func put(_ text: String, at offset: Int) { for (i, b) in text.utf8.enumerated() { header[offset + i] = b } }
+        put("mod/romfs/a.txt", at: 0)
+        put("0000644", at: 100); put("0000000", at: 108); put("0000000", at: 116)
+        put(String(format: "%011o", payload.count), at: 124)
+        put("00000000000", at: 136)
+        put("        ", at: 148)
+        put("0", at: 156)
+        put("ustar", at: 257); put("00", at: 263)
+        let sum = header.reduce(0) { $0 + Int($1) }
+        put(String(format: "%06o", sum), at: 148); header[154] = 0; header[155] = 0x20
+        var tar = Data(header) + payload
+        tar += Data(count: (512 - payload.count % 512) % 512 + 1024)
+        let file = dir.appendingPathComponent("test.tar")
+        try tar.write(to: file)
+        try Archive.extract(file, to: dir.appendingPathComponent("out"))
+        let back = try Data(contentsOf: dir.appendingPathComponent("out/mod/romfs/a.txt"))
+        guard back == payload else { throw Archive.Failure.failed("selftest content differs") }
+        return "libarchive ok"
+    }
+
     static func runFromLaunchArgumentIfRequested() async {
         if ProcessInfo.processInfo.arguments.contains("-nspios-packtest") {
             let output = await GameBuilder.smokeTest()
@@ -119,7 +147,8 @@ enum EngineSelfTest {
         let line: String
         FileHandle.standardOutput.write(Data("[selftest] start (native: \(PythonEngine.nativeLibraryPath ?? "missing"))\n".utf8))
         do {
-            let result = try await PythonEngine.shared.selfTest()
+            var result = try await PythonEngine.shared.selfTest()
+            result["archive"] = try archiveSelfTest()
             let json = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
                 .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
             line = "NSPIOS_SELFTEST_OK \(json)"
