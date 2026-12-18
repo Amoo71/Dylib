@@ -7,12 +7,17 @@ on:
       - "NSPiOS/**"
       - ".github/workflows/nspios.yml"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS-Runner (Fallback, falls macos-26 nicht verfügbar)"
+        default: macos-26
   # Täglich: hat nxnative (ns2ios-shell) ein neues Release (neue/verbesserte Profile), baut sich NSPiOS damit neu
   schedule:
     - cron: "17 4 * * *"
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: nspios-${{ github.ref }}
@@ -40,10 +45,36 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Schneller Check: bekommt der Build-Job nach 4 Min keinen Mac, wird sofort ein
+  # Ersatz-Lauf auf macos-15 gestartet (der alte Lauf wird per Concurrency abgebrochen).
+  mac-watchdog:
+    needs: upstream
+    if: needs.upstream.outputs.build == 'true' && (inputs.runner || 'macos-26') == 'macos-26'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Mac-Runner verfügbar?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          for i in $(seq 1 16); do
+            sleep 15
+            st=$(gh api "$api/jobs" --jq '.jobs[] | select(.name=="build") | "\(.status) \(.runner_name)"' || true)
+            echo "[$((i*15))s] build: ${st:-?}"
+            case "$st" in
+              "queued "*|"") ;;
+              *) echo "Mac-Runner zugeteilt ✓"; exit 0 ;;
+            esac
+          done
+          echo "::warning::Kein macos-26-Runner nach 4 Min – starte Ersatz-Lauf auf macos-15"
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/nspios.yml/dispatches" \
+            -f ref="${{ github.ref_name }}" -f 'inputs[runner]=macos-15'
+
   build:
     needs: upstream
     if: needs.upstream.outputs.build == 'true'
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     env:
       # Build-Nummer automatisch aus Git/Actions → App erkennt neuere Versionen
       BUILD_NUMBER: ${{ github.run_number }}
