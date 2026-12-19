@@ -1,0 +1,723 @@
+// gamedec, native: the game's own Oodle / LZ5 decoder run directly on the iPhone's CPU (JIT through StikDebug).
+//
+// nxnative decodes shaders that sit in Oodle-compressed archives (Stray, Octopath Traveler 0, Bayonetta 3, Pokémon
+// Legends: Z-A ...) with the decoder linked into the game's own main: on a Mac dm/host/hle_oodle.c runs it natively, on
+// Windows dm/tools/gamedec runs it under ARMeilleure. An iPhone is ARM64 like the Switch, so the same function runs here
+// natively once the code may execute -- which iOS only allows with JIT (a debugger attached: StikDebug).
+//
+// This file follows dm/tools/gamedec (Nso.cs, Locate.cs, Guest.cs, Program.cs) rule for rule:
+//   * main (NSO0) is loaded as one flat image, its relocations applied (RELATIVE / GLOB_DAT / JUMP_SLOT / ABS64 / RELR)
+//   * the decoder: export LZ5_decompress_safe, else the only function referencing "OodleLZ_Decompress", else the
+//     OodleLZDecoder trio (MemorySizeNeeded / Create / DecodeSome), found by the same signatures as Locate.cs
+//   * imports: memcpy / memmove / memset / memcmp / strlen and the allocators are answered here (a linear heap given
+//     back after every block); main's own allocators are taken over; any other import stops the block with its name
+// Native-only additions: TPIDRRO_EL0 / TPIDR_EL0 reads point at a zeroed TLS page of our own (Horizon's TLS register
+// means something else on iOS), svc becomes udf (a Horizon supervisor call must never reach the Darwin kernel), and a
+// fault inside the guest fails the block instead of the app (sigsetjmp).
+//
+// Memory: iOS 26 with TXM gives executable memory only through StikDebug's script (brk #0xf00d, x16 = 1: PrepareRegion,
+// the answer an RX mapping; a vm_remap alias makes it writable). Without TXM a debugged process may mprotect RW → RX.
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <mach/mach.h>
+#include <libkern/OSCacheControl.h>
+#include "lz4.h"
+
+#define PAGE16 0x4000ull
+#define ROUND16(x) (((x) + PAGE16 - 1) & ~(PAGE16 - 1))
+
+extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+#define CS_DEBUGGED 0x10000000u
+
+// MARK: - JIT
+
+__attribute__((visibility("default"))) int nspios_jit_debugged(void) {
+    uint32_t flags = 0;
+    if (csops(getpid(), 0, &flags, sizeof flags) != 0) return 0;
+    return (flags & CS_DEBUGGED) != 0;
+}
+
+// Set by the app when it asked StikDebug for JIT with its iOS 26 script (universal.js): only then may brk #0xf00d be
+// used -- a brk nobody answers kills the process.
+static int g_script;
+__attribute__((visibility("default"))) void nspios_jit_set_script(int on) { g_script = on; }
+
+__attribute__((noinline, optnone, naked)) static void *jit26_prepare_region(void *address, size_t length) {
+    __asm__ volatile("mov x16, #1\n"
+                     "brk #0xf00d\n"
+                     "ret\n");
+}
+
+typedef struct { uint8_t *rx, *rw; size_t size; int script; } region_t;
+
+static int region_ok(void *p) {
+    uintptr_t v = (uintptr_t)p;
+    return v != 0 && v != (uintptr_t)-1 && v != 0x690000e0u && (v & (PAGE16 - 1)) == 0;
+}
+
+static int region_get(region_t *r, size_t size, char *err, size_t el) {
+    memset(r, 0, sizeof *r);
+    size = ROUND16(size);
+    if (!nspios_jit_debugged()) { snprintf(err, el, "JIT is not enabled (no debugger attached: start JIT through StikDebug)"); return -1; }
+    if (g_script) {
+        void *p = NULL;
+        for (int i = 0; i < 3; i++) {
+            p = jit26_prepare_region(NULL, size);
+            if (region_ok(p)) break;
+            p = NULL;
+            usleep(50000);
+        }
+        if (!p) { snprintf(err, el, "StikDebug gave no executable memory (%zu MB asked for): start JIT again with its script", size >> 20); return -1; }
+        vm_address_t rw = 0;
+        vm_prot_t cur = 0, max = 0;
+        kern_return_t kr = vm_remap(mach_task_self(), &rw, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                    (vm_address_t)(uintptr_t)p, FALSE, &cur, &max, VM_INHERIT_NONE);
+        if (kr != KERN_SUCCESS) { snprintf(err, el, "vm_remap of the JIT region failed (%d)", kr); return -1; }
+        kr = vm_protect(mach_task_self(), rw, size, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (kr != KERN_SUCCESS) { snprintf(err, el, "the JIT region's writable alias cannot be made writable (%d)", kr); return -1; }
+        r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = size; r->script = 1;
+        return 0;
+    }
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) { snprintf(err, el, "mmap of %zu MB failed", size >> 20); return -1; }
+    r->rx = r->rw = p; r->size = size; r->script = 0;
+    return 0;
+}
+
+static int is_executable(const void *p) {
+    vm_address_t a = (vm_address_t)(uintptr_t)p;
+    vm_size_t s = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj = MACH_PORT_NULL;
+    if (vm_region_64(mach_task_self(), &a, &s, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n, &obj) != KERN_SUCCESS) return 0;
+    return (info.protection & VM_PROT_EXECUTE) != 0;
+}
+
+// MARK: - NSO
+
+typedef struct { uint64_t off; uint32_t type; int sym; int64_t addend; } reloc_t;
+typedef struct { const char *name; uint16_t shndx; uint64_t value; } sym_t;
+
+typedef struct {
+    uint8_t *img; uint64_t size, text_end, ro_off, data_off, mod0, ehs;
+    sym_t *syms; uint64_t nsym;
+    reloc_t *rel; uint64_t nrel, caprel;
+} nso_t;
+
+static inline uint32_t U32(const uint8_t *b, uint64_t o) { uint32_t v; memcpy(&v, b + o, 4); return v; }
+static inline int32_t I32(const uint8_t *b, uint64_t o) { int32_t v; memcpy(&v, b + o, 4); return v; }
+static inline uint64_t U64(const uint8_t *b, uint64_t o) { uint64_t v; memcpy(&v, b + o, 8); return v; }
+static inline void P32(uint8_t *b, uint64_t o, uint32_t v) { memcpy(b + o, &v, 4); }
+static inline void P64(uint8_t *b, uint64_t o, uint64_t v) { memcpy(b + o, &v, 8); }
+
+static void rel_add(nso_t *n, uint64_t off, uint32_t type, int sym, int64_t add) {
+    if (n->nrel == n->caprel) { n->caprel = n->caprel ? n->caprel * 2 : 4096; n->rel = realloc(n->rel, n->caprel * sizeof *n->rel); }
+    n->rel[n->nrel++] = (reloc_t){ off, type, sym, add };
+}
+
+enum { R_ABS64 = 257, R_GLOB_DAT = 1025, R_JUMP_SLOT = 1026, R_RELATIVE = 1027 };
+
+static void nso_free(nso_t *n) { free(n->img); free(n->syms); free(n->rel); memset(n, 0, sizeof *n); }
+
+#define FAIL(...) do { snprintf(err, el, __VA_ARGS__); goto fail; } while (0)
+#define IN(o, len) ((uint64_t)(o) <= n->size && (uint64_t)(len) <= n->size - (uint64_t)(o))
+
+static int nso_load(nso_t *n, const char *path, char *err, size_t el) {
+    memset(n, 0, sizeof *n);
+    uint8_t *d = NULL; struct stat st;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { snprintf(err, el, "%s: %s", path, strerror(errno)); return -1; }
+    if (fstat(fd, &st) != 0 || st.st_size < 0x100) { close(fd); snprintf(err, el, "%s is not an NSO", path); return -1; }
+    d = malloc((size_t)st.st_size);
+    if (!d || pread(fd, d, (size_t)st.st_size, 0) != st.st_size) { close(fd); free(d); snprintf(err, el, "%s cannot be read", path); return -1; }
+    close(fd);
+    uint64_t fsz = (uint64_t)st.st_size;
+    if (memcmp(d, "NSO0", 4)) FAIL("%s is not an NSO (the magic is not NSO0)", path);
+    uint32_t flags = U32(d, 0xc), file[3], mem[3], size[3];
+    for (int i = 0; i < 3; i++) { file[i] = U32(d, 0x10 + i * 0x10); mem[i] = U32(d, 0x14 + i * 0x10); size[i] = U32(d, 0x18 + i * 0x10); }
+    uint64_t end = (uint64_t)mem[2] + size[2] + U32(d, 0x3c);
+    n->size = (end + 0xfff) & ~0xfffull;
+    if (n->size > (3ull << 30)) FAIL("main is too large (%llu MB)", (unsigned long long)(n->size >> 20));
+    n->img = calloc(1, n->size);
+    if (!n->img) FAIL("out of memory for main (%llu MB)", (unsigned long long)(n->size >> 20));
+    n->text_end = (uint64_t)mem[0] + size[0]; n->ro_off = mem[1]; n->data_off = mem[2];
+    for (int i = 0; i < 3; i++) {
+        uint32_t csz = (flags >> i & 1) ? U32(d, 0x60 + i * 4) : size[i];
+        if ((uint64_t)file[i] + csz > fsz || (uint64_t)mem[i] + size[i] > n->size) FAIL("main's segment %d lies outside the file", i);
+        if (flags >> i & 1) {
+            int got = LZ4_decompress_safe((const char *)d + file[i], (char *)n->img + mem[i], (int)csz, (int)size[i]);
+            if (got != (int)size[i]) FAIL("main's segment %d: LZ4 gave %d bytes, not %u", i, got, size[i]);
+        } else memcpy(n->img + mem[i], d + file[i], size[i]);
+    }
+    free(d); d = NULL;
+
+    const uint8_t *b = n->img;
+    n->mod0 = U32(b, 4);
+    if (!IN(n->mod0, 0x1c) || memcmp(b + n->mod0, "MOD0", 4)) FAIL("main has no MOD0");
+    uint64_t dyn = (uint64_t)((int64_t)n->mod0 + I32(b, n->mod0 + 4));
+    n->ehs = (uint64_t)((int64_t)n->mod0 + I32(b, n->mod0 + 16));
+    uint64_t rela = 0, relasz = 0, jmprel = 0, pltsz = 0, symtab = 0, strtab = 0, syment = 24, hash = 0, relr = 0, relrsz = 0, relrent = 8;
+    for (uint64_t o = dyn; ; o += 16) {
+        if (!IN(o, 16)) FAIL("main's dynamic section runs past its image");
+        uint64_t tag = U64(b, o), val = U64(b, o + 8);
+        if (tag == 0) break;
+        switch (tag) {
+            case 7: rela = val; break; case 8: relasz = val; break; case 23: jmprel = val; break; case 2: pltsz = val; break;
+            case 6: symtab = val; break; case 5: strtab = val; break; case 11: syment = val; break; case 4: hash = val; break;
+            case 36: relr = val; break; case 35: relrsz = val; break; case 37: relrent = val; break;
+        }
+    }
+    n->nsym = hash ? U32(b, hash + 4) : (strtab > symtab && syment ? (strtab - symtab) / syment : 0);
+    if (n->nsym > 4000000 || !IN(symtab, n->nsym * syment)) FAIL("main's symbol table is damaged");
+    n->syms = calloc(n->nsym ? n->nsym : 1, sizeof *n->syms);
+    for (uint64_t i = 0; i < n->nsym; i++) {
+        uint64_t o = symtab + i * syment, so = strtab + U32(b, o);
+        n->syms[i].name = so < n->size ? (const char *)b + so : "";
+        memcpy(&n->syms[i].shndx, b + o + 6, 2);
+        n->syms[i].value = U64(b, o + 8);
+    }
+    uint64_t starts[2] = { rela, jmprel }, sizes[2] = { relasz, pltsz };
+    for (int t = 0; t < 2; t++) {
+        if (!sizes[t]) continue;
+        if (!IN(starts[t], sizes[t])) FAIL("main's relocations lie outside its image");
+        for (uint64_t o = starts[t]; o + 24 <= starts[t] + sizes[t]; o += 24) {
+            uint64_t off = U64(b, o), info = U64(b, o + 8); int64_t add = (int64_t)U64(b, o + 16);
+            uint32_t type = (uint32_t)info, si = (uint32_t)(info >> 32);
+            if (type == R_RELATIVE) { rel_add(n, off, type, -1, add); continue; }
+            if (type != R_GLOB_DAT && type != R_JUMP_SLOT && type != R_ABS64) FAIL("main has a relocation type this tool does not know: %u", type);
+            if (si >= n->nsym) FAIL("a relocation names symbol %u of %llu", si, (unsigned long long)n->nsym);
+            rel_add(n, off, type, (int)si, add);
+        }
+    }
+    if (relr) {
+        if (relrent != 8 || !IN(relr, relrsz)) FAIL("main's DT_RELR is damaged");
+        uint64_t where = 0; int have = 0;
+        for (uint64_t o = relr; o < relr + relrsz; o += 8) {
+            uint64_t e = U64(b, o);
+            if (!(e & 1)) { if (!IN(e, 8)) FAIL("DT_RELR points outside main"); rel_add(n, e, R_RELATIVE, -1, (int64_t)U64(b, e)); where = e + 8; have = 1; continue; }
+            if (!have) FAIL("main's DT_RELR starts with a bitmap");
+            for (int k = 1; k < 64; k++) if (e >> k & 1) { uint64_t at = where + (uint64_t)(k - 1) * 8; if (!IN(at, 8)) FAIL("DT_RELR points outside main"); rel_add(n, at, R_RELATIVE, -1, (int64_t)U64(b, at)); }
+            where += 63 * 8;
+        }
+    }
+    for (uint64_t i = 0; i < n->nrel; i++) if (!IN(n->rel[i].off, 8)) FAIL("a relocation points outside main");
+    return 0;
+fail:
+    free(d);
+    nso_free(n);
+    return -1;
+}
+
+static uint64_t nso_export(const nso_t *n, const char *name) {
+    for (uint64_t i = 0; i < n->nsym; i++)
+        if (n->syms[i].shndx != 0 && n->syms[i].value != 0 && !strcmp(n->syms[i].name, name)) return n->syms[i].value;
+    return 0;
+}
+
+// MARK: - Locate (Locate.cs / hle_oodle.c)
+
+static uint32_t W(const nso_t *m, uint64_t pc) { return U32(m->img, pc); }
+
+static uint64_t eh_read(const nso_t *m, uint64_t *o, int enc, uint64_t ehs, int *bad) {
+    const uint8_t *b = m->img; uint64_t at = *o, v = 0; int fmt = enc & 0xF, app = enc & 0x70;
+    if (at + 8 > m->size) { *bad = 1; return 0; }
+    if (fmt == 0x3) { v = U32(b, at); *o += 4; }
+    else if (fmt == 0xB) { v = (uint64_t)(int64_t)I32(b, at); *o += 4; }
+    else if (fmt == 0x4) { v = U64(b, at); *o += 8; }
+    else { *bad = 1; return 0; }
+    return app == 0x10 ? v + at : app == 0x30 ? v + ehs : v;
+}
+
+// [start, end) of the function holding off; the table is read once and cached.
+typedef struct { uint64_t *starts; uint64_t n; } ftab_t;
+static int cmp_u64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+
+static int ftab_load(const nso_t *m, ftab_t *t) {
+    uint64_t ehs = m->ehs, o = ehs + 4; int bad = 0;
+    if (ehs + 4 > m->size) return -1;
+    int penc = m->img[ehs + 1], cenc = m->img[ehs + 2], tenc = m->img[ehs + 3];
+    eh_read(m, &o, penc, ehs, &bad); uint64_t n = eh_read(m, &o, cenc, ehs, &bad);
+    if (bad || n > 50000000) return -1;
+    t->starts = malloc((n ? n : 1) * 8); t->n = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        uint64_t s = eh_read(m, &o, tenc, ehs, &bad); eh_read(m, &o, tenc, ehs, &bad);
+        if (bad) break;
+        t->starts[t->n++] = s;
+    }
+    qsort(t->starts, t->n, 8, cmp_u64);
+    return 0;
+}
+static void fspan(const nso_t *m, const ftab_t *t, uint64_t off, uint64_t *start, uint64_t *end) {
+    uint64_t lo = 0, hi = t->n;   // last start <= off
+    while (lo < hi) { uint64_t mid = (lo + hi) / 2; if (t->starts[mid] <= off) lo = mid + 1; else hi = mid; }
+    *start = lo ? t->starts[lo - 1] : 0;
+    uint64_t j = lo; while (j < t->n && t->starts[j] <= off) j++;
+    *end = j < t->n ? t->starts[j] : m->text_end;
+}
+
+static int find_strs(const nso_t *m, const char *lit, int with_nul, uint64_t *out, int max) {
+    size_t len = strlen(lit) + (with_nul ? 1 : 0);
+    const uint8_t *ro = m->img + m->ro_off, *re = m->img + m->data_off, *p = ro;
+    int n = 0;
+    while (n < max && p < re && (p = memmem(p, (size_t)(re - p), lit, len))) {
+        if (p > ro && p[-1] == 0) out[n++] = (uint64_t)(p - m->img);
+        p += len;
+    }
+    return n;
+}
+
+static int ref_funcs(const nso_t *m, const ftab_t *t, const uint64_t *strs, int ns, uint64_t *fns, int max) {
+    int nf = 0;
+    if (!ns) return 0;
+    for (uint64_t pc = 0; pc + 4 <= m->text_end; pc += 4) {
+        uint32_t w = W(m, pc);
+        if ((w & 0x9F000000) != 0x90000000) continue;
+        int64_t imm = (int64_t)(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2)); if (imm & (1 << 20)) imm -= 1 << 21;
+        uint64_t page = (pc & ~0xFFFull) + (uint64_t)(imm << 12);
+        for (uint64_t k = 1; k < 8 && pc + 4 * k + 4 <= m->text_end; k++) {
+            uint32_t w2 = W(m, pc + 4 * k);
+            if ((w2 & 0xFF800000) != 0x91000000 || ((w2 >> 5) & 31) != (w & 31)) continue;
+            uint64_t a = page + ((w2 >> 10) & 0xFFF);
+            for (int i = 0; i < ns; i++) if (strs[i] == a) {
+                uint64_t f, e; fspan(m, t, pc + 4 * k, &f, &e);
+                int seen = 0; for (int j = 0; j < nf; j++) if (fns[j] == f) seen = 1;
+                if (!seen && nf < max) fns[nf++] = f;
+            }
+            break;
+        }
+    }
+    return nf;
+}
+
+static int calls(const nso_t *m, const ftab_t *t, uint64_t f, uint64_t target) {
+    uint64_t s, e; fspan(m, t, f, &s, &e);
+    for (uint64_t pc = f; pc + 4 <= e; pc += 4) {
+        uint32_t w = W(m, pc);
+        if ((w & 0xFC000000) != 0x94000000 && (w & 0xFC000000) != 0x14000000) continue;
+        int64_t imm = w & 0x3FFFFFF; if (imm & (1 << 25)) imm -= 1 << 26;
+        if ((uint64_t)((int64_t)pc + imm * 4) == target) return 1;
+    }
+    return 0;
+}
+
+static int magic_funcs(const nso_t *m, const ftab_t *t, uint64_t *fns, int max) {
+    int nf = 0;
+    for (uint64_t pc = 4; pc + 4 <= m->text_end; pc += 4) {
+        uint32_t w = W(m, pc), w0 = W(m, pc - 4);
+        if ((w & 0xFFE00000) != 0xF2E00000 || ((w >> 5) & 0xFFFF) != 0xabad) continue;
+        if ((w0 & 0xFFE00000) != 0xF2C00000 || ((w0 >> 5) & 0xFFFF) != 0xf00d || (w0 & 31) != (w & 31)) continue;
+        uint64_t f, e; fspan(m, t, pc, &f, &e);
+        int seen = 0; for (int j = 0; j < nf; j++) if (fns[j] == f) seen = 1;
+        if (!seen && nf < max) fns[nf++] = f;
+    }
+    return nf;
+}
+
+typedef struct { uint64_t dec, some, msn, create; int n_dec, n_some, n_msn, n_create; } locate_t;
+
+static int drop_callers(const nso_t *m, const ftab_t *t, uint64_t some, uint64_t *fns, int n) {
+    int k = 0;
+    for (int i = 0; i < n; i++) if (fns[i] != some && !calls(m, t, fns[i], some)) fns[k++] = fns[i];
+    return k;
+}
+
+static void locate_run(const nso_t *m, const ftab_t *t, locate_t *L) {
+    memset(L, 0, sizeof *L); L->n_dec = L->n_some = L->n_msn = L->n_create = -1;
+    uint64_t s[8], f[8], f2[8];
+    int ns = find_strs(m, "OodleLZ_Decompress", 1, s, 8);
+    if (ns > 0) { int nf = ref_funcs(m, t, s, ns, f, 8); L->n_dec = nf; if (nf == 1) L->dec = f[0]; }
+    uint64_t e1[8], e2[8];
+    int n1 = find_strs(m, "OODLE ERROR : 1000 calls without progress!\n", 1, e1, 8);
+    int n2 = find_strs(m, "OODLE ERROR : you didn't give me enough window!\n", 1, e2, 8);
+    if (n1 > 0 && n2 > 0) {
+        int a = ref_funcs(m, t, e1, n1, f, 8), b = ref_funcs(m, t, e2, n2, f2, 8);
+        L->n_some = 0;
+        for (int i = 0; i < a; i++) for (int j = 0; j < b; j++) if (f[i] == f2[j]) { L->some = f[i]; L->n_some++; }
+        if (L->n_some != 1) L->some = 0;
+    }
+    if (!L->some) return;
+    uint64_t e3[8];
+    int n3 = find_strs(m, "OODLE ERROR : OodleLZ_Decompress: asked to decode Legacy", 0, e3, 8);
+    if (n3 > 0) { int nf = drop_callers(m, t, L->some, f, ref_funcs(m, t, e3, n3, f, 8)); L->n_msn = nf; if (nf == 1) L->msn = f[0]; }
+    int nc = drop_callers(m, t, L->some, f, magic_funcs(m, t, f, 8)); L->n_create = nc; if (nc == 1) L->create = f[0];
+}
+
+// MARK: - Guest heap and imports
+
+typedef struct gd gd_t;
+static __thread gd_t *t_gd;        // the decoder a block is running in (imports and the fault handler find it here)
+static __thread sigjmp_buf *t_jb;
+static __thread int t_fault_sig;
+static __thread uint64_t t_fault_addr, t_unknown;
+
+struct gd {
+    region_t r;
+    uint64_t image_size, text_pages, stub_off, tls_off;
+    int kind;                          // 1 OodleLZ_Decompress, 2 the Decoder trio, 3 LZ5_decompress_safe
+    uint64_t f_dec, f_some, f_msn, f_create;
+    int need;
+    char **imports; int nimports;
+    uint8_t *heap; uint64_t heap_size, brk, mark;
+    uint64_t scratch; uint64_t scratch_size;
+    char desc[768];
+    pthread_mutex_t lock;
+};
+
+static uint64_t heap_alloc(gd_t *g, uint64_t n, uint64_t align) {
+    if (align < 16) align = 16;
+    uint64_t a = (g->brk + align - 1) & ~(align - 1);
+    if (a + n > g->heap_size) return 0;
+    g->brk = a + n;
+    return (uint64_t)(uintptr_t)(g->heap + a);
+}
+
+static void *g_malloc(size_t n) { gd_t *g = t_gd; return (void *)(uintptr_t)heap_alloc(g, n ? n : 1, 16); }
+static void *g_calloc(size_t a, size_t b) { gd_t *g = t_gd; size_t n = a * b; void *p = (void *)(uintptr_t)heap_alloc(g, n ? n : 1, 16); if (p) memset(p, 0, n); return p; }
+static void *g_aligned(size_t al, size_t n) { gd_t *g = t_gd; return (void *)(uintptr_t)heap_alloc(g, n ? n : 1, al); }
+static int g_posix_memalign(void **out, size_t al, size_t n) { *out = g_aligned(al, n); return *out ? 0 : 12; }
+static void *g_realloc(void *old, size_t n) {
+    gd_t *g = t_gd;
+    void *p = (void *)(uintptr_t)heap_alloc(g, n ? n : 1, 16);
+    if (p && old) {
+        uint64_t top = (uint64_t)(uintptr_t)(g->heap + g->brk), o = (uint64_t)(uintptr_t)old;
+        uint64_t have = top > o ? top - o : 0;
+        memmove(p, old, n < have ? n : have);
+    }
+    return p;
+}
+static void g_free(void *p) { (void)p; }   // a linear heap: everything is given back when the block ends
+
+// An import this file does not answer: the stub puts its index in x9 and jumps here.
+__attribute__((used, visibility("hidden"))) void gd_unknown_c(uint64_t idx);
+__attribute__((used, visibility("hidden"))) void gd_unknown_c(uint64_t idx) {
+    t_unknown = idx + 1;
+    if (t_jb) siglongjmp(*t_jb, 3);
+    abort();
+}
+__asm__(".text\n"
+        ".p2align 2\n"
+        "_nspios_gd_unknown_tramp:\n"
+        "  mov x0, x9\n"
+        "  b _gd_unknown_c\n");
+extern void nspios_gd_unknown_tramp(void) __asm__("_nspios_gd_unknown_tramp");
+
+static void *import_for(const char *name) {
+    static const struct { const char *n; void *f; } t[] = {
+        { "memcpy", (void *)memcpy }, { "memmove", (void *)memmove }, { "memset", (void *)memset },
+        { "memcmp", (void *)memcmp }, { "strlen", (void *)strlen },
+        { "malloc", (void *)g_malloc }, { "_Znwm", (void *)g_malloc }, { "_Znam", (void *)g_malloc },
+        { "_ZnwmRKSt9nothrow_t", (void *)g_malloc }, { "_ZnamRKSt9nothrow_t", (void *)g_malloc },
+        { "calloc", (void *)g_calloc }, { "realloc", (void *)g_realloc },
+        { "aligned_alloc", (void *)g_aligned }, { "memalign", (void *)g_aligned }, { "posix_memalign", (void *)g_posix_memalign },
+        { "free", (void *)g_free }, { "_ZdlPv", (void *)g_free }, { "_ZdaPv", (void *)g_free },
+        { "_ZdlPvm", (void *)g_free }, { "_ZdaPvm", (void *)g_free },
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) if (!strcmp(t[i].n, name)) return t[i].f;
+    return NULL;
+}
+static const char *const k_taken[] = { "malloc", "free", "calloc", "realloc", "aligned_alloc", "memalign",
+                                       "_Znwm", "_Znam", "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm" };
+
+// MARK: - Faults
+
+static struct sigaction g_old[32];
+static pthread_once_t g_handlers_once = PTHREAD_ONCE_INIT;
+
+static void on_fault(int sig, siginfo_t *si, void *uc) {
+    if (t_jb) {
+        t_fault_sig = sig;
+        t_fault_addr = (uint64_t)(uintptr_t)si->si_addr;
+        siglongjmp(*t_jb, 2);
+    }
+    struct sigaction *old = &g_old[sig];
+    if (old->sa_flags & SA_SIGINFO) { if (old->sa_sigaction) { old->sa_sigaction(sig, si, uc); return; } }
+    else if (old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN && old->sa_handler) { old->sa_handler(sig); return; }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void install_handlers(void) {
+    int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE };
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = on_fault; sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&sa.sa_mask);
+        sigaction(sigs[i], &sa, &g_old[sigs[i]]);
+    }
+}
+
+// MARK: - Open
+
+static void gd_free(gd_t *g) {
+    if (!g) return;
+    for (int i = 0; i < g->nimports; i++) free(g->imports[i]);
+    free(g->imports);
+    if (g->heap) munmap(g->heap, g->heap_size);
+    if (g->r.rw && g->r.rw != g->r.rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g->r.rw, g->r.size);
+    if (g->r.rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g->r.rx, g->r.size);
+    pthread_mutex_destroy(&g->lock);
+    free(g);
+}
+
+__attribute__((visibility("default"))) void nspios_gamedec_close(void *h) { gd_free(h); }
+
+__attribute__((visibility("default"))) const char *nspios_gamedec_info(void *h) { return h ? ((gd_t *)h)->desc : ""; }
+
+#undef FAIL
+#define FAIL(...) do { snprintf(err, el, __VA_ARGS__); goto fail; } while (0)
+
+__attribute__((visibility("default"))) void *nspios_gamedec_open(const char *main_path, char *err, size_t el) {
+    pthread_once(&g_handlers_once, install_handlers);
+    nso_t n; ftab_t ft = { 0 };
+    gd_t *g = NULL;
+    if (nso_load(&n, main_path, err, el) != 0) return NULL;
+    g = calloc(1, sizeof *g);
+    pthread_mutex_init(&g->lock, NULL);
+
+    // The decoder
+    uint64_t lz5 = nso_export(&n, "LZ5_decompress_safe");
+    locate_t L; memset(&L, 0, sizeof L);
+    if (lz5) { g->kind = 3; g->f_dec = lz5; }
+    else {
+        if (ftab_load(&n, &ft) != 0) FAIL("main's .eh_frame_hdr cannot be read, so its functions cannot be told apart");
+        locate_run(&n, &ft, &L);
+        if (L.dec) {
+            if (L.some && !calls(&n, &ft, L.dec, L.some)) FAIL("OodleLZ_Decompress (main+%llx) does not call DecodeSome (main+%llx): the two rules disagree",
+                                                              (unsigned long long)L.dec, (unsigned long long)L.some);
+            g->kind = 1; g->f_dec = L.dec;
+        } else if (L.some && L.msn && L.create) {
+            g->kind = 2; g->f_some = L.some; g->f_msn = L.msn; g->f_create = L.create;
+        } else if (L.n_dec == -1 && L.n_some == -1) {
+            FAIL("main links no Oodle (neither \"OodleLZ_Decompress\" nor Oodle's error messages are in it)");
+        } else {
+            FAIL("no unique Oodle decoder in main: OodleLZ_Decompress %d, DecodeSome %d, MemorySizeNeeded %d, Create %d candidate(s)",
+                 L.n_dec, L.n_some, L.n_msn, L.n_create);
+        }
+    }
+
+    // Layout: text (RX) | rodata, data, bss (RW) | import stubs (RX) | TLS page (RW)
+    g->image_size = ROUND16(n.size);
+    g->text_pages = ROUND16(n.text_end);
+    if (n.data_off < g->text_pages) FAIL("main's data starts inside its last code page (data at %llx, code ends at %llx)",
+                                          (unsigned long long)n.data_off, (unsigned long long)n.text_end);
+    // imports: one stub per undefined symbol
+    int *imp_of_sym = calloc(n.nsym ? n.nsym : 1, sizeof(int));
+    g->imports = calloc(n.nsym + 1, sizeof(char *));
+    for (uint64_t i = 0; i < n.nrel; i++) {
+        reloc_t *r = &n.rel[i];
+        if (r->sym < 0 || n.syms[r->sym].shndx != 0) continue;
+        if (!imp_of_sym[r->sym]) { g->imports[g->nimports] = strdup(n.syms[r->sym].name); imp_of_sym[r->sym] = ++g->nimports; }
+    }
+    uint64_t stub_bytes = (uint64_t)(g->nimports + 1) * 24;
+    g->stub_off = g->image_size;
+    g->tls_off = g->stub_off + ROUND16(stub_bytes);
+    uint64_t total = g->tls_off + PAGE16;
+    if (region_get(&g->r, total, err, el) != 0) { free(imp_of_sym); goto fail; }
+    uint8_t *rx = g->r.rx;
+    uint64_t base = (uint64_t)(uintptr_t)rx;
+
+    // relocations against the executable address
+    for (uint64_t i = 0; i < n.nrel; i++) {
+        reloc_t *r = &n.rel[i]; uint64_t v;
+        if (r->type == R_RELATIVE) v = base + (uint64_t)r->addend;
+        else if (n.syms[r->sym].shndx != 0) v = base + n.syms[r->sym].value + (uint64_t)r->addend;
+        else {
+            void *f = import_for(n.syms[r->sym].name);
+            v = f ? (uint64_t)(uintptr_t)f + (uint64_t)r->addend
+                  : base + g->stub_off + (uint64_t)(imp_of_sym[r->sym] - 1) * 24 + (uint64_t)r->addend;
+        }
+        P64(n.img, r->off, v);
+    }
+    free(imp_of_sym);
+    // main's own allocators: taken over (ldr x16, #8; br x16; .quad ours)
+    char taken[256] = "";
+    for (size_t i = 0; i < sizeof k_taken / sizeof k_taken[0]; i++) {
+        uint64_t at = nso_export(&n, k_taken[i]);
+        if (!at || at + 16 > n.text_end) continue;
+        P32(n.img, at, 0x58000050u); P32(n.img, at + 4, 0xD61F0200u); P64(n.img, at + 8, (uint64_t)(uintptr_t)import_for(k_taken[i]));
+        if (strlen(taken) + strlen(k_taken[i]) + 3 < sizeof taken) { if (*taken) strcat(taken, " / "); strcat(taken, k_taken[i]); }
+    }
+    // Horizon-only instructions in the code: TLS reads → our zeroed TLS page, TLS writes → nop, svc → udf
+    uint64_t tls = base + g->tls_off;
+    int tls_fix = 0, svc_fix = 0;
+    for (uint64_t pc = 0; pc + 4 <= n.text_end; pc += 4) {
+        uint32_t w = U32(n.img, pc);
+        uint32_t rt = w & 31;
+        if ((w & ~31u) == 0xD53BD060u || (w & ~31u) == 0xD53BD040u) {   // mrs xT, tpidrro_el0 / tpidr_el0
+            int64_t delta = (int64_t)((tls & ~0xFFFull) - ((base + pc) & ~0xFFFull)) >> 12;
+            uint32_t immlo = (uint32_t)(delta & 3), immhi = (uint32_t)((delta >> 2) & 0x7FFFF);
+            P32(n.img, pc, 0x90000000u | immlo << 29 | immhi << 5 | rt);       // adrp xT, tls
+            tls_fix++;
+        } else if ((w & ~31u) == 0xD51BD040u) {                             // msr tpidr_el0, xT
+            P32(n.img, pc, 0xD503201Fu); tls_fix++;                        // nop
+        } else if ((w & 0xFFE0001Fu) == 0xD4000001u) {                     // svc #imm
+            P32(n.img, pc, (w >> 5) & 0xFFFF); svc_fix++;                  // udf #imm
+        }
+    }
+
+    // Copy into place
+    uint8_t *rw = g->r.rw;
+    memcpy(rw, n.img, g->text_pages < n.size ? g->text_pages : n.size);
+    if (g->r.script) {
+        // the debugger's region is RX: give the data part (and the TLS page) ordinary writable memory at the same address
+        vm_address_t a = (vm_address_t)(base + g->text_pages);
+        kern_return_t kr = vm_allocate(mach_task_self(), &a, g->image_size - g->text_pages, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+        if (kr != KERN_SUCCESS) FAIL("main's data cannot be placed beside its code (%d)", kr);
+        a = (vm_address_t)(base + g->tls_off);
+        kr = vm_allocate(mach_task_self(), &a, PAGE16, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+        if (kr != KERN_SUCCESS) FAIL("the TLS page cannot be placed (%d)", kr);
+    }
+    if (n.size > g->text_pages) memcpy(rx + g->text_pages, n.img + g->text_pages, n.size - g->text_pages);
+    memset(rx + g->tls_off, 0, PAGE16);
+    uint8_t *stubs = rw + g->stub_off;
+    for (int i = 0; i < g->nimports; i++) {
+        uint8_t *s = stubs + (uint64_t)i * 24;
+        P32(s, 0, 0xD2800009u | ((uint32_t)i & 0xFFFF) << 5);   // movz x9, #i
+        P32(s, 4, 0x58000071u);                                 // ldr x17, #12
+        P32(s, 8, 0xD61F0220u);                                 // br x17
+        P32(s, 12, 0xD503201Fu);                                // nop
+        P64(s, 16, (uint64_t)(uintptr_t)nspios_gd_unknown_tramp);
+    }
+    if (g->r.script) {
+        sys_dcache_flush(rw, g->text_pages);
+        sys_dcache_flush(stubs, ROUND16(stub_bytes));
+    } else {
+        if (mprotect(rx, g->text_pages, PROT_READ | PROT_EXEC) != 0 ||
+            mprotect(rx + g->stub_off, ROUND16(stub_bytes), PROT_READ | PROT_EXEC) != 0 || !is_executable(rx))
+            FAIL("this device does not let the code run (TXM): start JIT from NSPiOS so StikDebug loads its iOS 26 script");
+    }
+    sys_icache_invalidate(rx, g->text_pages);
+    sys_icache_invalidate(rx + g->stub_off, ROUND16(stub_bytes));
+
+    // Heap: 1 GB reserved, pages come when touched
+    g->heap_size = 1ull << 30;
+    g->heap = mmap(NULL, g->heap_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (g->heap == MAP_FAILED) { g->heap = NULL; FAIL("the decoder's heap cannot be reserved"); }
+    g->scratch_size = 16ull << 20;
+    t_gd = g;
+    g->scratch = heap_alloc(g, g->scratch_size, 64);
+    t_gd = NULL;
+    g->mark = g->brk;
+
+    const char *what = g->kind == 3 ? "LZ5_decompress_safe" : g->kind == 1 ? "OodleLZ_Decompress" : "OodleLZDecoder MemorySizeNeeded / Create / DecodeSome";
+    uint64_t at = g->kind == 2 ? g->f_some : g->f_dec;
+    snprintf(g->desc, sizeof g->desc, "%s at main+%llx, run natively (%s JIT, %d import(s)%s%s, %d TLS / %d svc instruction(s) adapted)",
+             what, (unsigned long long)at, g->r.script ? "StikDebug iOS 26" : "debugger", g->nimports,
+             *taken ? "; main's own allocators taken over: " : "", taken, tls_fix, svc_fix);
+    free(ft.starts);
+    nso_free(&n);
+    return g;
+fail:
+    free(ft.starts);
+    nso_free(&n);
+    gd_free(g);
+    return NULL;
+}
+
+// MARK: - Decode
+
+typedef uint64_t (*fn2_t)(uint64_t, uint64_t);
+typedef uint64_t (*fn4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
+typedef uint64_t (*fn12_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+typedef uint64_t (*fn14_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
+typedef struct {
+    gd_t *g; const uint8_t *comp; uint64_t clen; uint8_t *raw; uint64_t rlen; int legacy;
+    int64_t got; char *err; size_t el;
+} job_t;
+
+static int64_t run_api(gd_t *g, uint64_t c, int64_t cl, uint64_t r, int64_t rl) {
+    uint64_t base = (uint64_t)(uintptr_t)g->r.rx;
+    if (g->need == 0) {
+        g->need = (int)(uint32_t)((fn2_t)(base + g->f_msn))((uint64_t)-1, (uint64_t)-1);
+        if (g->need <= 0 || (uint64_t)g->need + 64 > g->scratch_size) return -2;
+    }
+    uint64_t dec = ((fn4_t)(base + g->f_create))((uint64_t)-1, (uint64_t)rl, g->scratch, (uint64_t)g->need + 64);
+    if (!dec) return -3;
+    uint64_t outp = heap_alloc(g, 16, 16);
+    if (!outp) return -6;
+    int64_t pos = 0, cpos = 0; int rounds = 0;
+    while (pos < rl) {
+        memset((void *)(uintptr_t)outp, 0, 16);
+        uint32_t ok = (uint32_t)((fn12_t)(base + g->f_some))(dec, outp, r, (uint64_t)pos, (uint64_t)rl, (uint64_t)(rl - pos),
+                                                             c + (uint64_t)cpos, (uint64_t)(cl - cpos), 1, 0, 0, 3);
+        if (!ok) return -4;
+        int32_t done, used; memcpy(&done, (void *)(uintptr_t)outp, 4); memcpy(&used, (void *)(uintptr_t)(outp + 4), 4);
+        if (done <= 0 || used < 0 || cpos + used > cl || ++rounds > 1000000) return -5;
+        pos += done; cpos += used;
+    }
+    return pos;
+}
+
+static void *decode_thread(void *arg) {
+    job_t *j = arg; gd_t *g = j->g;
+    sigjmp_buf jb;
+    t_gd = g; t_unknown = 0; t_fault_sig = 0;
+    g->brk = g->mark;
+    uint64_t c = heap_alloc(g, j->clen ? j->clen : 1, 16), r = heap_alloc(g, j->rlen + 0x10000, 16);
+    if (!c || !r) { snprintf(j->err, j->el, "the decoder's heap is full (%llu → %llu bytes)", (unsigned long long)j->clen, (unsigned long long)j->rlen); j->got = -7; goto out; }
+    memcpy((void *)(uintptr_t)c, j->comp, j->clen);
+    uint64_t base = (uint64_t)(uintptr_t)g->r.rx;
+    int why = sigsetjmp(jb, 1);
+    if (why == 0) {
+        t_jb = &jb;
+        if (g->kind == 3) {
+            j->got = j->clen > 0x7fffffff || j->rlen > 0x7fffffff ? -1
+                   : (int32_t)(uint32_t)((fn4_t)(base + g->f_dec))(c, r, j->clen, j->rlen);
+        } else if (g->kind == 1) {
+            // fuzzSafe (0 for a legacy LZNA stream), no CRC check, silent, single-threaded (threadPhase 3)
+            j->got = (int64_t)((fn14_t)(base + g->f_dec))(c, j->clen, r, j->rlen, j->legacy ? 0 : 1, 0, 0, 0, 0, 0, 0,
+                                                          g->scratch, g->scratch_size, 3);
+        } else {
+            j->got = run_api(g, c, (int64_t)j->clen, r, (int64_t)j->rlen);
+        }
+        t_jb = NULL;
+        if (j->got == (int64_t)j->rlen) memcpy(j->raw, (void *)(uintptr_t)r, j->rlen);
+    } else {
+        t_jb = NULL;
+        j->got = -8;
+        if (why == 3) {
+            uint64_t i = t_unknown ? t_unknown - 1 : 0;
+            snprintf(j->err, j->el, "the decoder called an import this tool does not implement: %s",
+                     i < (uint64_t)g->nimports ? g->imports[i] : "?");
+        } else {
+            uint64_t a = t_fault_addr;
+            snprintf(j->err, j->el, "the decoder crashed (signal %d at %#llx%s)", t_fault_sig, (unsigned long long)a,
+                     a >= base && a < base + g->image_size ? ", inside main" : "");
+        }
+    }
+out:
+    g->brk = g->mark;
+    t_gd = NULL;
+    return NULL;
+}
+
+// One block: the decoded length (== rlen on success), or a negative value with err set.
+__attribute__((visibility("default"))) int64_t nspios_gamedec_decode(void *h, const uint8_t *comp, uint64_t clen, uint8_t *raw,
+                                                                    uint64_t rlen, int legacy, char *err, size_t el) {
+    gd_t *g = h;
+    if (!g) { snprintf(err, el, "no decoder"); return -1; }
+    if (err && el) err[0] = 0;
+    if (clen > (1ull << 32) || rlen > (1ull << 32)) { snprintf(err, el, "request too large"); return -1; }
+    job_t j = { g, comp, clen, raw, rlen, legacy, -1, err, el };
+    pthread_mutex_lock(&g->lock);
+    pthread_attr_t at; pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 64u << 20);   // the game's code expects a Switch-sized stack
+    pthread_t th;
+    if (pthread_create(&th, &at, decode_thread, &j) != 0) { pthread_attr_destroy(&at); pthread_mutex_unlock(&g->lock); snprintf(err, el, "no thread"); return -1; }
+    pthread_attr_destroy(&at);
+    pthread_join(th, NULL);
+    pthread_mutex_unlock(&g->lock);
+    if (j.got != (int64_t)rlen && err && el && !err[0]) snprintf(err, el, "the decoder returned %lld", (long long)j.got);
+    return j.got;
+}

@@ -168,6 +168,12 @@ struct GamesView: View {
             Label(L("Rebuild", "Neu bauen"), systemImage: "arrow.triangle.2.circlepath")
         }
         .disabled(builder.running)
+        if game.state == .failed, JIT.needsJIT(game.lastError), !JIT.enabled {
+            Button { JIT.request(rebuild: game.titleID) } label: {
+                Label(L("Enable JIT (StikDebug) & rebuild", "JIT aktivieren (StikDebug) & neu bauen"), systemImage: "bolt.fill")
+            }
+            .disabled(builder.running)
+        }
         if game.program.needsCapture {
             Button { Task { await library.rebuild(game, recapture: true) } } label: {
                 Label(L("Capture shaders again", "Shader neu aufnehmen"), systemImage: "camera.metering.center.weighted")

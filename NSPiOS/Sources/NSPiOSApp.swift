@@ -97,6 +97,7 @@ struct RootView: View {
         .sensoryFeedback(.success, trigger: store.completedCount)
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
+                JIT.resume()             // JIT bei StikDebug angefordert? → wartendes Spiel neu bauen
                 Task { await GameLibrary.shared.refresh() }   // Shader-Aufnahme fertig? → automatisch fertig bauen
                 store.refresh()          // Änderungen aus der Dateien-App übernehmen
                 store.checkUpdatesForInstalledGames()   // Update liegt schon da (auch im NSP/XCI des Spiels)? → einspielen

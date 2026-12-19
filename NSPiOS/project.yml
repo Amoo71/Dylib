@@ -27,7 +27,7 @@ targets:
       - path: Vendor/lz4/lib
         includes: [lz4.c]
       - path: Native
-        includes: [zstd_lib.c]
+        includes: [zstd_lib.c, gamedec.c]
         # zstd bringt eine module.modulemap mit; als Modul importiert fehlte ZSTD_STATIC_LINKING_ONLY
         compilerFlags: ["-fno-modules", "-DZSTD_STATIC_LINKING_ONLY"]
     settings:
@@ -178,6 +178,7 @@ targets:
           - apple-magnifier
           - sidestore
           - altstore
+          - stikdebug
         # Documents-Ordner der App in der Dateien-App sichtbar machen
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

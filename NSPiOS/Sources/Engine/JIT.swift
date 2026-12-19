@@ -1,0 +1,86 @@
+import Foundation
+import MachO
+import UIKit
+
+/// JIT über StikDebug: nötig für Spiele mit Oodle-komprimierten Shadern (z. B. Stray). Den Decoder aus dem Spielcode
+/// führt Native/gamedec.c dann nativ aus. Unter iOS 26 (TXM) gibt das Skript universal.js den ausführbaren Speicher her
+/// (brk #0xf00d) – deshalb wird das Skript nur angenommen, wenn NSPiOS JIT in diesem Prozess selbst angefordert hat.
+@MainActor
+enum JIT {
+    private typealias IntFn = @convention(c) () -> Int32
+    private typealias SetFn = @convention(c) (Int32) -> Void
+
+    private static let lib: UnsafeMutableRawPointer? = {
+        guard let path = PythonEngine.nativeLibraryPath else { return nil }
+        return dlopen(path, RTLD_NOW)
+    }()
+
+    private static func sym<T>(_ name: String, _: T.Type) -> T? {
+        guard let lib else { return nil }
+        return dlsym(lib, name).map { unsafeBitCast($0, to: T.self) }
+    }
+
+    /// Hängt ein Debugger am Prozess (CS_DEBUGGED)?
+    static var enabled: Bool { (sym("nspios_jit_debugged", IntFn.self)?() ?? 0) != 0 }
+
+    /// Spiel, das nach dem Einschalten von JIT neu gebaut wird.
+    private(set) static var pendingTitle: String?
+    private static var requested = false
+
+    /// Bundle-ID der Host-App (LiveContainer), an die sich StikDebug hängt – nicht die von NSPiOS in LiveContainer.
+    static var hostBundleID: String? {
+        if let name = _dyld_get_image_name(0) {
+            let exe = URL(fileURLWithPath: String(cString: name))
+            let plist = exe.deletingLastPathComponent().appendingPathComponent("Info.plist")
+            if let info = NSDictionary(contentsOf: plist), let id = info["CFBundleIdentifier"] as? String { return id }
+        }
+        return Bundle.main.bundleIdentifier
+    }
+
+    static var requestURL: URL? {
+        var c = URLComponents()
+        c.scheme = "stikdebug"
+        c.host = "enable-jit"
+        c.queryItems = [URLQueryItem(name: "bundle-id", value: hostBundleID ?? ""),
+                        URLQueryItem(name: "pid", value: String(getpid())),
+                        URLQueryItem(name: "script-name", value: "universal.js")]
+        return c.url
+    }
+
+    /// JIT bei StikDebug anfordern; nach der Rückkehr wird `titleID` neu gebaut.
+    static func request(rebuild titleID: String?) {
+        pendingTitle = titleID
+        requested = true
+        sym("nspios_jit_set_script", SetFn.self)?(1)
+        guard let url = requestURL else { return }
+        UIApplication.shared.open(url) { ok in
+            if !ok {
+                Task { @MainActor in
+                    pendingTitle = nil
+                    GameLibrary.shared.errorMessage = L("StikDebug is not installed (or does not accept the stikdebug:// link).",
+                                                  "StikDebug ist nicht installiert (oder nimmt den stikdebug://-Link nicht an).")
+                }
+            }
+        }
+    }
+
+    /// App wieder aktiv: sobald JIT läuft, das wartende Spiel neu bauen.
+    static func resume() {
+        guard requested, let tid = pendingTitle else { return }
+        Task { @MainActor in
+            for _ in 0..<20 where !enabled { try? await Task.sleep(for: .milliseconds(500)) }
+            guard enabled, pendingTitle == tid else { return }
+            pendingTitle = nil
+            let library = GameLibrary.shared
+            if let game = library.games.first(where: { $0.titleID == tid }) {
+                await library.rebuild(game, recapture: false)
+            }
+        }
+    }
+
+    /// Fehlertext des Packers: braucht das Spiel den Oodle-Decoder (also JIT)?
+    static func needsJIT(_ error: String?) -> Bool {
+        guard let error else { return false }
+        return error.contains("Oodle") || error.contains("gamedec")
+    }
+}

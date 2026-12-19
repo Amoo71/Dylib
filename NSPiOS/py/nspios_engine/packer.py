@@ -283,6 +283,13 @@ class _InProcessPopen:
     """subprocess.Popen ohne Prozess: der Befehl läuft beim ersten communicate()/wait()/Lesen über _run
     (Python-Skripte im Interpreter, spirv-cross und dmsh_xlate nativ, kleine Unix-Befehle nachgebildet)."""
 
+    def __new__(cls, args, *a, **k):
+        # gamedec (der Oodle-Decoder des Spiels): läuft nativ im Prozess und beantwortet Anfragen fortlaufend
+        if argv_ok(args) and os.path.basename(_argv(args)[0]).lower() in ('gamedec', 'gamedec.exe'):
+            from . import gamedec
+            return gamedec.Popen(args, *a, **k)
+        return super().__new__(cls)
+
     def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
                  close_fds=True, shell=False, cwd=None, env=None, universal_newlines=None, startupinfo=None,
                  creationflags=0, restore_signals=True, start_new_session=False, pass_fds=(), *, text=None,
@@ -802,6 +809,26 @@ def _mark_shaders(dump):
             pass
 
 
+def _gamedec_tools(packer):
+    """Ordner mit einer leeren Datei „gamedec“, wenn JIT läuft (sonst None: der Packer meldet dann, was fehlt)."""
+    try:
+        from . import gamedec
+        if not gamedec.available():
+            return None
+    except Exception:
+        return None
+    d = Path(packer).parent / 'tools'
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / 'gamedec'
+        if not f.exists():
+            f.write_text('NSPiOS: gamedec runs in-process (Native/gamedec.c)\n')
+        os.chmod(f, 0o755)
+    except OSError:
+        return None
+    return str(d)
+
+
 class _PackCancelled(BaseException):
     """In den Packer-Thread geworfen, wenn NSPiOS „Bau abbrechen“ meldet (Datei args['cancel'])."""
 
@@ -862,6 +889,10 @@ def pack(args):
         argv += ['--vk-capture', str(args['vk_capture'])]
     if args.get('version'):
         argv += ['-p', str(args['version'])]
+    # Oodle-Spiele: mit JIT läuft der Decoder des Spiels nativ (gamedec.py). Der Packer sucht „gamedec“ in --tools
+    tools = _gamedec_tools(packer)
+    if tools:
+        argv += ['--tools', tools]
 
     _refresh_stale_rewrite(args['dump'])
     if not args.get('no_shaders'):
