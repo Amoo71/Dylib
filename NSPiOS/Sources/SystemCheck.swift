@@ -22,6 +22,16 @@ enum SystemCheck {
     static let increasedMemory = "com.apple.developer.kernel.increased-memory-limit"
     static let extendedVA = "com.apple.developer.kernel.extended-virtual-addressing"
 
+    /// Belegter Speicher dieses Prozesses (phys_footprint) und noch verfügbarer, in MB.
+    nonisolated static func memoryMB() -> (used: Int, available: Int) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return ((kr == KERN_SUCCESS ? Int(info.phys_footprint) : 0) >> 20, Int(os_proc_available_memory()) >> 20)
+    }
+
     /// Speichergrenze dieses Prozesses in MB (belegt + noch verfügbar).
     static func memoryLimitMB() -> Int {
         var info = task_vm_info_data_t()

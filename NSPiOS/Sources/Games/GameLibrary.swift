@@ -89,12 +89,18 @@ final class GameLibrary: ObservableObject {
         let fm = FileManager.default
         let dirs = (try? fm.contentsOfDirectory(at: GameBuilder.gamesRoot, includingPropertiesForKeys: nil)) ?? []
         let decoder = JSONDecoder()
+        let heartbeat = GameBuilder.shared.running ? nil : BuildHeartbeat.read()
+        if !GameBuilder.shared.running { BuildHeartbeat.clear() }
         games = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
             guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
             // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
             if entry.state == .building || entry.state == .buildingFinal {
                 Self.markInterrupted(&entry, installed: installedApp(entry) != nil)
+                if let heartbeat, heartbeat.titleID == entry.titleID {
+                    entry.lastError = L("The build was interrupted: ", "Der Bau wurde unterbrochen: ") + heartbeat.reason
+                        + L(" – Use Rebuild to start it again.", " – Mit „Neu bauen“ neu starten.")
+                }
                 if let data = try? JSONEncoder().encode(entry) { try? data.write(to: dir.appendingPathComponent("game.json"), options: .atomic) }
             }
             return entry

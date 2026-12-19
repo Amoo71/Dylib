@@ -371,7 +371,21 @@ final class GameBuilder: ObservableObject {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "NSPiOS build") {
             Task { @MainActor in GameBuilder.shared.endBackgroundWork() }
         }
+        // Herzschlag: beendet iOS die App mitten im Bau, sagt er beim nächsten Start, woran es lag (Speicher, Hintergrund, JIT)
+        let beat = Task { @MainActor [weak self] in
+            var lowest = Int.max
+            while !Task.isCancelled {
+                let mem = SystemCheck.memoryMB()
+                lowest = min(lowest, mem.available)
+                BuildHeartbeat(titleID: program.titleID, time: Date(), step: self?.progress ?? "", usedMB: mem.used,
+                               availableMB: mem.available, lowestMB: lowest,
+                               background: UIApplication.shared.applicationState == .background, jit: JIT.enabled).write()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         defer {
+            beat.cancel()
+            BuildHeartbeat.clear()
             running = false
             cancelURL = nil
             try? FileManager.default.removeItem(at: cancelFile)
@@ -519,5 +533,49 @@ final class GameBuilder: ObservableObject {
         } catch {
             return "NSPIOS_PACKTEST_FAIL \(error.localizedDescription)"
         }
+    }
+}
+
+/// Letzter Stand eines laufenden Baus (jede Sekunde geschrieben, nach dem Bau gelöscht).
+struct BuildHeartbeat: Codable {
+    var titleID: String
+    var time: Date
+    var step: String
+    var usedMB: Int
+    var availableMB: Int
+    var lowestMB: Int
+    var background: Bool
+    var jit: Bool
+
+    nonisolated static var url: URL { GameBuilder.gamesRoot.appendingPathComponent("heartbeat.json") }
+
+    func write() {
+        if let data = try? JSONEncoder().encode(self) { try? data.write(to: Self.url, options: .atomic) }
+    }
+
+    nonisolated static func read() -> BuildHeartbeat? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(BuildHeartbeat.self, from: data)
+    }
+
+    nonisolated static func clear() { try? FileManager.default.removeItem(at: url) }
+
+    /// Warum der Bau wohl endete – aus dem letzten Herzschlag.
+    var reason: String {
+        let at = step.isEmpty ? "" : L(" Last step: \(step)", " Letzter Schritt: \(step)")
+        if availableMB < 250 {
+            return L("iOS closed NSPiOS because memory ran out (\(usedMB) MB in use, \(availableMB) MB left).",
+                     "iOS hat NSPiOS wegen Speichermangel beendet (\(usedMB) MB belegt, nur noch \(availableMB) MB frei).") + at
+        }
+        if background {
+            return L("NSPiOS was in the background – iOS stops apps there after a short time. Keep NSPiOS open while it builds.",
+                     "NSPiOS war im Hintergrund – dort beendet iOS Apps nach kurzer Zeit. Während des Baus NSPiOS offen lassen.") + at
+        }
+        if jit {
+            return L("NSPiOS ended while StikDebug was attached. If that connection drops (StikDebug closed, LocalDevVPN off), iOS ends the app with it.",
+                     "NSPiOS wurde beendet, während StikDebug verbunden war. Reißt die Verbindung ab (StikDebug beendet, LocalDevVPN aus), beendet iOS die App mit.") + at
+        }
+        return L("NSPiOS ended in the middle of the build (\(usedMB) MB in use, at least \(lowestMB) MB were free).",
+                 "NSPiOS wurde mitten im Bau beendet (\(usedMB) MB belegt, mindestens \(lowestMB) MB waren frei).") + at
     }
 }
