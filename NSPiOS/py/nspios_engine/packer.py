@@ -892,6 +892,13 @@ def pack(args):
     Rückgabe: {"app": Pfad der fertigen .app, "work": Arbeitsordner, "rc": 0}
     """
     _install()
+    try:
+        from . import gamedec as _gd
+        _gd.LOG_PATH = str(Path(args['dump']).parent / 'gamedec.log')
+        open(_gd.LOG_PATH, 'w').close()
+        _gd.log('JIT %s' % ('on' if _gd.available() else 'off'))
+    except Exception:
+        pass
     packer = Path(args['packer'])
     script = packer / 'scripts' / 'nxn_pack.py'
     # Der Packer legt seinen Cache (umgeschriebene Module, Shader-Bibliotheken) sonst neben das Arbeitsverzeichnis –

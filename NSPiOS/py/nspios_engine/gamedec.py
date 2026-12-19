@@ -15,6 +15,21 @@ _fn = None
 
 TOOL_NAMES = ('gamedec', 'gamedec.exe')
 
+# Eigenes Log (packer.pack setzt den Pfad): was der Decoder geladen hat, Fehler, Zählerstände. Die stderr-Datei des Packers
+# liest nur, wer nach einem Fehler fragt – ein still scheiternder Decoder (Shader fehlen dann einfach) bliebe unsichtbar.
+LOG_PATH = None
+
+
+def log(text):
+    if not LOG_PATH:
+        return
+    try:
+        import time
+        with open(LOG_PATH, 'a', encoding='utf-8') as f:
+            f.write(time.strftime('[%H:%M:%S] ') + text.rstrip('\n') + '\n')
+    except OSError:
+        pass
+
 
 def _lib():
     global _fn
@@ -105,6 +120,7 @@ class Popen:
             self._closed = True
 
     def _say(self, text):
+        log(text)
         if self._err is None:
             return
         try:
@@ -142,6 +158,8 @@ class Popen:
                 self._n += 1
                 if body is None:
                     self._bad += 1
+                if self._n in (1, 10, 100, 1000) or self._n % 5000 == 0:
+                    log('DM_OODLE_SERVE: %d requests so far, %d failed' % (self._n, self._bad))
             if body is None:
                 if self._bad <= 8:
                     self._say('[RED] DM_OODLE_SERVE: request %d (%d -> %d bytes) failed: %s\n' % (n, cl, rl, why))

@@ -82,7 +82,12 @@ enum JIT {
     /// Fehlermeldung oder aus seinem Oodle-Scan (cache/oodle/<Titel-ID>/*.json mit genannten Archiven).
     nonisolated static func gameNeedsJIT(_ entry: GameEntry) -> Bool {
         if entry.needsJIT == true || needsJIT(entry.lastError) { return true }
-        let dir = GameBuilder.root.appendingPathComponent("cache/oodle/\(entry.titleID)", isDirectory: true)
+        return oodleScanNamesArchives(entry.titleID)
+    }
+
+    /// Der Oodle-Scan des Packers (cache/oodle/<Titel-ID>/*.json) nennt Archive, die nur der Decoder des Spiels entpackt.
+    nonisolated static func oodleScanNamesArchives(_ titleID: String) -> Bool {
+        let dir = GameBuilder.root.appendingPathComponent("cache/oodle/\(titleID)", isDirectory: true)
         for file in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         where file.pathExtension == "json" {
             if let data = try? Data(contentsOf: file),

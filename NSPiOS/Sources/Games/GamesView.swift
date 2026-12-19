@@ -664,6 +664,7 @@ struct GameLogSheet: View {
                 Picker("", selection: $kind) {
                     Text(L("Game log", "Spiel-Log")).tag(0)
                     Text(L("Build log", "Build-Log")).tag(1)
+                    Text(L("Shaders", "Shader")).tag(2)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
@@ -681,7 +682,7 @@ struct GameLogSheet: View {
                     }
                 }
             }
-            .task(id: kind) { text = kind == 0 ? Self.gameLog(game) : Self.latestLog(game) }
+            .task(id: kind) { text = kind == 0 ? Self.gameLog(game) : kind == 1 ? Self.latestLog(game) : Self.shaderLog(game) }
         }
     }
 
@@ -700,6 +701,33 @@ struct GameLogSheet: View {
             return header + "(no log.txt yet – start the game once)"
         }
         return header + "\n" + (log.count > 80_000 ? "…\n" + String(log.suffix(80_000)) : log)
+    }
+
+    /// Shader-Split des letzten Baus (<Spiel>/<Ordner>/<ID>_pack/logs/shader_split.log) und das Log des Oodle-Decoders.
+    static func shaderLog(_ game: GameEntry) -> String {
+        let fm = FileManager.default
+        let root = GameBuilder.gamesRoot.appendingPathComponent(game.titleID)
+        var text = ""
+        if let gd = try? String(contentsOf: root.appendingPathComponent("gamedec.log"), encoding: .utf8), !gd.isEmpty {
+            text += "== Oodle decoder (gamedec)\n" + (gd.count > 20_000 ? String(gd.prefix(20_000)) + "\n…" : gd) + "\n"
+        }
+        for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            for work in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where work.lastPathComponent.hasSuffix("_pack") {
+                let logs = work.appendingPathComponent("logs", isDirectory: true)
+                for name in ["shader_split.log", "dmsh_build.log", "translate.log"] {
+                    guard let s = try? String(contentsOf: logs.appendingPathComponent(name), encoding: .utf8), !s.isEmpty else { continue }
+                    text += "\n== \(name) (\(s.count) characters)\n"
+                    if s.count <= 60_000 { text += s; continue }
+                    // lang: Anfang, alle roten Zeilen, Ende
+                    let lines = s.split(separator: "\n", omittingEmptySubsequences: false)
+                    text += lines.prefix(150).joined(separator: "\n") + "\n…\n"
+                    let red = lines.filter { $0.contains("[RED]") || $0.contains("[x]") || $0.contains("[!]") }
+                    text += "-- \(red.count) red/warning line(s), the first 300:\n" + red.prefix(300).joined(separator: "\n") + "\n…\n"
+                    text += lines.suffix(200).joined(separator: "\n")
+                }
+            }
+        }
+        return text.isEmpty ? L("No shader log yet (build the game first).", "Noch kein Shader-Log (erst das Spiel bauen).") : text
     }
 
     static func latestLog(_ game: GameEntry) -> String {

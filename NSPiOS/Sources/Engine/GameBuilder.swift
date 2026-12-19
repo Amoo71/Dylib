@@ -404,6 +404,8 @@ final class GameBuilder: ObservableObject {
         let packer = try await ensurePacker()
         try checkCancel()
         let fm0 = FileManager.default
+        let oodle = JIT.oodleScanNamesArchives(program.titleID)
+        if oodle { Self.forgetBadOodleSplit(program.titleID, profile: program.profileTitleID) }
         if let profileID = program.profileTitleID {
             try await ensureProfile(profileID)
             if profileID != program.titleID {
@@ -506,7 +508,61 @@ final class GameBuilder: ObservableObject {
         guard let app = (result as? [String: Any])?["app"] as? String else {
             throw GameBuilderError.pack(L("Packer returned no app.", "Packer lieferte keine App."))
         }
+        // Oodle-Spiel: lief der Decoder nicht, fehlen fast alle Shader still – lieber hier scheitern als ein Spiel mit
+        // schwarzem Bild installieren
+        if oodle, !noShaders, let why = Self.oodleSplitProblem(program.titleID) {
+            throw GameBuilderError.pack(L("The game's Oodle decoder did not work, so most shaders are missing (the game would stay black): \(why) – details in Logs → Shaders.",
+                                          "Der Oodle-Decoder des Spiels hat nicht funktioniert, dadurch fehlen fast alle Shader (das Spiel bliebe schwarz): \(why) – Details unter Logs → Shader."))
+        }
         return URL(fileURLWithPath: app)
+    }
+
+    nonisolated static func gamedecLog(_ titleID: String) -> String? {
+        try? String(contentsOf: gamesRoot.appendingPathComponent(titleID).appendingPathComponent("gamedec.log"), encoding: .utf8)
+    }
+
+    /// Was am Decoder-Lauf des letzten Baus nicht stimmte, oder nil. Ein Split, der einmal mit funktionierendem Decoder
+    /// entstand, wird vom Packer wiederverwendet (dann fragt er den Decoder nicht): das merkt sich oodle_split_ok.
+    nonisolated static func oodleSplitProblem(_ titleID: String) -> String? {
+        let marker = gamesRoot.appendingPathComponent(titleID).appendingPathComponent("oodle_split_ok")
+        let good = FileManager.default.fileExists(atPath: marker.path)
+        guard let log = gamedecLog(titleID) else { return good ? nil : L("no decoder log", "kein Decoder-Log") }
+        let lines = log.split(separator: "\n").map(String.init)
+        if let open = lines.first(where: { $0.contains("[RED] gamedec:") }) { return open }
+        if lines.contains(where: { $0.contains("JIT off") }) { return L("JIT was off", "JIT war aus") }
+        // „N requests so far, M failed“ / „N requests, M failed“: der letzte Stand
+        var asked = 0, failed = 0
+        for line in lines {
+            guard let r = line.range(of: #"(\d+) requests( so far)?, (\d+) failed"#, options: .regularExpression) else { continue }
+            let nums = line[r].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            if nums.count >= 2 { asked = nums[0]; failed = nums[1] }
+        }
+        if asked == 0 {
+            return good ? nil : L("the decoder was never asked (no Oodle data read)", "der Decoder wurde nie gefragt (keine Oodle-Daten gelesen)")
+        }
+        if asked >= 10, failed == asked {
+            try? FileManager.default.removeItem(at: marker)
+            return L("all \(asked) blocks failed", "alle \(asked) Blöcke fehlgeschlagen")
+        }
+        FileManager.default.createFile(atPath: marker.path, contents: Data())
+        return nil
+    }
+
+    /// Ein Shader-Split, der ohne funktionierenden Decoder entstand, darf nicht wiederverwendet werden: Cache, Arbeitsordner
+    /// und die Tabellen, die der Packer daraus ins Profil geschrieben hat (Profil neu laden).
+    nonisolated static func forgetBadOodleSplit(_ titleID: String, profile: String?) {
+        guard oodleSplitProblem(titleID) != nil else { return }
+        let fm = FileManager.default
+        try? fm.removeItem(at: root.appendingPathComponent("cache/split/\(titleID)", isDirectory: true))
+        let game = gamesRoot.appendingPathComponent(titleID)
+        for dir in (try? fm.contentsOfDirectory(at: game, includingPropertiesForKeys: nil)) ?? [] {
+            for work in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where work.lastPathComponent.hasSuffix("_pack") {
+                try? fm.removeItem(at: work.appendingPathComponent("shader", isDirectory: true))
+            }
+        }
+        for id in Set([titleID, profile ?? titleID]) {
+            try? fm.removeItem(at: packerPath.appendingPathComponent("dm/games/\(id)", isDirectory: true))
+        }
     }
 
     nonisolated static func lastLine(of url: URL) -> String? {
