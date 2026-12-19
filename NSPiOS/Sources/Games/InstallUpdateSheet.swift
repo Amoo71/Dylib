@@ -24,11 +24,7 @@ struct InstallUpdateSheet: View {
     private var wanted: UInt32 { game.program.wantedVersion }
 
     /// RomFS-Ordner des installierten Spiels (Basisdaten, wenn kein Basispaket mehr da ist).
-    private var installedRomFS: URL? {
-        guard let app = GameLibrary.shared.installedApp(game) else { return nil }
-        let romfs = app.appendingPathComponent("romfs")
-        return FileManager.default.fileExists(atPath: romfs.path) ? romfs : nil
-    }
+    private var installedRomFS: URL? { store.baseRomFS(game.titleID) }
 
     private var otherPackages: [FileItem] {
         store.packages.filter { item in !detected.contains { $0.item.url == item.url } && item.url != base?.url }
@@ -193,6 +189,10 @@ struct InstallUpdateSheet: View {
         // Basisspiel als Paket da (auch im selben NSP/XCI wie das Update): daraus zusammenführen – exakt und ohne Prüfsummen-Suche
         if isPackage, !securityScoped, let base {
             store.enqueueMerged(base: base.url, update: url, then: then)
+        } else if isPackage, securityScoped, base != nil {
+            // Update aus der Dateiauswahl, Basispaket liegt unter Pakete: Update dazu importieren – danach führt
+            // NSPiOS beide automatisch exakt zusammen und baut neu (statt der Prüfsummen-Suche am installierten Spiel)
+            store.importFiles([url], extractAfterwards: false)
         } else if let romfs = installedRomFS {
             store.enqueueUpdateOnInstalled(update: url, installedRomFS: romfs, securityScoped: securityScoped, then: then)
         } else {

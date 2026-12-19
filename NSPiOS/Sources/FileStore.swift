@@ -186,7 +186,7 @@ final class FileStore: ObservableObject {
             case .copyAndExtract:
                 importFiles(urls, extractAfterwards: true)
             case .extractDirect:
-                for url in urls { enqueueExtraction(of: url, securityScoped: true) }
+                extractDirect(urls)
             case .keys:
                 if let url = urls.first { importKeys(url) }
             }
@@ -229,6 +229,7 @@ final class FileStore: ObservableObject {
             }
             let updates = Set(imported.filter { Self.isAddOnPackage($0) })
             var skip = updates
+            var waiting: [String] = []
             if let keys = KeyStore.load() {
                 var updatedTitles = Set<UInt64>()
                 for url in imported + existing {
@@ -242,15 +243,25 @@ final class FileStore: ObservableObject {
                     }) {
                     skip.insert(url)
                 }
+                // Basisspiel allein, Profil ist aber für ein Update gemacht: nicht bauen, sondern auf das Update warten
+                // (Paket bleibt unter Pakete; kommt das Update, werden beide automatisch zusammengeführt und gebaut)
+                for url in imported where !skip.contains(url) {
+                    if let wait = Self.waitsForUpdate(url, keys: keys, updatedTitles: updatedTitles) {
+                        skip.insert(url)
+                        waiting.append(wait)
+                    }
+                }
             }
-            await self.didImport(imported, errors: errors, extract: extractAfterwards, updates: skip)
+            await self.didImport(imported, errors: errors, extract: extractAfterwards, updates: skip, waiting: waiting)
         }
     }
 
-    private func didImport(_ imported: [URL], errors: [String], extract: Bool, updates: Set<URL> = []) {
+    private func didImport(_ imported: [URL], errors: [String], extract: Bool, updates: Set<URL> = [], waiting: [String] = []) {
         busy = nil
         if !errors.isEmpty {
             alert = AlertMessage(title: L("Import failed", "Import fehlgeschlagen"), message: errors.joined(separator: "\n\n"))
+        } else if !waiting.isEmpty {
+            alert = AlertMessage(title: L("Waiting for the update", "Wartet auf das Update"), message: waiting.joined(separator: "\n\n"))
         } else if !imported.isEmpty {
             toast = L("\(imported.count) imported", "\(imported.count) importiert")
         }
@@ -262,6 +273,60 @@ final class FileStore: ObservableObject {
         }
         refresh()
         autoInstallUpdates(touching: imported)
+    }
+
+    /// Basisspiel ohne Update im Paket, dessen Profil für ein Update gemacht ist (und das Update liegt noch nirgends):
+    /// Hinweistext, sonst nil. Gilt nur fürs automatische Entpacken – „Entpacken“ von Hand geht weiterhin.
+    nonisolated static func waitsForUpdate(_ url: URL, keys: KeySet, updatedTitles: Set<UInt64>) -> String? {
+        let metas = PackageReader.contents(of: url, keys: keys)
+        for meta in metas where meta.type == 0x80 && !updatedTitles.contains(meta.titleID)
+            && !metas.contains(where: { $0.isUpdate && $0.baseTitleID == meta.titleID }) {
+            let tidHex = String(format: "%016llX", meta.titleID)
+            // Braucht das Profil auch das Basisspiel selbst (Wonder), wird es wie bisher gleich entpackt
+            guard let profile = GameBuilder.profileIndex[tidHex], profile.version > 0,
+                  !profileNeedsBaseToo(meta.titleID) else { continue }
+            let wanted = profile.versionName.isEmpty ? "v\(profile.version)" : "\(profile.versionName) (v\(profile.version))"
+            return L("\(profile.name): the profile is made for update \(wanted). Import that update – base game and update are then merged and built automatically.",
+                     "\(profile.name): Das Profil ist für Update \(wanted) gemacht. Importiere dieses Update – Basisspiel und Update werden dann automatisch zusammengeführt und gebaut.")
+        }
+        return nil
+    }
+
+    /// „Direkt entpacken“: Updates, DLC und Basisspiele, die auf ihr Update warten, brauchen eine Kopie unter Pakete
+    /// (zum Zusammenführen) – die laufen über den normalen Import. Alles andere wird direkt entpackt.
+    func extractDirect(_ urls: [URL]) {
+        guard keyCount > 0 else {
+            for url in urls { enqueueExtraction(of: url, securityScoped: true) }
+            return
+        }
+        let existing = packages.map(\.url)
+        Task.detached(priority: .userInitiated) {
+            guard let keys = KeyStore.load() else { return }
+            var copy: [URL] = [], direct: [URL] = []
+            var updatedTitles = Set<UInt64>()
+            var metas: [URL: [ContentMeta.Info]] = [:]
+            for url in urls {
+                let scoped = url.startAccessingSecurityScopedResource()
+                metas[url] = PackageReader.contents(of: url, keys: keys)
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+            for url in existing { metas[url] = PackageReader.contents(of: url, keys: keys) }
+            for list in metas.values { for m in list where m.isUpdate { updatedTitles.insert(m.baseTitleID) } }
+            for url in urls {
+                let list = metas[url] ?? []
+                let needsPackage = list.contains { $0.isUpdate || $0.isDLC }
+                    || list.contains { $0.type == 0x80 && updatedTitles.contains($0.titleID) }
+                    || list.contains { meta in
+                        meta.type == 0x80 && (GameBuilder.profileIndex[String(format: "%016llX", meta.titleID)]?.version ?? 0) > 0
+                    }
+                if needsPackage { copy.append(url) } else { direct.append(url) }
+            }
+            let toExtract = direct, toImport = copy
+            await MainActor.run {
+                for url in toExtract { self.enqueueExtraction(of: url, securityScoped: true) }
+                if !toImport.isEmpty { self.importFiles(toImport, extractAfterwards: true) }
+            }
+        }
     }
 
     /// Braucht das Profil Basisspiel UND Update gleichzeitig (Shader-Tabellen aus beiden, z. B. Super Mario Bros. Wonder)?
@@ -347,12 +412,12 @@ final class FileStore: ObservableObject {
                 self.finishUpdate(tidHex: tidHex, folder: folder)
             }
             guard let baseURL = metas.first(where: { $0.value.contains { $0.type == 0x80 && $0.titleID == tid } })?.key else {
-                // Kein Basispaket mehr: das installierte Spiel liefert die unveränderten Daten (geprüft per Prüfsummen)
-                if let game = library.game(tidHex), let app = library.installedApp(game),
-                   FileManager.default.fileExists(atPath: app.appendingPathComponent("romfs").path) {
-                    toast = L("Update v\(update.version) for \(name) – installing on the installed game",
-                              "Update v\(update.version) für \(name) – wird aufs installierte Spiel gespielt")
-                    enqueueUpdateOnInstalled(update: updateURL, installedRomFS: app.appendingPathComponent("romfs"), then: then)
+                // Kein Basispaket mehr: ein vorhandenes RomFS des Basisspiels liefert die unveränderten Daten (geprüft per
+                // Prüfsummen) – zuerst ein entpackter Basis-Ordner (v0), dann der Quellordner des Spiels, dann die installierte App
+                if let romfs = baseRomFS(tidHex) {
+                    toast = L("Update v\(update.version) for \(name) – installing on the existing game files",
+                              "Update v\(update.version) für \(name) – wird auf die vorhandenen Spieldateien gespielt")
+                    enqueueUpdateOnInstalled(update: updateURL, installedRomFS: romfs, then: then)
                     continue
                 }
                 alert = AlertMessage(
@@ -370,6 +435,27 @@ final class FileStore: ObservableObject {
             toast = L("Update v\(update.version) for \(name) – installing", "Update v\(update.version) für \(name) – wird eingespielt")
             enqueueMerged(base: baseURL, update: updateURL, then: then)
         }
+    }
+
+    /// Unverändertes RomFS des Basisspiels, falls das Paket fehlt (bevorzugt Version 0).
+    func baseRomFS(_ tidHex: String) -> URL? {
+        let fm = FileManager.default
+        func usable(_ url: URL) -> Bool {
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+                && !((try? fm.contentsOfDirectory(atPath: url.path))?.isEmpty ?? true)
+        }
+        let library = GameLibrary.shared
+        let game = library.game(tidHex)
+        var candidates = GameLibrary.availablePrograms(in: extractedDir, allVersions: true)
+            .filter { $0.titleID == tidHex && $0.version == 0 }.map(\.romfs)
+        if let game, (game.version ?? 0) == 0 {
+            candidates.append(URL(fileURLWithPath: game.romfsPath))
+        }
+        if let game, let app = library.installedApp(game) {
+            candidates.append(app.appendingPathComponent("romfs"))
+        }
+        return candidates.first(where: usable)
     }
 
     /// Nach dem Zusammenführen: Spiel neu bauen (Spielstände bleiben) bzw. hinzufügen, alten Ordner aufräumen.
@@ -474,7 +560,13 @@ final class FileStore: ObservableObject {
         }
         let isOwnCopy = url.deletingLastPathComponent().resolvingSymlinksInPath().path
             == packagesDir.resolvingSymlinksInPath().path
-        let deleteSource = !securityScoped && isOwnCopy
+        // Basisspiel, dessen Profil ein Update braucht: Paket behalten (das Update wird später damit zusammengeführt)
+        let keepForUpdate = keyCount > 0 && KeyStore.load().map { keys in
+            PackageReader.contents(of: url, keys: keys).contains { meta in
+                meta.type == 0x80 && (GameBuilder.profileIndex[String(format: "%016llX", meta.titleID)]?.version ?? 0) > 0
+            }
+        } == true
+        let deleteSource = !securityScoped && isOwnCopy && !keepForUpdate
             && UserDefaults.standard.bool(forKey: Self.deleteAfterExtractKey)
         let defaults = UserDefaults.standard
         var options = PackageReader.ExtractOptions()

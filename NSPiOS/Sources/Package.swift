@@ -337,12 +337,39 @@ enum PackageReader {
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { return [] }
         defer { close(fd) }
+        let entries = info.entries.filter { info.format == .nsp || $0.path.hasPrefix("secure/") }
         var result: [ContentMeta.Info] = []
-        for entry in info.entries where (info.format == .nsp || entry.path.hasPrefix("secure/"))
-            && entry.name.lowercased().hasSuffix(".cnmt.nca") {
-            guard let header = try? NCAReader.open(fd: fd, ncaOffset: entry.dataOffset, ncaSize: entry.size, keys: keys, tickets: [:]),
-                  let meta = ContentMeta.info(fd: fd, header: header) else { continue }
-            result.append(meta)
+        var unreadable: [PackageEntry] = []
+        for entry in entries where entry.name.lowercased().hasSuffix(".cnmt.nca") {
+            if let header = try? NCAReader.open(fd: fd, ncaOffset: entry.dataOffset, ncaSize: entry.size, keys: keys, tickets: [:]),
+               let meta = ContentMeta.info(fd: fd, header: header) {
+                result.append(meta)
+            } else {
+                unreadable.append(entry)
+            }
+        }
+        // Rückfall, wenn ein CNMT nicht lesbar ist (fehlender Key einer neueren Generation, ungewöhnlicher Aufbau,
+        // anders benannte Meta-NCA): Titel-ID aus dem NCA-Header (braucht nur header_key), Typ aus der Titel-ID,
+        // Version aus dem Dateinamen ([v123]). So wird ein Update nie fälschlich als Basisspiel entpackt.
+        if result.isEmpty || !unreadable.isEmpty {
+            let fileVersion = ContentMeta.versionFromFileName(url.lastPathComponent)
+            var seen = Set(result.map(\.titleID))
+            let metaNCAs = unreadable.isEmpty
+                ? entries.filter { ["nca", "ncz"].contains(($0.name as NSString).pathExtension.lowercased()) && $0.size <= 64 << 20 }
+                : unreadable
+            for entry in metaNCAs {
+                guard let peek = NCAReader.peek(fd: fd, ncaOffset: entry.dataOffset, keys: keys), peek.contentType == 1,
+                      seen.insert(peek.titleID).inserted else { continue }
+                result.append(ContentMeta.guess(titleID: peek.titleID, fileVersion: fileVersion))
+            }
+            // Gar keine Meta-NCA: Programm-NCAs verraten die Titel-ID ebenso (Update-Programm: …800)
+            if result.isEmpty {
+                for entry in entries where ["nca", "ncz"].contains(($0.name as NSString).pathExtension.lowercased()) {
+                    guard let peek = NCAReader.peek(fd: fd, ncaOffset: entry.dataOffset, keys: keys), peek.contentType == 0,
+                          seen.insert(peek.titleID).inserted else { continue }
+                    result.append(ContentMeta.guess(titleID: peek.titleID, fileVersion: fileVersion))
+                }
+            }
         }
         return result
     }
@@ -480,6 +507,10 @@ enum PackageReader {
         }
 
         try run(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
+        if updateVersion == nil, !patchedTitles.isEmpty {
+            // CNMT des Updates nicht lesbar: Version aus Header/Dateiname (sonst gälte der Ordner als Basisspiel v0)
+            updateVersion = contents(of: updateURL, keys: keys).filter(\.isUpdate).map(\.version).max() ?? 1
+        }
         if let version = updateVersion ?? version {
             try? "\(version)\n".write(to: destination.appendingPathComponent(versionMarker), atomically: true, encoding: .utf8)
         }

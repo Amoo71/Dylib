@@ -164,6 +164,18 @@ enum NCAReader {
 
     // MARK: - Header
 
+    /// Nur Inhaltstyp und Titel-ID aus dem Header (braucht allein header_key, keine Key-Area-/Titel-Keys).
+    /// Funktioniert auch für NCZ (der Header bleibt dort unverändert).
+    static func peek(fd: Int32, ncaOffset: UInt64, keys: KeySet) -> (contentType: UInt8, titleID: UInt64)? {
+        guard let headerKey = keys.headerKey else { return nil }
+        var raw = Data(count: 0x400)
+        let got = raw.withUnsafeMutableBytes { pread(fd, $0.baseAddress, 0x400, off_t(ncaOffset)) }
+        guard got == 0x400, let header = try? AES.xtsDecryptNintendo(raw, key: headerKey) else { return nil }
+        let magic = String(decoding: header.bytes(0x200, 4), as: UTF8.self)
+        guard magic == "NCA3" || magic == "NCA2" else { return nil }
+        return (header[header.startIndex + 0x205], header.le64(0x210))
+    }
+
     static func open(fd: Int32, ncaOffset: UInt64, ncaSize: UInt64, keys: KeySet, tickets: [Data: Data]) throws -> NCAHeader {
         guard let headerKey = keys.headerKey else { throw NCAError.missingKey("header_key") }
         guard ncaSize >= 0xC00 else { throw PackageError.truncated }

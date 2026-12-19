@@ -231,6 +231,24 @@ enum ContentMeta {
         return nil
     }
 
+    /// Typ allein aus der Titel-ID: Basisspiele enden auf 0x000 (Bit 12 frei), Updates auf 0x800, DLC haben Bit 12 gesetzt.
+    /// Ohne lesbare Version gilt ein Update als v1 (neuer als das Basisspiel), wenn der Dateiname keine nennt.
+    static func guess(titleID: UInt64, fileVersion: UInt32?) -> Info {
+        if titleID & 0x1000 != 0 {
+            return Info(titleID: titleID, version: fileVersion ?? 0, type: 0x82)
+        }
+        if titleID & 0xFFF == 0x800 {
+            return Info(titleID: titleID, version: max(fileVersion ?? 1, 1), type: 0x81)
+        }
+        return Info(titleID: titleID, version: fileVersion ?? 0, type: 0x80)
+    }
+
+    /// Version aus Szene-/Dump-Dateinamen wie „Spiel [0100…800][v327680].nsp“.
+    static func versionFromFileName(_ name: String) -> UInt32? {
+        guard let range = name.range(of: #"\[v(\d{1,10})\]"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return UInt32(name[range].dropFirst(2).dropLast())
+    }
+
     static func version(fd: Int32, header: NCAHeader) -> UInt32? {
         info(fd: fd, header: header)?.version
     }

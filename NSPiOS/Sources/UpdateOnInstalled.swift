@@ -475,6 +475,14 @@ extension PackageReader {
                                                "Dieser Ordner enthält den RomFS-Patch des Updates (.nca) nicht mehr. Wähle stattdessen das Update-NSP/XCI."))
         }
         try runJobs(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
+        if version == nil, patchFound {
+            // CNMT nicht lesbar: Version aus Header/Dateiname, sonst würde das Update beim nächsten Start erneut eingespielt
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir), !isDir.boolValue {
+                version = PackageReader.contents(of: source, keys: keys).filter(\.isUpdate).map(\.version).max()
+            }
+            version = version ?? ContentMeta.versionFromFileName(source.lastPathComponent) ?? 1
+        }
         if let version {
             try? "\(version)\n".write(to: destination.appendingPathComponent(versionMarker), atomically: true, encoding: .utf8)
         }
