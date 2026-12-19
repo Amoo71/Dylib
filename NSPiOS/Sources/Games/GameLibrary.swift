@@ -87,6 +87,11 @@ final class GameLibrary: ObservableObject {
         GameBuilder.gamesRoot.appendingPathComponent(tid).appendingPathComponent("game.json")
     }
 
+    /// Spiele, deren Bau in diesem Prozess gerade läuft – ab dem ersten Moment von buildAndInstall, also schon bevor
+    /// GameBuilder.running gilt (Mods, Quellen). load() markiert solange nichts als unterbrochen.
+    private var activeBuilds: Set<String> = []
+    private var buildActive: Bool { !activeBuilds.isEmpty || GameBuilder.shared.running }
+
     /// Im Hintergrund unterbrochener Bau, der nach dem Laden neu startet.
     private var resumeAfterLoad: String?
 
@@ -102,14 +107,14 @@ final class GameLibrary: ObservableObject {
         let fm = FileManager.default
         let dirs = (try? fm.contentsOfDirectory(at: GameBuilder.gamesRoot, includingPropertiesForKeys: nil)) ?? []
         let decoder = JSONDecoder()
-        let heartbeat = GameBuilder.shared.running ? nil : BuildHeartbeat.read()
-        if !GameBuilder.shared.running { BuildHeartbeat.clear() }
+        let heartbeat = buildActive ? nil : BuildHeartbeat.read()
+        if !buildActive { BuildHeartbeat.clear() }
         games = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
             guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
             // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
             // (load() läuft auch bei jedem Öffnen der App und im Spiele-Tab: ein laufender Bau ist NICHT unterbrochen)
-            if entry.state == .building || entry.state == .buildingFinal, !GameBuilder.shared.running {
+            if entry.state == .building || entry.state == .buildingFinal, !buildActive {
                 Self.markInterrupted(&entry, installed: installedApp(entry) != nil)
                 if let heartbeat, heartbeat.titleID == entry.titleID, heartbeat.background, Self.mayResume(entry.titleID) {
                     resumeAfterLoad = entry.titleID   // im Hintergrund beendet: von selbst neu starten (Schritte im Cache bleiben)
@@ -215,6 +220,8 @@ final class GameLibrary: ObservableObject {
 
     /// Neues Spiel: Aufnahme-App (ohne Shader) bauen und installieren.
     func add(_ program: GameProgram) async {
+        activeBuilds.insert(program.titleID)
+        defer { activeBuilds.remove(program.titleID) }
         var entry = game(program.titleID) ?? GameEntry(
             titleID: program.titleID, name: program.name,
             exefsPath: program.exefs.path, romfsPath: program.romfs.path,
@@ -398,10 +405,21 @@ final class GameLibrary: ObservableObject {
         if JIT.gameNeedsJIT(start), !JIT.enabled {
             message = L("\(start.name) needs JIT: StikDebug opens, the build starts when you come back.",
                         "\(start.name) braucht JIT: StikDebug öffnet sich, der Bau startet, sobald du zurückkommst.")
+            if start.state == .building || start.state == .buildingFinal {
+                var waiting = start   // nicht als „läuft“ stehen lassen, solange nur auf JIT gewartet wird
+                waiting.state = final && start.program.needsCapture ? .needsCapture : .failed
+                waiting.lastError = L("Waiting for JIT (StikDebug). Enable it, then the build starts by itself – or use Rebuild.",
+                                      "Wartet auf JIT (StikDebug). Einschalten, dann startet der Bau von selbst – oder „Neu bauen“.")
+                save(waiting)
+            }
             JIT.request(rebuild: start.titleID)
             return
         }
-        defer { runQueuedRebuild() }
+        activeBuilds.insert(start.titleID)
+        defer {
+            activeBuilds.remove(start.titleID)
+            runQueuedRebuild()
+        }
         var entry = start
         entry.state = final ? .buildingFinal : .building
         entry.lastError = nil
@@ -770,7 +788,7 @@ final class GameLibrary: ObservableObject {
 
     func refresh() async {
         load()
-        if let tid = resumeAfterLoad, !GameBuilder.shared.running, let entry = game(tid) {
+        if let tid = resumeAfterLoad, !buildActive, let entry = game(tid) {
             resumeAfterLoad = nil
             message = L("Continuing the interrupted build of \(entry.name) …", "Setze den unterbrochenen Bau von \(entry.name) fort …")
             Task { await rebuild(entry, recapture: false) }
