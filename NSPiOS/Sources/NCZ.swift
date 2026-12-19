@@ -86,8 +86,17 @@ enum NCZ {
         let end = ncaOffset + UInt64(count)
         // Abschnitte in Reihenfolge: verschlüsselte Bereiche verschlüsseln, den Rest so schreiben
         var pieces: [(start: UInt64, end: UInt64, section: Section?)] = []
-        for s in sections where (s.cryptoType == 3 || s.cryptoType == 4) && s.offset < end && s.offset + s.size > ncaOffset {
-            pieces.append((max(s.offset, ncaOffset), min(s.offset + s.size, end), s))
+        // sections: nach Offset sortiert, nur Krypto-Typ 3/4 (decode) – die erste, die hier hineinreicht, per Binärsuche
+        var lo = 0, hi = sections.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sections[mid].offset + sections[mid].size <= ncaOffset { lo = mid + 1 } else { hi = mid }
+        }
+        var i = lo
+        while i < sections.count, sections[i].offset < end {
+            let s = sections[i]
+            if s.offset + s.size > ncaOffset { pieces.append((max(s.offset, ncaOffset), min(s.offset + s.size, end), s)) }
+            i += 1
         }
         pieces.sort { $0.start < $1.start }
         var ranges: [(start: UInt64, end: UInt64, section: Section?)] = []
@@ -130,14 +139,18 @@ enum NCZ {
         let header = try read(fd, offset + 0x4000, 16)
         guard header.prefix(8) == Data("NCZSECTN".utf8) else { throw Failure.corrupt("NCZSECTN") }
         let count = header.le64(8)
-        guard count > 0, count < 64 else { throw Failure.corrupt(L("section table", "Section-Tabelle")) }
-        let table = try read(fd, offset + 0x4010, Int(count) * 0x40)
+        // nsz teilt Update-Sections (BKTR) in viele Teilstücke mit eigenem Zähler – daher keine kleine Obergrenze
+        guard count <= 1 << 20, 0x4010 + count * 0x40 <= size else {
+            throw Failure.corrupt(L("section table (\(count) entries)", "Section-Tabelle (\(count) Einträge)"))
+        }
+        let table = count > 0 ? try read(fd, offset + 0x4010, Int(count) * 0x40) : Data()
         var sections: [Section] = []
         for i in 0..<Int(count) {
             let b = i * 0x40
             sections.append(Section(offset: table.le64(b), size: table.le64(b + 8), cryptoType: table.le64(b + 16),
                                     key: table.subdata(in: b + 0x20..<b + 0x30), counter: Array(table[b + 0x30..<b + 0x40])))
         }
+        sections = sections.filter { ($0.cryptoType == 3 || $0.cryptoType == 4) && $0.size > 0 }.sorted { $0.offset < $1.offset }
         var dataStart = offset + 0x4010 + count * 0x40
         let end = offset + size
 
