@@ -191,6 +191,11 @@ def _install():
     from . import mp_threads
     mp_threads.install(ThreadPoolAsMPPool)
 
+    # Die Worker teilen sich (als Threads) die Dateiobjekte der Caches auf Modulebene (shader_split._PAKS …):
+    # seek+read muss pro Thread gelten, sonst lesen sie gegenseitig falsche Blöcke (shared_files.py)
+    from . import shared_files
+    shared_files.install()
+
     # os.execv*/execve: ein Skript, das sich selbst neu startet (patch_nso.py bei großem Code), würde NSPiOS ersetzen.
     # Stattdessen bricht der „Prozess“ ab und _run_python führt den neuen Befehl im Interpreter aus.
     def exec_instead(path, argv, env=None):
