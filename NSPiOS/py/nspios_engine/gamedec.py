@@ -36,6 +36,7 @@ def _lib():
     if _fn is None:
         lib = ctypes.CDLL(os.environ['NSPIOS_NATIVE_LIB'])
         lib.nspios_jit_debugged.restype = ctypes.c_int
+        lib.nspios_jit_ready.restype = ctypes.c_int
         lib.nspios_gamedec_open.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
         lib.nspios_gamedec_open.restype = ctypes.c_void_p
         lib.nspios_gamedec_info.argtypes = [ctypes.c_void_p]
@@ -50,7 +51,7 @@ def _lib():
 def available():
     """JIT läuft (ein Debugger hängt am Prozess) und die native Bibliothek kennt gamedec."""
     try:
-        return bool(_lib().nspios_jit_debugged())
+        return bool(_lib().nspios_jit_ready())
     except (OSError, AttributeError, KeyError):
         return False
 

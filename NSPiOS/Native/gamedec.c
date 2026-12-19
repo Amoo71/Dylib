@@ -98,36 +98,86 @@ __attribute__((noinline, optnone, naked)) static void *jit26_prepare_region(void
                      "ret\n");
 }
 
-typedef struct { uint8_t *rx, *rw; size_t size; int script; } region_t;
+__attribute__((noinline, optnone, naked)) static void jit26_detach(void) {
+    __asm__ volatile("mov x16, #0\n"
+                     "brk #0xf00d\n"
+                     "ret\n");
+}
+
+typedef struct { uint8_t *rx, *rw; size_t size; int script, pooled; } region_t;
 
 static int region_ok(void *p) {
     uintptr_t v = (uintptr_t)p;
     return v != 0 && v != (uintptr_t)-1 && v != 0x690000e0u && (v & (PAGE16 - 1)) == 0;
 }
 
+// StikJIT's order (INTEGRATION.md): prepare every region right after the script attached, make the writable aliases,
+// then detach. NSPiOS does that the moment it is back from StikDebug (nspios_jit_prepare_pool): minutes later, when the
+// shader split first needs the decoder, StikDebug has long been in the background and a brk would end the app.
+static region_t g_pool;
+static int g_pool_state;   // 0 none, 1 ready, 2 handed out
+static pthread_mutex_t g_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int prepare_script_region(region_t *r, size_t size, char *err, size_t el) {
+    void *p = NULL;
+    for (int i = 0; i < 3; i++) {
+        p = jit26_prepare_region(NULL, size);
+        if (region_ok(p)) break;
+        p = NULL;
+        usleep(50000);
+    }
+    if (!p) { snprintf(err, el, "StikDebug gave no executable memory (%zu MB asked for): start JIT again with its script", size >> 20); return -1; }
+    vm_address_t rw = 0;
+    vm_prot_t cur = 0, max = 0;
+    kern_return_t kr = vm_remap(mach_task_self(), &rw, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                (vm_address_t)(uintptr_t)p, FALSE, &cur, &max, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) { snprintf(err, el, "vm_remap of the JIT region failed (%d)", kr); return -1; }
+    kr = vm_protect(mach_task_self(), rw, size, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+    if (kr != KERN_SUCCESS) { snprintf(err, el, "the JIT region's writable alias cannot be made writable (%d)", kr); return -1; }
+    r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = size; r->script = 1;
+    return 0;
+}
+
+// Executable memory for the decoder, asked for now (StikDebug just attached its script), then the debugger is let go
+// when detach is set. 0 on success; err says why not.
+__attribute__((visibility("default"))) int nspios_jit_prepare_pool(size_t size, int detach, char *err, size_t el) {
+    pthread_mutex_lock(&g_pool_lock);
+    int rc = 0;
+    if (g_pool_state) goto out;
+    if (!g_script || !nspios_jit_debugged()) { snprintf(err, el, "no StikDebug script attached"); rc = -1; goto out; }
+    region_t r; memset(&r, 0, sizeof r);
+    if (prepare_script_region(&r, ROUND16(size), err, el) != 0) { rc = -1; goto out; }
+    r.pooled = 1;
+    g_pool = r; g_pool_state = 1;
+    tracef("JIT pool: %zu MB at %p (writable alias %p)%s", r.size >> 20, (void *)r.rx, (void *)r.rw, detach ? ", debugger let go" : "");
+    if (detach) { jit26_detach(); g_script = 0; }
+out:
+    pthread_mutex_unlock(&g_pool_lock);
+    return rc;
+}
+
+// JIT usable: a prepared region waits, or a debugger is attached
+__attribute__((visibility("default"))) int nspios_jit_ready(void) { return g_pool_state != 0 || nspios_jit_debugged(); }
+
 static int region_get(region_t *r, size_t size, char *err, size_t el) {
     memset(r, 0, sizeof *r);
     size = ROUND16(size);
-    if (!nspios_jit_debugged()) { snprintf(err, el, "JIT is not enabled (no debugger attached: start JIT through StikDebug)"); return -1; }
-    if (g_script) {
-        void *p = NULL;
-        for (int i = 0; i < 3; i++) {
-            p = jit26_prepare_region(NULL, size);
-            if (region_ok(p)) break;
-            p = NULL;
-            usleep(50000);
+    pthread_mutex_lock(&g_pool_lock);
+    if (g_pool_state == 1) {
+        if (size <= g_pool.size) {
+            *r = g_pool; g_pool_state = 2;
+            pthread_mutex_unlock(&g_pool_lock);
+            return 0;
         }
-        if (!p) { snprintf(err, el, "StikDebug gave no executable memory (%zu MB asked for): start JIT again with its script", size >> 20); return -1; }
-        vm_address_t rw = 0;
-        vm_prot_t cur = 0, max = 0;
-        kern_return_t kr = vm_remap(mach_task_self(), &rw, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
-                                    (vm_address_t)(uintptr_t)p, FALSE, &cur, &max, VM_INHERIT_NONE);
-        if (kr != KERN_SUCCESS) { snprintf(err, el, "vm_remap of the JIT region failed (%d)", kr); return -1; }
-        kr = vm_protect(mach_task_self(), rw, size, FALSE, VM_PROT_READ | VM_PROT_WRITE);
-        if (kr != KERN_SUCCESS) { snprintf(err, el, "the JIT region's writable alias cannot be made writable (%d)", kr); return -1; }
-        r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = size; r->script = 1;
-        return 0;
+        pthread_mutex_unlock(&g_pool_lock);
+        snprintf(err, el, "main needs %zu MB of executable memory, the JIT region holds %zu MB", size >> 20, g_pool.size >> 20);
+        return -1;
     }
+    int handed_out = g_pool_state == 2;
+    pthread_mutex_unlock(&g_pool_lock);
+    if (handed_out) { snprintf(err, el, "the JIT region is already in use by another decoder"); return -1; }
+    if (!nspios_jit_debugged()) { snprintf(err, el, "JIT is not enabled (no debugger attached: start JIT through StikDebug)"); return -1; }
+    if (g_script) return prepare_script_region(r, size, err, el);
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) { snprintf(err, el, "mmap of %zu MB failed", size >> 20); return -1; }
     r->rx = r->rw = p; r->size = size; r->script = 0;
@@ -686,6 +736,7 @@ static void gd_free(gd_t *g) {
     for (int i = 0; i < g->nimports; i++) free(g->imports[i]);
     free(g->imports);
     if (g->heap) munmap(g->heap, g->heap_size);
+    if (g->r.pooled) g->r.rx = g->r.rw = NULL;   // the pool stays (its data part now holds main's): used once per JIT session
     if (g->r.rw && g->r.rw != g->r.rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g->r.rw, g->r.size);
     if (g->r.rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g->r.rx, g->r.size);
     pthread_mutex_destroy(&g->lock);

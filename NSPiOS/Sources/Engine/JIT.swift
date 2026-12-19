@@ -20,8 +20,25 @@ enum JIT {
         return dlsym(lib, name).map { unsafeBitCast($0, to: T.self) }
     }
 
+    /// JIT nutzbar: vorbereiteter Speicher von StikDebug liegt bereit, oder ein Debugger hängt am Prozess.
+    static var enabled: Bool { (sym("nspios_jit_ready", IntFn.self)?() ?? 0) != 0 }
+
     /// Hängt ein Debugger am Prozess (CS_DEBUGGED)?
-    static var enabled: Bool { (sym("nspios_jit_debugged", IntFn.self)?() ?? 0) != 0 }
+    static var debugged: Bool { (sym("nspios_jit_debugged", IntFn.self)?() ?? 0) != 0 }
+
+    private typealias PoolFn = @convention(c) (Int, Int32, UnsafeMutablePointer<CChar>?, Int) -> Int32
+
+    /// Ausführbarer Speicher für den Oodle-Decoder (main des Spiels + Stubs), gleich nach dem Anhängen geholt.
+    static let poolBytes = 384 << 20
+
+    /// Gleich nach der Rückkehr von StikDebug: Speicher holen und den Debugger loslassen (StikJIT-Reihenfolge). Danach
+    /// hängt NSPiOS nicht mehr an StikDebug – Minuten später im Bau angefragt, beendete das die App.
+    static func preparePool() -> String? {
+        guard let fn = sym("nspios_jit_prepare_pool", PoolFn.self) else { return "nspios_jit_prepare_pool missing" }
+        var err = [CChar](repeating: 0, count: 512)
+        let rc = err.withUnsafeMutableBufferPointer { fn(poolBytes, 1, $0.baseAddress, $0.count) }
+        return rc == 0 ? nil : String(cString: err)
+    }
 
     /// Spiel, das nach dem Einschalten von JIT neu gebaut wird.
     private(set) static var pendingTitle: String?
@@ -68,9 +85,14 @@ enum JIT {
     static func resume() {
         guard requested, let tid = pendingTitle else { return }
         Task { @MainActor in
-            for _ in 0..<20 where !enabled { try? await Task.sleep(for: .milliseconds(500)) }
-            guard enabled, pendingTitle == tid else { return }
+            for _ in 0..<20 where !debugged && !enabled { try? await Task.sleep(for: .milliseconds(500)) }
+            guard debugged || enabled, pendingTitle == tid else { return }
             pendingTitle = nil
+            if debugged, let why = preparePool() {
+                GameLibrary.shared.errorMessage = L("StikDebug attached, but gave no executable memory: \(why)",
+                                                    "StikDebug ist verbunden, hat aber keinen ausführbaren Speicher gegeben: \(why)")
+                return
+            }
             let library = GameLibrary.shared
             if let game = library.games.first(where: { $0.titleID == tid }) {
                 await library.rebuild(game, recapture: false)
