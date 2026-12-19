@@ -121,38 +121,65 @@ static int g_pool_state;   // 0 none, 1 ready, 2 handed out
 static pthread_mutex_t g_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 #define POOL_DATA (256ull << 20)   // room for main's rodata/data/bss and the TLS page, right after the code part
 
-// TXM does not let anything be mapped over a range the debugger prepared (vm_allocate FIXED|OVERWRITE → 2), so the
-// whole range is mapped RW first and the debugger is only asked to make its code part executable, in place
-// (PrepareRegion with an address). The data part stays ordinary memory, directly after the code.
-static int prepare_script_region(region_t *r, size_t code, size_t data, char *err, size_t el) {
-    void *m = mmap(NULL, code + data, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (m == MAP_FAILED) { snprintf(err, el, "mmap of %zu MB failed", (code + data) >> 20); return -1; }
-    void *p = NULL;
+static void *bless(void *at, size_t len) {
     for (int i = 0; i < 3; i++) {
-        p = jit26_prepare_region(m, code);
-        if (region_ok(p)) break;
-        p = NULL;
+        void *p = jit26_prepare_region(at, len);
+        if (region_ok(p)) return p;
         usleep(50000);
     }
-    if (!p) {
-        munmap(m, code + data);
-        snprintf(err, el, "StikDebug gave no executable memory (%zu MB asked for): start JIT again with its script", code >> 20);
-        return -1;
+    return NULL;
+}
+
+static int exec_selftest(uint8_t *rx, uint8_t *rw, char *err, size_t el);
+
+// The code part needs to be executable right where main's data can follow it: TXM lets nothing be mapped over a
+// range StikDebug prepared (vm_allocate FIXED|OVERWRITE → 2). StikJIT's PrepareRegion only writes one byte into every
+// 16 KB page through the debugger (that is what TXM accepts as JIT code) -- with NULL the debugserver first allocates
+// an RX range itself, with an address the range must already be RX. Way 1: map everything, make the code part RX,
+// bless it in place. Way 2: let the debugserver allocate and put the data in the free range right behind it.
+// Each way is checked by running two instructions before it is taken.
+static int prepare_script_region(region_t *r, size_t code, size_t data, char *err, size_t el) {
+    char why1[160] = "", why2[160] = "";
+    for (int way = 1; way <= 2; way++) {
+        void *p = NULL;
+        if (way == 1) {
+            void *m = mmap(NULL, code + data, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (m == MAP_FAILED) { snprintf(why1, sizeof why1, "mmap of %zu MB failed", (code + data) >> 20); continue; }
+            if (mprotect(m, code, PROT_READ | PROT_EXEC) != 0) {
+                snprintf(why1, sizeof why1, "code part cannot be made RX (errno %d)", errno);
+                munmap(m, code + data); continue;
+            }
+            p = bless(m, code);
+            if (p != m) {
+                snprintf(why1, sizeof why1, p ? "StikDebug answered %p for %p" : "StikDebug did not answer", p, m);
+                munmap(m, code + data); continue;
+            }
+        } else {
+            p = bless(NULL, code);
+            if (!p) { snprintf(why2, sizeof why2, "StikDebug gave no executable memory (%zu MB asked for)", code >> 20); continue; }
+            vm_address_t a = (vm_address_t)(uintptr_t)p + code;
+            kern_return_t kr = vm_allocate(mach_task_self(), &a, data, VM_FLAGS_FIXED);
+            if (kr != KERN_SUCCESS) { snprintf(why2, sizeof why2, "no free room for main's data behind the code (%d)", kr); continue; }
+        }
+        char *why = way == 1 ? why1 : why2;
+        vm_address_t rw = 0;
+        vm_prot_t cur = 0, max = 0;
+        kern_return_t kr = vm_remap(mach_task_self(), &rw, code, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                    (vm_address_t)(uintptr_t)p, FALSE, &cur, &max, VM_INHERIT_NONE);
+        if (kr == KERN_SUCCESS) kr = vm_protect(mach_task_self(), rw, code, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (kr != KERN_SUCCESS) { snprintf(why, 160, "writable alias failed (%d)", kr); continue; }
+        if (exec_selftest(p, (uint8_t *)(uintptr_t)rw, why, 160) != 0) {
+            vm_deallocate(mach_task_self(), rw, code);
+            continue;
+        }
+        tracef("JIT memory way %d (%s): code %p, writable alias %p, self-test ran", way,
+               way == 1 ? "RX mapping blessed in place" : "debugserver allocation", p, (void *)(uintptr_t)rw);
+        r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = code; r->data = data; r->script = 1;
+        return 0;
     }
-    if (p != m) {
-        snprintf(err, el, "StikDebug made the code executable at %p instead of %p in place: its script is too old", p, m);
-        munmap(m, code + data);
-        return -1;
-    }
-    vm_address_t rw = 0;
-    vm_prot_t cur = 0, max = 0;
-    kern_return_t kr = vm_remap(mach_task_self(), &rw, code, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
-                                (vm_address_t)(uintptr_t)p, FALSE, &cur, &max, VM_INHERIT_NONE);
-    if (kr != KERN_SUCCESS) { snprintf(err, el, "vm_remap of the JIT region failed (%d)", kr); return -1; }
-    kr = vm_protect(mach_task_self(), rw, code, FALSE, VM_PROT_READ | VM_PROT_WRITE);
-    if (kr != KERN_SUCCESS) { snprintf(err, el, "the JIT region's writable alias cannot be made writable (%d)", kr); return -1; }
-    r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = code; r->data = data; r->script = 1;
-    return 0;
+    snprintf(err, el, "StikDebug's JIT memory does not run code: in place: %s; allocated: %s", why1, why2);
+    tracef("failed: %s", err);
+    return -1;
 }
 
 // Executable memory for the decoder, asked for now (StikDebug just attached its script), then the debugger is let go
@@ -749,6 +776,39 @@ static void exc_guard_this_thread(void) {
     thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_BREAKPOINT,
                                g_exc_port, (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES), ARM_THREAD_STATE64);
     mach_port_deallocate(mach_task_self(), self);
+}
+
+typedef struct { uint8_t *rx; int sig; uint64_t addr, pc; uint64_t got; } selftest_t;
+static void *selftest_thread(void *arg) {
+    selftest_t *t = arg;
+    exc_guard_this_thread();
+    sigjmp_buf jb;
+    if (sigsetjmp(jb, 1) == 0) {
+        t_jb = &jb;
+        t->got = ((uint64_t (*)(void))(void *)t->rx)();
+        t_jb = NULL;
+    } else {
+        t_jb = NULL;
+        t->sig = t_fault_sig; t->addr = t_fault_addr; t->pc = t_fault_pc;
+    }
+    return NULL;
+}
+static void install_handlers(void);
+// Two instructions (mov w0, #42; ret) written through the alias and run at rx, on a guarded thread
+static int exec_selftest(uint8_t *rx, uint8_t *rw, char *err, size_t el) {
+    pthread_once(&g_handlers_once, install_handlers);
+    P32(rw, 0, 0x52800540u);
+    P32(rw, 4, 0xD65F03C0u);
+    sys_dcache_flush(rw, 8);
+    sys_icache_invalidate(rx, 8);
+    selftest_t t = { rx, 0, 0, 0, 0 };
+    pthread_t th;
+    if (pthread_create(&th, NULL, selftest_thread, &t) != 0) { snprintf(err, el, "self-test thread failed"); return -1; }
+    pthread_join(th, NULL);
+    if (t.sig) { snprintf(err, el, "self-test faulted (%s %d at %llx)", t.sig >= 100 ? "Mach exception" : "signal",
+                          t.sig >= 100 ? t.sig - 100 : t.sig, (unsigned long long)t.addr); return -1; }
+    if (t.got != 42) { snprintf(err, el, "self-test returned %llu instead of 42", (unsigned long long)t.got); return -1; }
+    return 0;
 }
 
 static void install_handlers(void) {
