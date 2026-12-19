@@ -755,8 +755,36 @@ final class GameLibrary: ObservableObject {
     /// Präfix für Einstellungen, die nur beim Spielen auf dem Fernseher gelten (TV-Modus).
     static let tvPrefix = "TV:"
 
+    /// Heap zu klein (Log des letzten Starts: „SetHeapSize OOM: req X > cap Y“): Heap-Region auf die Anfrage vergrößern,
+    /// nach upstreams Heap-Check (dm/games/profile_guess.py heap_signals) – den Upstream nur auf dem Mac laufen lässt.
+    /// Die Werte kommen aus den boot-Zeilen desselben Logs; das Ergebnis bleibt in den Einstellungen des Spiels.
+    static func heapFix(log: String) -> [String: String]? {
+        func hex(_ pattern: String) -> [UInt64] {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+            return re.matches(in: log, range: NSRange(log.startIndex..., in: log)).compactMap {
+                Range($0.range(at: 1), in: log).flatMap { UInt64(log[$0].dropFirst(2), radix: 16) }
+            }
+        }
+        guard let req = hex("SetHeapSize OOM: req (0x[0-9a-fA-F]+)").max(),
+              let reserve = hex("boot: env DM_MEM_RESERVE=(0x[0-9a-fA-F]+)").last,
+              let stack = hex("boot: env DM_MEM_STACK=(0x[0-9a-fA-F]+)").last else { return nil }
+        let aliasNow = hex("boot: env DM_MEM_ALIAS=(0x[0-9a-fA-F]+)").last ?? 0
+        let unit: UInt64 = 0x800_0000, gb: UInt64 = 0x4000_0000
+        let heap = (req + unit - 1) / unit * unit
+        if reserve > 0x1000_0000 + stack + heap, reserve - 0x1000_0000 - stack - heap >= gb {
+            return ["DM_MEM_ALIAS": "0x" + String(reserve - 0x1000_0000 - stack - heap, radix: 16)]
+        }
+        return ["DM_MEM_RESERVE": "0x" + String(0x1000_0000 + max(aliasNow, gb) + stack + heap, radix: 16)]
+    }
+
     private func writeEnvironment(_ entry: GameEntry, tv: Bool = false) throws {
         guard let docs = documents(entry) else { return }
+        var entry = entry
+        if let log = try? String(contentsOf: docs.appendingPathComponent("log.txt"), encoding: .utf8),
+           let fix = Self.heapFix(log: log), fix.contains(where: { entry.settings[$0.key] != $0.value }) {
+            for (key, value) in fix { entry.settings[key] = value }
+            save(entry)
+        }
         let fm = FileManager.default
         try fm.createDirectory(at: docs, withIntermediateDirectories: true)
         var values = entry.settings.filter { !$0.key.hasPrefix(Self.tvPrefix) }
