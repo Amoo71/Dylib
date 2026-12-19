@@ -694,9 +694,14 @@ def _nro_hooks(mod):
     def step_rewrite(exe_dir, mods, out, work, tid, force=False):
         orig_rewrite(exe_dir, mods, out, work, tid, force)
         out = Path(out)
-        if not force and ((out / 'nro.none').is_file() or ((out / 'nro.tsv').is_file() and nros_complete(out))):
+        if not force and ((out / 'nro-none.v2').is_file() or ((out / 'nro.tsv').is_file() and nros_complete(out))):
             return
-        romfs = mod.romfs_source(Path(exe_dir).parent)
+        # Dump-Ordner heißen exefs/romfs (klein; DumpVersion), Auszüge ExeFS/RomFS bzw. RomFS.img: iOS unterscheidet Groß/klein
+        parent = Path(exe_dir).parent
+        romfs = next((c for c in (parent / 'RomFS.img', parent / 'RomFS', parent / 'romfs') if c.exists()), None)
+        if romfs is None:
+            mod.warn('NRO modules: no RomFS beside %s' % exe_dir)
+            return
         try:   # romfs.py liest ein RomFS-Abbild wie einen Ordner (wie in nro_collect.py)
             sys.path.insert(0, str(mod.TOOLS))
             import romfs as rfs
@@ -705,7 +710,8 @@ def _nro_hooks(mod):
             has_nrr = True
         if not has_nrr:
             (out / 'nro.tsv').unlink(missing_ok=True)
-            (out / 'nro.none').write_text('the game registers no NRO modules\n')
+            (out / 'nro-none.v2').write_text('the game registers no NRO modules\n')
+            mod.say('no NRO modules (no NRR file in %s)' % romfs.name)
             return
         tmp = Path(work) / 'nro'
         shutil.rmtree(tmp, ignore_errors=True)
