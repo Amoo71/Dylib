@@ -104,7 +104,9 @@ __attribute__((noinline, optnone, naked)) static void jit26_detach(void) {
                      "ret\n");
 }
 
-typedef struct { uint8_t *rx, *rw; size_t size; int script, pooled; } region_t;
+// A region: [code part (RX once prepared) | data part (RW)], one contiguous range. rx is the code part, rw its writable
+// alias (== rx when the code part is still RW); size is the code part, data the RW part right after it.
+typedef struct { uint8_t *rx, *rw; size_t size, data; int script, pooled; } region_t;
 
 static int region_ok(void *p) {
     uintptr_t v = (uintptr_t)p;
@@ -117,24 +119,39 @@ static int region_ok(void *p) {
 static region_t g_pool;
 static int g_pool_state;   // 0 none, 1 ready, 2 handed out
 static pthread_mutex_t g_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+#define POOL_DATA (256ull << 20)   // room for main's rodata/data/bss and the TLS page, right after the code part
 
-static int prepare_script_region(region_t *r, size_t size, char *err, size_t el) {
+// TXM does not let anything be mapped over a range the debugger prepared (vm_allocate FIXED|OVERWRITE → 2), so the
+// whole range is mapped RW first and the debugger is only asked to make its code part executable, in place
+// (PrepareRegion with an address). The data part stays ordinary memory, directly after the code.
+static int prepare_script_region(region_t *r, size_t code, size_t data, char *err, size_t el) {
+    void *m = mmap(NULL, code + data, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == MAP_FAILED) { snprintf(err, el, "mmap of %zu MB failed", (code + data) >> 20); return -1; }
     void *p = NULL;
     for (int i = 0; i < 3; i++) {
-        p = jit26_prepare_region(NULL, size);
+        p = jit26_prepare_region(m, code);
         if (region_ok(p)) break;
         p = NULL;
         usleep(50000);
     }
-    if (!p) { snprintf(err, el, "StikDebug gave no executable memory (%zu MB asked for): start JIT again with its script", size >> 20); return -1; }
+    if (!p) {
+        munmap(m, code + data);
+        snprintf(err, el, "StikDebug gave no executable memory (%zu MB asked for): start JIT again with its script", code >> 20);
+        return -1;
+    }
+    if (p != m) {
+        snprintf(err, el, "StikDebug made the code executable at %p instead of %p in place: its script is too old", p, m);
+        munmap(m, code + data);
+        return -1;
+    }
     vm_address_t rw = 0;
     vm_prot_t cur = 0, max = 0;
-    kern_return_t kr = vm_remap(mach_task_self(), &rw, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+    kern_return_t kr = vm_remap(mach_task_self(), &rw, code, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
                                 (vm_address_t)(uintptr_t)p, FALSE, &cur, &max, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) { snprintf(err, el, "vm_remap of the JIT region failed (%d)", kr); return -1; }
-    kr = vm_protect(mach_task_self(), rw, size, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+    kr = vm_protect(mach_task_self(), rw, code, FALSE, VM_PROT_READ | VM_PROT_WRITE);
     if (kr != KERN_SUCCESS) { snprintf(err, el, "the JIT region's writable alias cannot be made writable (%d)", kr); return -1; }
-    r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = size; r->script = 1;
+    r->rx = p; r->rw = (uint8_t *)(uintptr_t)rw; r->size = code; r->data = data; r->script = 1;
     return 0;
 }
 
@@ -146,10 +163,11 @@ __attribute__((visibility("default"))) int nspios_jit_prepare_pool(size_t size, 
     if (g_pool_state) goto out;
     if (!g_script || !nspios_jit_debugged()) { snprintf(err, el, "no StikDebug script attached"); rc = -1; goto out; }
     region_t r; memset(&r, 0, sizeof r);
-    if (prepare_script_region(&r, ROUND16(size), err, el) != 0) { rc = -1; goto out; }
+    if (prepare_script_region(&r, ROUND16(size), POOL_DATA, err, el) != 0) { rc = -1; goto out; }
     r.pooled = 1;
     g_pool = r; g_pool_state = 1;
-    tracef("JIT pool: %zu MB at %p (writable alias %p)%s", r.size >> 20, (void *)r.rx, (void *)r.rw, detach ? ", debugger let go" : "");
+    tracef("JIT pool: %zu MB code at %p (writable alias %p) + %zu MB data%s", r.size >> 20, (void *)r.rx, (void *)r.rw,
+           r.data >> 20, detach ? ", debugger let go" : "");
     if (detach) { jit26_detach(); g_script = 0; }
 out:
     pthread_mutex_unlock(&g_pool_lock);
@@ -159,29 +177,42 @@ out:
 // JIT usable: a prepared region waits, or a debugger is attached
 __attribute__((visibility("default"))) int nspios_jit_ready(void) { return g_pool_state != 0 || nspios_jit_debugged(); }
 
-static int region_get(region_t *r, size_t size, char *err, size_t el) {
+static int region_get(region_t *r, size_t code, size_t data, char *err, size_t el) {
     memset(r, 0, sizeof *r);
-    size = ROUND16(size);
+    code = ROUND16(code); data = ROUND16(data);
     pthread_mutex_lock(&g_pool_lock);
     if (g_pool_state == 1) {
-        if (size <= g_pool.size) {
+        if (code <= g_pool.size && data <= g_pool.data) {
             *r = g_pool; g_pool_state = 2;
             pthread_mutex_unlock(&g_pool_lock);
             return 0;
         }
         pthread_mutex_unlock(&g_pool_lock);
-        snprintf(err, el, "main needs %zu MB of executable memory, the JIT region holds %zu MB", size >> 20, g_pool.size >> 20);
+        snprintf(err, el, "main needs %zu MB code + %zu MB data, the JIT region holds %zu + %zu MB",
+                 code >> 20, data >> 20, g_pool.size >> 20, g_pool.data >> 20);
         return -1;
     }
     int handed_out = g_pool_state == 2;
     pthread_mutex_unlock(&g_pool_lock);
     if (handed_out) { snprintf(err, el, "the JIT region is already in use by another decoder"); return -1; }
     if (!nspios_jit_debugged()) { snprintf(err, el, "JIT is not enabled (no debugger attached: start JIT through StikDebug)"); return -1; }
-    if (g_script) return prepare_script_region(r, size, err, el);
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (p == MAP_FAILED) { snprintf(err, el, "mmap of %zu MB failed", size >> 20); return -1; }
-    r->rx = r->rw = p; r->size = size; r->script = 0;
+    if (g_script) return prepare_script_region(r, code, data, err, el);
+    void *p = mmap(NULL, code + data, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) { snprintf(err, el, "mmap of %zu MB failed", (code + data) >> 20); return -1; }
+    r->rx = r->rw = p; r->size = code; r->data = data; r->script = 0;
     return 0;
+}
+
+static void region_put(region_t *r) {
+    if (r->pooled) {   // back to the pool: the next decoder writes code, data and bss afresh
+        pthread_mutex_lock(&g_pool_lock);
+        if (g_pool_state == 2) g_pool_state = 1;
+        pthread_mutex_unlock(&g_pool_lock);
+    } else {
+        if (r->rw && r->rw != r->rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)r->rw, r->size);
+        if (r->rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)r->rx, r->size + r->data);
+    }
+    r->rx = r->rw = NULL;
 }
 
 static int is_executable(const void *p) {
@@ -554,6 +585,7 @@ static __thread uint64_t t_fault_addr, t_unknown;
 
 struct gd {
     region_t r;
+    uint64_t base;                     // main's address: text at the end of the code part, data right after it
     uint64_t image_size, text_pages, stub_off, tls_off;
     int kind;                          // 1 OodleLZ_Decompress, 2 the Decoder trio, 3 LZ5_decompress_safe
     uint64_t f_dec, f_some, f_msn, f_create;
@@ -736,9 +768,7 @@ static void gd_free(gd_t *g) {
     for (int i = 0; i < g->nimports; i++) free(g->imports[i]);
     free(g->imports);
     if (g->heap) munmap(g->heap, g->heap_size);
-    if (g->r.pooled) g->r.rx = g->r.rw = NULL;   // the pool stays (its data part now holds main's): used once per JIT session
-    if (g->r.rw && g->r.rw != g->r.rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g->r.rw, g->r.size);
-    if (g->r.rx) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)g->r.rx, g->r.size);
+    region_put(&g->r);
     pthread_mutex_destroy(&g->lock);
     free(g);
 }
@@ -783,7 +813,8 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
     }
 
     tracef("decoder: kind %d at main+%llx", g->kind, (unsigned long long)(g->kind == 2 ? g->f_some : g->f_dec));
-    // Layout: text (RX) | rodata, data, bss (RW) | import stubs (RX) | TLS page (RW)
+    // Layout: [import stubs | text] (code part, RX) [rodata, data, bss | TLS page] (data part, RW) -- text ends where the
+    // code part ends, so main's data lands at its own offset behind it while nothing is mapped over prepared memory
     g->image_size = ROUND16(n.size);
     g->text_pages = ROUND16(n.text_end);
     if (n.data_off < g->text_pages) FAIL("main's data starts inside its last code page (data at %llx, code ends at %llx)",
@@ -797,15 +828,17 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         if (!imp_of_sym[r->sym]) { g->imports[g->nimports] = strdup(n.syms[r->sym].name); imp_of_sym[r->sym] = ++g->nimports; }
     }
     uint64_t stub_bytes = (uint64_t)(g->nimports + 1) * 24;
-    g->stub_off = g->image_size;
-    g->tls_off = g->stub_off + ROUND16(stub_bytes);
-    uint64_t total = g->tls_off + PAGE16;
-    tracef("asking for %llu MB of executable memory (%s)", (unsigned long long)(total >> 20),
-           g_script ? "StikDebug script, brk #0xf00d" : "mprotect");
-    if (region_get(&g->r, total, err, el) != 0) { free(imp_of_sym); goto fail; }
-    tracef("executable memory at %p (writable alias %p)", (void *)g->r.rx, (void *)g->r.rw);
+    uint64_t code_need = ROUND16(stub_bytes) + g->text_pages, data_need = g->image_size - g->text_pages + PAGE16;
+    g->stub_off = 0;                   // from the code part's start
+    g->tls_off = g->image_size;        // from main's base
+    tracef("asking for %llu MB of executable memory + %llu MB data (%s)", (unsigned long long)(code_need >> 20),
+           (unsigned long long)(data_need >> 20), g_pool_state == 1 ? "prepared JIT region" : g_script ? "StikDebug script, brk #0xf00d" : "mprotect");
+    if (region_get(&g->r, code_need, data_need, err, el) != 0) { free(imp_of_sym); goto fail; }
     uint8_t *rx = g->r.rx;
-    uint64_t base = (uint64_t)(uintptr_t)rx;
+    g->base = (uint64_t)(uintptr_t)rx + g->r.size - g->text_pages;
+    uint64_t base = g->base;
+    uint64_t rw_off = (uint64_t)(uintptr_t)g->r.rw - (uint64_t)(uintptr_t)rx;   // code part: address + rw_off is writable
+    tracef("executable memory at %p (writable alias %p), main at %llx", (void *)rx, (void *)g->r.rw, (unsigned long long)base);
 
     // relocations against the executable address
     for (uint64_t i = 0; i < n.nrel; i++) {
@@ -815,7 +848,7 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         else {
             void *f = import_for(n.syms[r->sym].name);
             v = f ? (uint64_t)(uintptr_t)f + (uint64_t)r->addend
-                  : base + g->stub_off + (uint64_t)(imp_of_sym[r->sym] - 1) * 24 + (uint64_t)r->addend;
+                  : (uint64_t)(uintptr_t)rx + g->stub_off + (uint64_t)(imp_of_sym[r->sym] - 1) * 24 + (uint64_t)r->addend;
         }
         P64(n.img, r->off, v);
     }
@@ -865,21 +898,15 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         }
     }
 
-    // Copy into place
-    uint8_t *rw = g->r.rw;
-    memcpy(rw, n.img, g->text_pages < n.size ? g->text_pages : n.size);
-    if (g->r.script) {
-        // the debugger's region is RX: give the data part (and the TLS page) ordinary writable memory at the same address
-        vm_address_t a = (vm_address_t)(base + g->text_pages);
-        kern_return_t kr = vm_allocate(mach_task_self(), &a, g->image_size - g->text_pages, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
-        if (kr != KERN_SUCCESS) FAIL("main's data cannot be placed beside its code (%d)", kr);
-        a = (vm_address_t)(base + g->tls_off);
-        kr = vm_allocate(mach_task_self(), &a, PAGE16, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
-        if (kr != KERN_SUCCESS) FAIL("the TLS page cannot be placed (%d)", kr);
-    }
-    if (n.size > g->text_pages) memcpy(rx + g->text_pages, n.img + g->text_pages, n.size - g->text_pages);
-    memset(rx + g->tls_off, 0, PAGE16);
-    uint8_t *stubs = rw + g->stub_off;
+    // Copy into place: text and stubs through the writable alias, data, bss and TLS directly
+    uint8_t *text_w = (uint8_t *)(uintptr_t)(base + rw_off);
+    uint8_t *data = (uint8_t *)(uintptr_t)(base + g->text_pages);
+    memcpy(text_w, n.img, g->text_pages < n.size ? g->text_pages : n.size);
+    if (n.size < g->text_pages) memset(text_w + n.size, 0, g->text_pages - n.size);
+    uint64_t dlen = n.size > g->text_pages ? n.size - g->text_pages : 0;
+    if (dlen) memcpy(data, n.img + g->text_pages, dlen);
+    memset(data + dlen, 0, g->image_size - g->text_pages - dlen + PAGE16);   // bss and the TLS page
+    uint8_t *stubs = g->r.rw + g->stub_off;
     for (int i = 0; i < g->nimports; i++) {
         uint8_t *s = stubs + (uint64_t)i * 24;
         P32(s, 0, 0xD2800009u | ((uint32_t)i & 0xFFFF) << 5);   // movz x9, #i
@@ -889,16 +916,15 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         P64(s, 16, (uint64_t)(uintptr_t)nspios_gd_unknown_tramp);
     }
     if (g->r.script) {
-        sys_dcache_flush(rw, g->text_pages);
         sys_dcache_flush(stubs, ROUND16(stub_bytes));
+        sys_dcache_flush(text_w, g->text_pages);
     } else {
-        if (mprotect(rx, g->text_pages, PROT_READ | PROT_EXEC) != 0 ||
-            mprotect(rx + g->stub_off, ROUND16(stub_bytes), PROT_READ | PROT_EXEC) != 0 || !is_executable(rx))
+        if (mprotect(rx, g->r.size, PROT_READ | PROT_EXEC) != 0 || !is_executable(rx))
             FAIL("this device does not let the code run (TXM): start JIT from NSPiOS so StikDebug loads its iOS 26 script");
     }
     tracef("code in place");
-    sys_icache_invalidate(rx, g->text_pages);
-    sys_icache_invalidate(rx + g->stub_off, ROUND16(stub_bytes));
+    sys_icache_invalidate(rx, ROUND16(stub_bytes));
+    sys_icache_invalidate((void *)(uintptr_t)base, g->text_pages);
 
     // Heap: 1 GB reserved, pages come when touched
     g->heap_size = 1ull << 30;
@@ -940,7 +966,7 @@ typedef struct {
 } job_t;
 
 static int64_t run_api(gd_t *g, uint64_t c, int64_t cl, uint64_t r, int64_t rl) {
-    uint64_t base = (uint64_t)(uintptr_t)g->r.rx;
+    uint64_t base = g->base;
     if (g->need == 0) {
         g->need = (int)(uint32_t)((fn2_t)(base + g->f_msn))((uint64_t)-1, (uint64_t)-1);
         if (g->need <= 0 || (uint64_t)g->need + 64 > g->scratch_size) return -2;
@@ -971,7 +997,7 @@ static void *decode_thread(void *arg) {
     uint64_t c = heap_alloc(g, j->clen ? j->clen : 1, 16), r = heap_alloc(g, j->rlen + 0x10000, 16);
     if (!c || !r) { snprintf(j->err, j->el, "the decoder's heap is full (%llu → %llu bytes)", (unsigned long long)j->clen, (unsigned long long)j->rlen); j->got = -7; goto out; }
     memcpy((void *)(uintptr_t)c, j->comp, j->clen);
-    uint64_t base = (uint64_t)(uintptr_t)g->r.rx;
+    uint64_t base = g->base;
     int why = sigsetjmp(jb, 1);
     if (why == 0) {
         t_jb = &jb;
