@@ -88,6 +88,8 @@ enum GameBuilderError: LocalizedError {
 /// Baut aus entpackten Spieldateien eine nxnative-App (ns2ios-shell), komplett auf dem Gerät.
 @MainActor
 final class GameBuilder: ObservableObject {
+    /// Titel-ID des Spiels, das gerade gebaut wird.
+    @Published private(set) var currentTitle: String?
     static let shared = GameBuilder()
 
     // ns2ios-shell-Release, zu dem der gebündelte Packer gehört. Jeder Build nimmt das neueste upstream-Release
@@ -363,6 +365,7 @@ final class GameBuilder: ObservableObject {
     func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
         guard !running else { throw GameBuilderError.pack(L("A build is already running.", "Es läuft schon ein Build.")) }
         running = true
+        currentTitle = program.titleID
         cancelRequested = false
         let cancelFile = FileManager.default.temporaryDirectory.appendingPathComponent("nspios-cancel-\(UUID().uuidString)")
         cancelURL = cancelFile
@@ -387,6 +390,7 @@ final class GameBuilder: ObservableObject {
             beat.cancel()
             BuildHeartbeat.clear()
             running = false
+            currentTitle = nil
             cancelURL = nil
             try? FileManager.default.removeItem(at: cancelFile)
             progress = nil

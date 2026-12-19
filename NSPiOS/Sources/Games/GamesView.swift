@@ -126,7 +126,7 @@ struct GamesView: View {
     }
 
     private func isBuilding(_ game: GameEntry) -> Bool {
-        game.state == .building || game.state == .buildingFinal
+        game.state == .building || game.state == .buildingFinal || builder.currentTitle == game.titleID
     }
 
     private func tap(_ game: GameEntry) {
