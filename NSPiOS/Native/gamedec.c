@@ -18,6 +18,7 @@
 // Memory: iOS 26 with TXM gives executable memory only through StikDebug's script (brk #0xf00d, x16 = 1: PrepareRegion,
 // the answer an RX mapping; a vm_remap alias makes it writable). Without TXM a debugged process may mprotect RW → RX.
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -30,6 +31,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <mach/mach.h>
+#include <mach/ndr.h>
+#include <mach/thread_status.h>
 #include <libkern/OSCacheControl.h>
 #include "lz4.h"
 
@@ -38,6 +41,43 @@
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 #define CS_DEBUGGED 0x10000000u
+
+// MARK: - Trace
+// A crash kills the process before any message reaches the app, so the steps are written to a file as they happen
+// (plain write(): the data is in the kernel the moment the call returns and survives the process). <path>.cur holds the
+// block being decoded right now. The app reads both after an interrupted build.
+
+static int g_trace_fd = -1, g_cur_fd = -1;
+
+__attribute__((visibility("default"))) void nspios_gamedec_set_trace(const char *path) {
+    if (g_trace_fd >= 0) close(g_trace_fd);
+    if (g_cur_fd >= 0) close(g_cur_fd);
+    g_trace_fd = g_cur_fd = -1;
+    if (!path || !*path) return;
+    g_trace_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+    char cur[1100];
+    snprintf(cur, sizeof cur, "%s.cur", path);
+    g_cur_fd = open(cur, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+}
+
+__attribute__((format(printf, 1, 2))) static void tracef(const char *fmt, ...) {
+    if (g_trace_fd < 0) return;
+    char b[1024]; va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof b - 1, fmt, ap); va_end(ap);
+    if (n < 0) return;
+    if (n > (int)sizeof b - 2) n = (int)sizeof b - 2;
+    b[n++] = '\n';
+    (void)!write(g_trace_fd, b, (size_t)n);
+}
+
+__attribute__((format(printf, 1, 2))) static void trace_cur(const char *fmt, ...) {
+    if (g_cur_fd < 0) return;
+    char b[160]; memset(b, ' ', sizeof b); va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    if (n >= 0 && n < (int)sizeof b) b[n] = ' ';
+    b[sizeof b - 1] = '\n';
+    (void)!pwrite(g_cur_fd, b, sizeof b, 0);
+}
 
 // MARK: - JIT
 
@@ -446,6 +486,88 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
     signal(sig, SIG_DFL);
     raise(sig);
 }
+// With a debugger attached (StikDebug) a fault is a Mach exception that goes to the debugger before it could become a
+// signal -- and a fault in the game's code then ends the app. A thread-level exception port comes before the
+// debugger's task-level one: every decode thread gets ours, and the handler sends the faulting thread on to
+// gd_exc_recover, which fails the block (siglongjmp) like the signal handler above.
+#pragma pack(push, 4)
+typedef struct {
+    mach_msg_header_t head;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t thread;
+    mach_msg_port_descriptor_t task;
+    NDR_record_t ndr;
+    exception_type_t exception;
+    mach_msg_type_number_t code_count;
+    int64_t code[2];
+    char trailer[256];
+} exc_req_t;
+typedef struct { mach_msg_header_t head; NDR_record_t ndr; kern_return_t ret; } exc_rep_t;
+#pragma pack(pop)
+
+static mach_port_t g_exc_port = MACH_PORT_NULL;
+static pthread_once_t g_exc_once = PTHREAD_ONCE_INIT;
+static __thread uint64_t t_fault_pc;
+
+__attribute__((used, noinline)) static void gd_exc_recover(uint64_t exc, uint64_t addr, uint64_t pc) {
+    t_fault_sig = 100 + (int)exc;     // 100 + EXC_*: a Mach exception, not a signal
+    t_fault_addr = addr;
+    t_fault_pc = pc;
+    if (t_jb) siglongjmp(*t_jb, 2);
+    abort();
+}
+
+static void *exc_loop(void *arg) {
+    (void)arg;
+    for (;;) {
+        exc_req_t req; memset(&req, 0, sizeof req);
+        if (mach_msg(&req.head, MACH_RCV_MSG, 0, sizeof req, g_exc_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != KERN_SUCCESS) continue;
+        kern_return_t ret = KERN_FAILURE;
+        mach_port_t th = req.thread.name;
+        arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+        if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
+            uint64_t pc = (uint64_t)arm_thread_state64_get_pc(st);
+            uint64_t sp = ((uint64_t)arm_thread_state64_get_sp(st) - 512) & ~15ull;
+            st.__x[0] = (uint64_t)req.exception;
+            st.__x[1] = req.code_count > 1 ? (uint64_t)req.code[1] : 0;
+            st.__x[2] = pc;
+            arm_thread_state64_set_sp(st, sp);
+            arm_thread_state64_set_pc_fptr(st, (void *)gd_exc_recover);
+            if (thread_set_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, cnt) == KERN_SUCCESS) ret = KERN_SUCCESS;
+        }
+        mach_port_deallocate(mach_task_self(), req.thread.name);
+        mach_port_deallocate(mach_task_self(), req.task.name);
+        exc_rep_t rep; memset(&rep, 0, sizeof rep);
+        rep.head.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(req.head.msgh_bits), 0);
+        rep.head.msgh_remote_port = req.head.msgh_remote_port;
+        rep.head.msgh_size = sizeof rep;
+        rep.head.msgh_id = req.head.msgh_id + 100;
+        rep.ndr = NDR_record;
+        rep.ret = ret;
+        mach_msg(&rep.head, MACH_SEND_MSG, sizeof rep, 0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    }
+    return NULL;
+}
+
+static void exc_setup(void) {
+    mach_port_t p = MACH_PORT_NULL;
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p) != KERN_SUCCESS) return;
+    if (mach_port_insert_right(mach_task_self(), p, p, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) return;
+    pthread_t t;
+    g_exc_port = p;
+    if (pthread_create(&t, NULL, exc_loop, NULL) != 0) { g_exc_port = MACH_PORT_NULL; return; }
+    pthread_detach(t);
+}
+
+static void exc_guard_this_thread(void) {
+    pthread_once(&g_exc_once, exc_setup);
+    if (g_exc_port == MACH_PORT_NULL) return;
+    mach_port_t self = mach_thread_self();
+    thread_set_exception_ports(self, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_BREAKPOINT,
+                               g_exc_port, (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES), ARM_THREAD_STATE64);
+    mach_port_deallocate(mach_task_self(), self);
+}
+
 static void install_handlers(void) {
     int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE };
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
@@ -480,7 +602,10 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
     pthread_once(&g_handlers_once, install_handlers);
     nso_t n; ftab_t ft = { 0 };
     gd_t *g = NULL;
-    if (nso_load(&n, main_path, err, el) != 0) return NULL;
+    tracef("open %s", main_path);
+    if (nso_load(&n, main_path, err, el) != 0) { tracef("failed: %s", err); return NULL; }
+    tracef("main loaded: %llu MB image, %llu relocations, %llu symbols", (unsigned long long)(n.size >> 20),
+           (unsigned long long)n.nrel, (unsigned long long)n.nsym);
     g = calloc(1, sizeof *g);
     pthread_mutex_init(&g->lock, NULL);
 
@@ -505,6 +630,7 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         }
     }
 
+    tracef("decoder: kind %d at main+%llx", g->kind, (unsigned long long)(g->kind == 2 ? g->f_some : g->f_dec));
     // Layout: text (RX) | rodata, data, bss (RW) | import stubs (RX) | TLS page (RW)
     g->image_size = ROUND16(n.size);
     g->text_pages = ROUND16(n.text_end);
@@ -522,7 +648,10 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
     g->stub_off = g->image_size;
     g->tls_off = g->stub_off + ROUND16(stub_bytes);
     uint64_t total = g->tls_off + PAGE16;
+    tracef("asking for %llu MB of executable memory (%s)", (unsigned long long)(total >> 20),
+           g_script ? "StikDebug script, brk #0xf00d" : "mprotect");
     if (region_get(&g->r, total, err, el) != 0) { free(imp_of_sym); goto fail; }
+    tracef("executable memory at %p (writable alias %p)", (void *)g->r.rx, (void *)g->r.rw);
     uint8_t *rx = g->r.rx;
     uint64_t base = (uint64_t)(uintptr_t)rx;
 
@@ -596,6 +725,7 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
             mprotect(rx + g->stub_off, ROUND16(stub_bytes), PROT_READ | PROT_EXEC) != 0 || !is_executable(rx))
             FAIL("this device does not let the code run (TXM): start JIT from NSPiOS so StikDebug loads its iOS 26 script");
     }
+    tracef("code in place");
     sys_icache_invalidate(rx, g->text_pages);
     sys_icache_invalidate(rx + g->stub_off, ROUND16(stub_bytes));
 
@@ -614,10 +744,12 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
     snprintf(g->desc, sizeof g->desc, "%s at main+%llx, run natively (%s JIT, %d import(s)%s%s, %d TLS / %d svc instruction(s) adapted)",
              what, (unsigned long long)at, g->r.script ? "StikDebug iOS 26" : "debugger", g->nimports,
              *taken ? "; main's own allocators taken over: " : "", taken, tls_fix, svc_fix);
+    tracef("ready: %s", g->desc);
     free(ft.starts);
     nso_free(&n);
     return g;
 fail:
+    tracef("failed: %s", err);
     free(ft.starts);
     nso_free(&n);
     gd_free(g);
@@ -662,7 +794,8 @@ static int64_t run_api(gd_t *g, uint64_t c, int64_t cl, uint64_t r, int64_t rl) 
 static void *decode_thread(void *arg) {
     job_t *j = arg; gd_t *g = j->g;
     sigjmp_buf jb;
-    t_gd = g; t_unknown = 0; t_fault_sig = 0;
+    t_gd = g; t_unknown = 0; t_fault_sig = 0; t_fault_pc = 0;
+    exc_guard_this_thread();
     g->brk = g->mark;
     uint64_t c = heap_alloc(g, j->clen ? j->clen : 1, 16), r = heap_alloc(g, j->rlen + 0x10000, 16);
     if (!c || !r) { snprintf(j->err, j->el, "the decoder's heap is full (%llu → %llu bytes)", (unsigned long long)j->clen, (unsigned long long)j->rlen); j->got = -7; goto out; }
@@ -691,9 +824,15 @@ static void *decode_thread(void *arg) {
             snprintf(j->err, j->el, "the decoder called an import this tool does not implement: %s",
                      i < (uint64_t)g->nimports ? g->imports[i] : "?");
         } else {
-            uint64_t a = t_fault_addr;
-            snprintf(j->err, j->el, "the decoder crashed (signal %d at %#llx%s)", t_fault_sig, (unsigned long long)a,
-                     a >= base && a < base + g->image_size ? ", inside main" : "");
+            uint64_t a = t_fault_addr, pc = t_fault_pc;
+            char where[64] = "";
+            if (pc >= base && pc < base + g->image_size) snprintf(where, sizeof where, ", code at main+%llx", (unsigned long long)(pc - base));
+            if (t_fault_sig >= 100)
+                snprintf(j->err, j->el, "the decoder crashed (Mach exception %d, address %#llx%s)", t_fault_sig - 100,
+                         (unsigned long long)a, where);
+            else
+                snprintf(j->err, j->el, "the decoder crashed (signal %d at %#llx%s)", t_fault_sig, (unsigned long long)a,
+                         a >= base && a < base + g->image_size ? ", inside main" : "");
         }
     }
 out:
@@ -710,6 +849,10 @@ __attribute__((visibility("default"))) int64_t nspios_gamedec_decode(void *h, co
     if (err && el) err[0] = 0;
     if (clen > (1ull << 32) || rlen > (1ull << 32)) { snprintf(err, el, "request too large"); return -1; }
     job_t j = { g, comp, clen, raw, rlen, legacy, -1, err, el };
+    static uint64_t blocks, bad;
+    uint64_t no = ++blocks;
+    trace_cur("block #%llu: %llu -> %llu bytes%s, running", (unsigned long long)no, (unsigned long long)clen,
+              (unsigned long long)rlen, legacy ? " (LZNA)" : "");
     pthread_mutex_lock(&g->lock);
     pthread_attr_t at; pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 64u << 20);   // the game's code expects a Switch-sized stack
@@ -719,5 +862,8 @@ __attribute__((visibility("default"))) int64_t nspios_gamedec_decode(void *h, co
     pthread_join(th, NULL);
     pthread_mutex_unlock(&g->lock);
     if (j.got != (int64_t)rlen && err && el && !err[0]) snprintf(err, el, "the decoder returned %lld", (long long)j.got);
+    if (j.got != (int64_t)rlen) { if (++bad <= 20) tracef("block #%llu failed: %s", (unsigned long long)no, err ? err : "?"); }
+    else if (no <= 3) tracef("block #%llu ok (%llu bytes)", (unsigned long long)no, (unsigned long long)rlen);
+    trace_cur("block #%llu done, %llu failed so far", (unsigned long long)no, (unsigned long long)bad);
     return j.got;
 }
