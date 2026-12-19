@@ -57,8 +57,8 @@ struct TVPlaySheet: View {
                               "Kontrollzentrum öffnen, auf Bildschirmsynchronisierung tippen und Apple TV bzw. AirPlay-TV wählen. Ein USB-C → HDMI-Kabel geht auch (ohne Verzögerung)."))
                     step(2, L("Tap „Play on TV“. The game moves to the TV in 16:9 up to 1080p and switches to Docked.",
                               "„Auf TV spielen“ tippen. Das Spiel wechselt in 16:9 bis 1080p auf den Fernseher und schaltet auf Docked."))
-                    step(3, L("Your iPhone stays the controller – or connect a Bluetooth controller. Stop mirroring to bring the game back.",
-                              "Dein iPhone bleibt der Controller – oder verbinde einen Bluetooth-Controller. Synchronisierung beenden holt das Spiel zurück."))
+                    step(3, L("No controller? The picture stays on the TV and your iPhone shows the touch controls. With a Bluetooth controller the iPhone goes black. Stop mirroring to bring the game back.",
+                              "Kein Controller? Das Bild bleibt auf dem TV, dein iPhone zeigt die Touch-Steuerung. Mit Bluetooth-Controller wird das iPhone schwarz. Synchronisierung beenden holt das Spiel zurück."))
                 }
                 .listRowBackground(Theme.rowBackground)
 
