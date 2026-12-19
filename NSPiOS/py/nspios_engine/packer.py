@@ -645,7 +645,7 @@ def _run_nxn_pack(script):
     saved_main = sys.modules.get('__main__')
     sys.modules['__main__'] = mod
     try:
-        exec(compile(src[:cut] + '\n', script, 'exec'), mod.__dict__)
+        exec(compile(_fix_nxn_pack(src[:cut]) + '\n', script, 'exec'), mod.__dict__)
         if callable(mod.__dict__.get('romfs_index_identity')):
             mod.romfs_index_identity = _folder_identity(mod.romfs_index_identity)
         mod.main()
@@ -653,6 +653,24 @@ def _run_nxn_pack(script):
         if saved_main is not None:
             sys.modules['__main__'] = saved_main
     return True
+
+
+# Unreal-Spiele mit Shadern direkt in den Paks (ue_legacy, z. B. Stray): step_ue_shaders sucht nur Shader-Archive
+# (.ushaderbytecode) und brach ohne eines ab – dabei holt shader_split.py diese Shader selbst heraus (ue_legacy_jobs,
+# mit dem Decoder des Spiels über gamedec). Ohne Archiv, aber mit Inline-Shadern, geht es deshalb weiter.
+_UE_INLINE_OLD = """        if not listing:
+            die('%s: the RomFS has Unreal paks, but none of them holds a shader code archive"""
+_UE_INLINE_NEW = """        if not listing and uepak.unreal_paks(str(src), inline=True, mains=[str(game)]):
+            say('%s: no shader code archive in its paks, its shaders are inline in the cooked packages: the shader split takes them' % v)
+            continue
+        if not listing:
+            die('%s: the RomFS has Unreal paks, but none of them holds a shader code archive"""
+
+
+def _fix_nxn_pack(src):
+    if src.count(_UE_INLINE_OLD) == 1:
+        src = src.replace(_UE_INLINE_OLD, _UE_INLINE_NEW)
+    return src
 
 
 def _run_python(args, cwd, env, stdout, stderr):

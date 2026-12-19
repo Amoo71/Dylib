@@ -83,8 +83,9 @@ class Popen:
         self.args = args
         self.pid = os.getpid()
         self.returncode = None
-        self._buf = bytearray()       # noch nicht beantwortete Anfrage-Bytes
-        self._out = bytearray()       # Antworten, die stdout liefert
+        # Die Worker des Packers sind bei uns Threads und teilen sich dieses Objekt (shader_split.py hält einen Decoder
+        # pro „Prozess“): Anfrage- und Antwortpuffer deshalb pro Thread, sonst mischen sich die Bytes zweier Anfragen
+        self._tls = threading.local()
         self._cond = threading.Condition()
         self._closed = False
         self._bad = 0
@@ -116,39 +117,47 @@ class Popen:
         except Exception:
             pass
 
+    def _bufs(self):
+        t = self._tls
+        if not hasattr(t, 'buf'):
+            t.buf, t.out = bytearray(), bytearray()
+        return t.buf, t.out
+
     def _feed(self, data):
         if self._h is None:
             raise BrokenPipeError('gamedec is not running')
-        with self._cond:
-            self._buf += data
-            while len(self._buf) >= 16:
-                cl, rl = struct.unpack_from('<QQ', self._buf, 0)
-                legacy = bool(rl >> 63)
-                rl &= (1 << 63) - 1
-                if len(self._buf) < 16 + cl:
-                    break
-                comp = bytes(self._buf[16:16 + cl])
-                del self._buf[:16 + cl]
-                body, why = decode(self._h, comp, rl, legacy) if rl else (b'', '')
-                if body is None:
-                    if self._bad < 8:
-                        self._say('[RED] DM_OODLE_SERVE: request %d (%d -> %d bytes) failed: %s\n' % (self._n, cl, rl, why))
-                    self._bad += 1
-                    self._out += struct.pack('<Q', 0)
-                else:
-                    self._out += struct.pack('<Q', rl) + body
+        buf, out = self._bufs()
+        buf += data
+        while len(buf) >= 16:
+            cl, rl = struct.unpack_from('<QQ', buf, 0)
+            legacy = bool(rl >> 63)
+            rl &= (1 << 63) - 1
+            if len(buf) < 16 + cl:
+                break
+            comp = bytes(buf[16:16 + cl])
+            del buf[:16 + cl]
+            body, why = decode(self._h, comp, rl, legacy) if rl else (b'', '')   # C-Seite: eigener Mutex
+            with self._cond:
+                n = self._n
                 self._n += 1
-            self._cond.notify_all()
+                if body is None:
+                    self._bad += 1
+            if body is None:
+                if self._bad <= 8:
+                    self._say('[RED] DM_OODLE_SERVE: request %d (%d -> %d bytes) failed: %s\n' % (n, cl, rl, why))
+                out += struct.pack('<Q', 0)
+            else:
+                out += struct.pack('<Q', rl) + body
 
     def _read(self, n=-1):
-        with self._cond:
-            if n is None or n < 0:
-                data = bytes(self._out)
-                self._out.clear()
-                return data
-            data = bytes(self._out[:n])
-            del self._out[:n]
+        _, out = self._bufs()
+        if n is None or n < 0:
+            data = bytes(out)
+            out.clear()
             return data
+        data = bytes(out[:n])
+        del out[:n]
+        return data
 
     def _close_in(self):
         if not self._closed:
