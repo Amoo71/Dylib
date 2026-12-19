@@ -192,6 +192,20 @@ final class GameBuilder: ObservableObject {
     }
 
     @Published private(set) var running = false
+    /// „Bau abbrechen“: Datei, die der Packer (packer.py) beobachtet; das Flag prüft build() zwischen den Schritten.
+    private var cancelURL: URL?
+    private(set) var cancelRequested = false
+
+    func cancel() {
+        guard running else { return }
+        cancelRequested = true
+        progress = L("Cancelling …", "Breche ab …")
+        if let cancelURL { FileManager.default.createFile(atPath: cancelURL.path, contents: Data()) }
+    }
+
+    private func checkCancel() throws {
+        if cancelRequested { throw GameBuilderError.pack(L("Build cancelled.", "Bau abgebrochen.")) }
+    }
     @Published private(set) var progress: String?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -349,6 +363,9 @@ final class GameBuilder: ObservableObject {
     func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
         guard !running else { throw GameBuilderError.pack(L("A build is already running.", "Es läuft schon ein Build.")) }
         running = true
+        cancelRequested = false
+        let cancelFile = FileManager.default.temporaryDirectory.appendingPathComponent("nspios-cancel-\(UUID().uuidString)")
+        cancelURL = cancelFile
         // Bildschirm an lassen und kurz im Hintergrund weiterarbeiten dürfen (Builds dauern Minuten)
         UIApplication.shared.isIdleTimerDisabled = true
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "NSPiOS build") {
@@ -356,14 +373,18 @@ final class GameBuilder: ObservableObject {
         }
         defer {
             running = false
+            cancelURL = nil
+            try? FileManager.default.removeItem(at: cancelFile)
             progress = nil
             UIApplication.shared.isIdleTimerDisabled = false
             endBackgroundWork()
         }
 
         let shell = try await ensureShell()
+        try checkCancel()
         progress = L("Preparing packer …", "Bereite Packer vor …")
         let packer = try await ensurePacker()
+        try checkCancel()
         let fm0 = FileManager.default
         if let profileID = program.profileTitleID {
             try await ensureProfile(profileID)
@@ -376,6 +397,7 @@ final class GameBuilder: ObservableObject {
         } else {
             try await prepareProvisional(program)   // Spiel ohne Profil: vorläufiges aus den Dateien
         }
+        try checkCancel()
 
         // Spielordner: base/exefs + base/romfs (Basisspiel) oder updates/<Version>/… (mit Update entpackt: das ganze
         // Spiel im Update-Stand, so wie es der Packer für einen Dump ohne base/ erwartet) – als Verweise, nichts wird kopiert
@@ -433,7 +455,7 @@ final class GameBuilder: ObservableObject {
 
         var args: [String: Any] = [
             "packer": packer.path, "shell": shell.path, "dump": dump.path, "log": log.path,
-            "no_shaders": noShaders,
+            "no_shaders": noShaders, "cancel": cancelFile.path,
         ]
         if let vkCapture { args["vk_capture"] = vkCapture.path }
 
@@ -446,7 +468,14 @@ final class GameBuilder: ObservableObject {
         }
         defer { watcher.cancel() }
 
-        let result = try await PythonEngine.shared.call("nspios_engine.packer", "pack", args: args)
+        let result: Any
+        do {
+            result = try await PythonEngine.shared.call("nspios_engine.packer", "pack", args: args)
+        } catch {
+            try checkCancel()   // abgebrochen: das sagen statt der Packer-Ausgabe
+            throw error
+        }
+        try checkCancel()
         guard let app = (result as? [String: Any])?["app"] as? String else {
             throw GameBuilderError.pack(L("Packer returned no app.", "Packer lieferte keine App."))
         }

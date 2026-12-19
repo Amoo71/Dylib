@@ -91,10 +91,42 @@ final class GameLibrary: ObservableObject {
         let decoder = JSONDecoder()
         games = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
-            guard let entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
+            guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
+            // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
+            if entry.state == .building || entry.state == .buildingFinal {
+                Self.markInterrupted(&entry, installed: installedApp(entry) != nil)
+                if let data = try? JSONEncoder().encode(entry) { try? data.write(to: dir.appendingPathComponent("game.json"), options: .atomic) }
+            }
             return entry
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Unterbrochener oder abgebrochener Bau: zurück in einen Zustand, aus dem man weitermachen kann.
+    private static func markInterrupted(_ entry: inout GameEntry, installed: Bool) {
+        if entry.state == .buildingFinal, installed, entry.program.needsCapture {
+            entry.state = .needsCapture   // Aufnahme bleibt, „Mit aufgenommenen Shadern fertigstellen“ geht wieder
+        } else if entry.state == .buildingFinal, installed {
+            entry.state = .ready
+        } else {
+            entry.state = .failed
+        }
+        entry.lastError = L("The build was interrupted (app closed or cancelled). Use Rebuild to start it again.",
+                            "Der Bau wurde unterbrochen (App beendet oder abgebrochen). Mit „Neu bauen“ neu starten.")
+    }
+
+    /// „Bau abbrechen“: läuft der Packer, bricht er beim nächsten Schritt ab; hängt nur der Zustand, wird er sofort zurückgesetzt.
+    func cancelBuild(_ entry: GameEntry) {
+        if GameBuilder.shared.running {
+            GameBuilder.shared.cancel()
+            pendingJobs.removeAll()
+            rebuildQueued.removeAll { $0 == entry.titleID }
+            return
+        }
+        guard var current = game(entry.titleID), current.state == .building || current.state == .buildingFinal else { return }
+        Self.markInterrupted(&current, installed: installedApp(current) != nil)
+        save(current)
+        runQueuedRebuild()
     }
 
     /// Eintrag speichern (von außen).

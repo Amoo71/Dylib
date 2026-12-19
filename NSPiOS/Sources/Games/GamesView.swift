@@ -184,6 +184,11 @@ struct GamesView: View {
         .disabled(builder.running)
         Button { logFor = game } label: { Label(L("Logs", "Logs"), systemImage: "doc.text.magnifyingglass") }
         Divider()
+        if isBuilding(game) {
+            Button(role: .destructive) { library.cancelBuild(game) } label: {
+                Label(L("Cancel build", "Bau abbrechen"), systemImage: "xmark.circle")
+            }
+        }
         Button(role: .destructive) { deleteFor = game } label: { Label(L("Delete", "Löschen"), systemImage: "trash") }
             .disabled(isBuilding(game))
     }

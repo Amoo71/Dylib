@@ -802,6 +802,43 @@ def _mark_shaders(dump):
             pass
 
 
+class _PackCancelled(BaseException):
+    """In den Packer-Thread geworfen, wenn NSPiOS „Bau abbrechen“ meldet (Datei args['cancel'])."""
+
+
+@contextlib.contextmanager
+def _cancel_watch(path):
+    """Beobachtet die Abbruch-Datei und wirft _PackCancelled in den aufrufenden Thread (beim nächsten Python-Schritt;
+    laufende C-Aufrufe wie zstd oder SPIRV-Cross enden vorher). Liefert eine Funktion: wurde abgebrochen?"""
+    import ctypes, threading
+    state = {'hit': False}
+    if not path:
+        yield lambda: False
+        return
+    target = threading.get_ident()
+    stop = threading.Event()
+
+    def watch():
+        while not stop.wait(0.5):
+            if os.path.exists(path):
+                state['hit'] = True
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(target), ctypes.py_object(_PackCancelled))
+                return
+
+    t = threading.Thread(target=watch, name='nspios-cancel', daemon=True)
+    t.start()
+    try:
+        yield lambda: state['hit']
+    except _PackCancelled:
+        state['hit'] = True
+    finally:
+        stop.set()
+        t.join(1)
+        if state['hit']:
+            # Ausnahme, die noch nicht zugestellt wurde, zurücknehmen
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(target), None)
+
+
 def pack(args):
     """Packt ein Spiel aus einem entpackten Ordner (base/exefs, base/romfs).
 
@@ -831,8 +868,10 @@ def pack(args):
         _refresh_stale_shaders(args['dump'])
     log = Path(args['log'])
     log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, 'w', encoding='utf-8', errors='replace') as f:
+    with open(log, 'w', encoding='utf-8', errors='replace') as f, _cancel_watch(args.get('cancel')) as cancelled:
         rc, _, _ = _run_python([str(script)] + argv, None, None, f, subprocess.STDOUT)
+    if cancelled():
+        raise Packed('cancelled')
     if rc == 0:
         fp = _exefs_fingerprint(args['dump'])
         for work in Path(args['dump']).glob('*_pack'):
