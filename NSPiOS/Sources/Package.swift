@@ -364,7 +364,7 @@ enum PackageReader {
             }
             // Gar keine Meta-NCA: Programm-NCAs verraten die Titel-ID ebenso (Update-Programm: …800)
             if result.isEmpty {
-                for entry in entries where ["nca", "ncz"].contains(($0.name as NSString).pathExtension.lowercased()) {
+                for entry in entries where ["nca", "ncz"].contains((entry.name as NSString).pathExtension.lowercased()) {
                     guard let peek = NCAReader.peek(fd: fd, ncaOffset: entry.dataOffset, keys: keys), peek.contentType == 0,
                           seen.insert(peek.titleID).inserted else { continue }
                     result.append(ContentMeta.guess(titleID: peek.titleID, fileVersion: fileVersion))
