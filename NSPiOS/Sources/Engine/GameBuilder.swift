@@ -530,13 +530,7 @@ final class GameBuilder: ObservableObject {
         let lines = log.split(separator: "\n").map(String.init)
         if let open = lines.first(where: { $0.contains("[RED] gamedec:") }) { return open }
         if lines.contains(where: { $0.contains("JIT off") }) { return L("JIT was off", "JIT war aus") }
-        // „N requests so far, M failed“ / „N requests, M failed“: der letzte Stand
-        var asked = 0, failed = 0
-        for line in lines {
-            guard let r = line.range(of: #"(\d+) requests( so far)?, (\d+) failed"#, options: .regularExpression) else { continue }
-            let nums = line[r].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-            if nums.count >= 2 { asked = nums[0]; failed = nums[1] }
-        }
+        let (asked, failed) = oodleCounts(lines)
         if asked == 0 {
             return good ? nil : L("the decoder was never asked (no Oodle data read)", "der Decoder wurde nie gefragt (keine Oodle-Daten gelesen)")
         }
@@ -548,10 +542,27 @@ final class GameBuilder: ObservableObject {
         return nil
     }
 
+    /// „N requests so far, M failed“ / „N requests, M failed“: der Stand mit den meisten Anfragen im Decoder-Log
+    nonisolated static func oodleCounts(_ lines: [String]) -> (Int, Int) {
+        var asked = 0, failed = 0
+        for line in lines {
+            guard let r = line.range(of: #"(\d+) requests( so far)?, (\d+) failed"#, options: .regularExpression) else { continue }
+            let nums = line[r].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            if nums.count >= 2, nums[0] >= asked { asked = nums[0]; failed = nums[1] }   // der größte Decoder-Stand
+        }
+        return (asked, failed)
+    }
+
+    /// Blöcke, an denen der Decoder beim letzten Split scheiterte (ihre Shader fehlen): der Split wird beim nächsten Bau neu gemacht.
+    nonisolated static func oodleFailedBlocks(_ titleID: String) -> Int {
+        guard let log = gamedecLog(titleID) else { return 0 }
+        return oodleCounts(log.split(separator: "\n").map(String.init)).1
+    }
+
     /// Ein Shader-Split, der ohne funktionierenden Decoder entstand, darf nicht wiederverwendet werden: Cache, Arbeitsordner
     /// und die Tabellen, die der Packer daraus ins Profil geschrieben hat (Profil neu laden).
     nonisolated static func forgetBadOodleSplit(_ titleID: String, profile: String?) {
-        guard oodleSplitProblem(titleID) != nil else { return }
+        guard oodleSplitProblem(titleID) != nil || oodleFailedBlocks(titleID) > 0 else { return }
         let fm = FileManager.default
         try? fm.removeItem(at: root.appendingPathComponent("cache/split/\(titleID)", isDirectory: true))
         let game = gamesRoot.appendingPathComponent(titleID)

@@ -1110,17 +1110,31 @@ __attribute__((visibility("default"))) int64_t nspios_gamedec_decode(void *h, co
     uint64_t no = ++blocks;
     trace_cur("block #%llu: %llu -> %llu bytes%s, running", (unsigned long long)no, (unsigned long long)clen,
               (unsigned long long)rlen, legacy ? " (LZNA)" : "");
+    // A failed block is run again: Apple's kernel clears x18 whenever a thread is interrupted, and Switch code may keep
+    // a value there (the same block then decodes on another try). Up to three more tries; the trace counts them.
+    static uint64_t retried, rescued;
+    int tries = 0;
     pthread_mutex_lock(&g->lock);
-    pthread_attr_t at; pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 64u << 20);   // the game's code expects a Switch-sized stack
-    pthread_t th;
-    if (pthread_create(&th, &at, decode_thread, &j) != 0) { pthread_attr_destroy(&at); pthread_mutex_unlock(&g->lock); snprintf(err, el, "no thread"); return -1; }
-    pthread_attr_destroy(&at);
-    pthread_join(th, NULL);
+    for (;;) {
+        if (err && el) err[0] = 0;
+        j.got = -1;
+        pthread_attr_t at; pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, 64u << 20);   // the game's code expects a Switch-sized stack
+        pthread_t th;
+        if (pthread_create(&th, &at, decode_thread, &j) != 0) { pthread_attr_destroy(&at); pthread_mutex_unlock(&g->lock); snprintf(err, el, "no thread"); return -1; }
+        pthread_attr_destroy(&at);
+        pthread_join(th, NULL);
+        if (j.got == (int64_t)rlen || tries >= 3) break;
+        if (err && el && strstr(err, "does not implement")) break;   // the same every time
+        if (tries++ == 0) retried++;
+    }
+    if (tries && j.got == (int64_t)rlen) rescued++;
     pthread_mutex_unlock(&g->lock);
     if (j.got != (int64_t)rlen && err && el && !err[0]) snprintf(err, el, "the decoder returned %lld", (long long)j.got);
-    if (j.got != (int64_t)rlen) { if (++bad <= 20) tracef("block #%llu failed: %s", (unsigned long long)no, err ? err : "?"); }
+    if (j.got != (int64_t)rlen) { if (++bad <= 20) tracef("block #%llu failed after %d tries: %s", (unsigned long long)no, tries + 1, err ? err : "?"); }
+    else if (tries && rescued <= 10) tracef("block #%llu ok on try %d (%llu bytes)", (unsigned long long)no, tries + 1, (unsigned long long)rlen);
     else if (no <= 3) tracef("block #%llu ok (%llu bytes)", (unsigned long long)no, (unsigned long long)rlen);
-    trace_cur("block #%llu done, %llu failed so far", (unsigned long long)no, (unsigned long long)bad);
+    trace_cur("block #%llu done, %llu failed so far; %llu tried again, %llu of them decoded then", (unsigned long long)no,
+              (unsigned long long)bad, (unsigned long long)retried, (unsigned long long)rescued);
     return j.got;
 }
