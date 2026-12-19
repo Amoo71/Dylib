@@ -108,7 +108,8 @@ final class GameLibrary: ObservableObject {
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
             guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
             // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
-            if entry.state == .building || entry.state == .buildingFinal {
+            // (load() läuft auch bei jedem Öffnen der App und im Spiele-Tab: ein laufender Bau ist NICHT unterbrochen)
+            if entry.state == .building || entry.state == .buildingFinal, !GameBuilder.shared.running {
                 Self.markInterrupted(&entry, installed: installedApp(entry) != nil)
                 if let heartbeat, heartbeat.titleID == entry.titleID, heartbeat.background, Self.mayResume(entry.titleID) {
                     resumeAfterLoad = entry.titleID   // im Hintergrund beendet: von selbst neu starten (Schritte im Cache bleiben)
