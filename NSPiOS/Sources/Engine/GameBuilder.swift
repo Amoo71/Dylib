@@ -473,6 +473,14 @@ final class GameBuilder: ObservableObject {
             result = try await PythonEngine.shared.call("nspios_engine.packer", "pack", args: args)
         } catch {
             try checkCancel()   // abgebrochen: das sagen statt der Packer-Ausgabe
+            let text = error.localizedDescription
+            if text.contains("only its own Oodle decoder") || text.contains("gamedec") {
+                // Shader Oodle-/LZ5-komprimiert: entpacken kann sie nur der Decoder im Spielcode, und den führt nxnative
+                // nur auf einem Mac (dm/host) oder mit den Windows-Tools (gamedec, braucht JIT) aus – nicht auf dem iPhone
+                throw GameBuilderError.pack(L(
+                    "\(program.name) keeps its shaders Oodle-compressed. Only the decoder inside the game's own code can unpack them, and nxnative runs it only on a Mac or with its Windows tools (gamedec). This is not possible on an iPhone yet – the game cannot be built here.",
+                    "\(program.name) speichert seine Shader Oodle-komprimiert. Entpacken kann sie nur der Decoder im Spielcode selbst, und den führt nxnative nur auf einem Mac oder mit seinen Windows-Tools (gamedec) aus. Auf dem iPhone geht das noch nicht – das Spiel lässt sich hier nicht bauen."))
+            }
             throw error
         }
         try checkCancel()
