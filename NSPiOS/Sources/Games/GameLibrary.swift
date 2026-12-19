@@ -279,6 +279,16 @@ final class GameLibrary: ObservableObject {
     /// Nach dem Entpacken: jedes Programm im Ordner, das nativ laufen kann und noch nicht im Games-Tab ist, bauen.
     func autoAdd(folder: URL) {
         guard UserDefaults.standard.bool(forKey: Self.autoBuildKey) else { return }
+        // Neuere Version eines Spiels, das schon in Games ist (z. B. Basisspiel aus NSP, Update als NUP oder
+        // schon zusammengeführt): einspielen statt ignorieren – Spielstände bleiben
+        for program in GameBuilder.findPrograms(in: folder) {
+            guard let existing = game(program.titleID), program.version > (existing.version ?? 0) else { continue }
+            enqueueJob("update-\(program.titleID)-\(folder.lastPathComponent)") { [weak self] in
+                guard let self, let current = self.game(program.titleID), program.version > (current.version ?? 0) else { return }
+                self.message = L("\(current.name): update v\(program.version) – rebuilding", "\(current.name): Update v\(program.version) – wird neu gebaut")
+                await self.update(current, with: program)
+            }
+        }
         for program in GameBuilder.findPrograms(in: folder) where game(program.titleID) == nil {
             guard program.isSupported else {
                 message = L("\(program.name): \(program.unsupportedReason ?? "") – not native", "\(program.name): \(program.unsupportedReason ?? "") – nicht nativ")

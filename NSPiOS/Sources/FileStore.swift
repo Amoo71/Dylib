@@ -105,6 +105,8 @@ final class FileStore: ObservableObject {
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     /// Updates, die in dieser Sitzung schon eingeplant sind ("<TID>-<Version>")
     private var updatesInFlight: Set<String> = []
+    /// Updates, deren Basisspiel vielleicht noch entpackt wird: sobald die Warteschlange leer ist, erneut einspielen.
+    private var deferredUpdates: Set<URL> = []
 
     init() {
         documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -395,6 +397,8 @@ final class FileStore: ObservableObject {
 
         let touched = Set(urls.flatMap { metas[$0] ?? [] }.filter { $0.type == 0x80 || $0.isUpdate }.map(\.baseTitleID))
         guard !touched.isEmpty else { return }
+        // „Unterwegs“ gilt nur, solange wirklich etwas läuft: nach einem Fehler oder Abbruch darf es erneut versucht werden
+        if job == nil, pending.isEmpty, !GameBuilder.shared.running { updatesInFlight.removeAll() }
         for tid in touched {
             let updates = metas.flatMap { url, list in list.filter { $0.isUpdate && $0.baseTitleID == tid }.map { (url, $0) } }
                 .sorted { $0.1.version > $1.1.version }
@@ -418,6 +422,12 @@ final class FileStore: ObservableObject {
                     toast = L("Update v\(update.version) for \(name) – installing on the existing game files",
                               "Update v\(update.version) für \(name) – wird auf die vorhandenen Spieldateien gespielt")
                     enqueueUpdateOnInstalled(update: updateURL, installedRomFS: romfs, then: then)
+                    continue
+                }
+                updatesInFlight.remove(key)   // nichts gestartet: kommt das Basisspiel, geht es sofort weiter
+                // Läuft gerade noch ein Entpacken (z. B. das Basisspiel als NUP oder direkt entpackt): danach erneut prüfen
+                if job != nil || !pending.isEmpty {
+                    deferredUpdates.insert(updateURL)
                     continue
                 }
                 alert = AlertMessage(
@@ -650,6 +660,15 @@ final class FileStore: ObservableObject {
     }
 
     private func startNextIfIdle() {
+        if job == nil, pending.isEmpty, !deferredUpdates.isEmpty {
+            let urls = Array(deferredUpdates)
+            deferredUpdates.removeAll()
+            // kurz warten: das gerade entpackte Spiel wird erst noch hinzugefügt
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                self.autoInstallUpdates(touching: urls)
+            }
+        }
         guard job == nil, !pending.isEmpty else { return }
         let next = pending.removeFirst()
         queuedCount = pending.count
