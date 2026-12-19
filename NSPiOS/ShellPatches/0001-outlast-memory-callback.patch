@@ -1,0 +1,73 @@
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index 4759793..15aa91b 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -1406,10 +1406,20 @@ static uint8_t *ctlseg_take(void) {
+     if (b == CTLSEG_SZ || b % (16u << 20) == 0) LOG("[nvn] the game gave no control memory when asked, the host lends a block (%llu KB so far)", (unsigned long long)(b >> 10));
+     return m;
+ }
++// NSPiOS (games without a profile): the game's memory callback is only asked while it can answer. Outlast's callback, given NULL callback data, took its ring buffer from NULL + 0x10
++// (nvnBufferGetAddress(0x10)); such a call, or one outside a recording, gets a host-lent segment instead, as a buffer without a callback does
++static int nsp_cb_ok(const cmd_t *o, int ctl, uint32_t need) {
++    static _Atomic int n;
++    int ok = o->cb && o->cb_data && o->recording;
++    if (atomic_fetch_add(&n, 1) < 12) { const void *f = (const void *)o->cb; module_t *m = module_of(f);
++        LOG("[nvn] NSPiOS: %s memory callback cmd=%p cb=%s+%#llx data=%p recording=%u need %u -> %s", ctl ? "control" : "command", (const void *)o, m ? m->name : "?",
++            (unsigned long long)(m ? (uintptr_t)f - (uintptr_t)m->base : (uintptr_t)f), o->cb_data, o->recording, need, ok ? "the game's callback" : "host-lent memory"); }
++    return ok;
++}
+ static void ctl_put(cmd_t *o, uint64_t e) {
+     uint32_t need = e & CTL_LAST ? 8 : 16;
+     for (int tries = 0; !o->ctl_mem || o->ctl_size - o->ctl_used < need; tries++) {
+-        if (!o->cb || tries == 2) { ctl_set(o, ctlseg_take(), CTLSEG_SZ); break; }
++        if (!o->cb || tries == 2 || !nsp_cb_ok(o, 1, need)) { ctl_set(o, ctlseg_take(), CTLSEG_SZ); break; }
+         o->cb((NVNcommandBuffer *)o, NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_CONTROL_MEMORY, need, o->cb_data);
+     }
+     uint8_t *p = o->ctl_mem + o->ctl_used;
+@@ -1435,7 +1445,7 @@ static __attribute__((noinline, cold)) uint8_t *cmd_alloc_slow(cmd_t *o, uint32_
+         // The record goes here in the game's count, though it does not fit: a lent segment hanging off this position belongs to a dead list (see hostseg_take)
+         if (o->recording && o->cur && o->cur < o->end) { cmd_own_at(o, o->cur); hostseg_written(o, o->cur, 1); }
+         // The game's callback cannot supply enough (newer-SDK games hand out small chunks sized for real-device commands, or disable the callback and manage memory themselves): continue recording in a host segment instead of aborting
+-        if (!o->cb || tries == 2) {
++        if (!o->cb || tries == 2 || !nsp_cb_ok(o, 0, size)) {
+             static int once; if (!once++) LOG("[nvn] command memory: the game's callback did not add enough (cb=%p, need %u bytes), using a host-lent segment", (void *)o->cb, size);
+             size_t sz = hostseg_size(o, 0, size); cmd_new_segment(o, hostseg_take(o, sz, NULL, 0), sz); break;
+         }
+@@ -3922,6 +3932,15 @@ _Static_assert(offsetof(buf_t, off) == 0x18, "NVNbuffer guest offset");
+ _Static_assert(offsetof(buf_t, size) == 0x20, "NVNbuffer guest size");
+ #define BB(b) ((buf_builder_t *)(b))
+ #define BF(b) ((const buf_t *)(b))
++// NSPiOS: a buffer pointer below 1 MB is no object: a red line naming the caller and 0, instead of a crash in the host
++static __attribute__((noinline)) int nsp_bad_obj(const char *fn, const void *p, const void *ra) {
++    if ((uintptr_t)p >= 0x100000) return 0;
++    static _Atomic int n;
++    if (atomic_fetch_add(&n, 1) < 32) { module_t *m = module_of(ra);
++        LOG("[RED] NSPiOS: %s(%p) is no object, called from %s+%#llx: answered with 0", fn, p, m ? m->name : "host", (unsigned long long)(m ? (uintptr_t)ra - (uintptr_t)m->base : (uintptr_t)ra)); }
++    return 1;
++}
++#define BADBUF(b) nsp_bad_obj(__func__, (const void *)(b), __builtin_return_address(0))
+ NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b) { NVNdevice *d = BB(b)->dev; memset(b, 0, sizeof(buf_builder_t)); BB(b)->dev = d; }
+ NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b, NVNdevice *d) { BB(b)->dev = d; }
+ NVN(nvnBufferBuilderGetDevice, NVNdevice *, const NVNbufferBuilder *b) { return ((const buf_builder_t *)b)->dev; }
+@@ -3943,15 +3962,16 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b)
+ }
+ NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; }
+ NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (void)s; }
+-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { vpool_taken(BF(buf)->pool); return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }
++NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { if (BADBUF(buf)) return 0; vpool_taken(BF(buf)->pool); return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }
+ // A buffer or pool the CPU has no access to (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) maps to NULL, as in NVN, though the host's storage is CPU memory: EA SPORTS FC 27's Frostbite
+ // renderer takes a buffer's GPU address as GetAddress + (its data pointer − Map), with a null data pointer for such a buffer (OpcodeCopySubresource), so a real pointer made the
+ // copy's destination address 0 (FATAL buffer copy address is in no memory pool)
+-NVN(nvnBufferMap, void *, const NVNbuffer *buf) { uint8_t *base = pool_cpu_map(BF(buf)->pool); return base ? base + BF(buf)->off : NULL; }
+-NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { return (size_t)BF(buf)->size; }
+-NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { return (NVNmemoryPool *)BF(buf)->pool; }
+-NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *buf) { return (ptrdiff_t)BF(buf)->off; }
++NVN(nvnBufferMap, void *, const NVNbuffer *buf) { if (BADBUF(buf)) return NULL; uint8_t *base = pool_cpu_map(BF(buf)->pool); return base ? base + BF(buf)->off : NULL; }
++NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { if (BADBUF(buf)) return 0; return (size_t)BF(buf)->size; }
++NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { if (BADBUF(buf)) return NULL; return (NVNmemoryPool *)BF(buf)->pool; }
++NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *buf) { if (BADBUF(buf)) return 0; return (ptrdiff_t)BF(buf)->off; }
+ NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) {
++    if (BADBUF(buf)) return;
+     // Forward to the pool flush with both offsets. Unified memory still
+     // needs the host's flush tracking when a Metal texture mirrors this storage.
+     h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)BF(buf)->pool, BF(buf)->off + off, n);
