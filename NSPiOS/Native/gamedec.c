@@ -393,6 +393,107 @@ static void locate_run(const nso_t *m, const ftab_t *t, locate_t *L) {
     int nc = drop_callers(m, t, L->some, f, magic_funcs(m, t, f, 8)); L->n_create = nc; if (nc == 1) L->create = f[0];
 }
 
+// MARK: - Oodle's printf plugin
+// As dm/host/hle_oodle.c oodle_silence_printf: Oodle's error paths (a stream a blind scan only supposes -- most of
+// them, in shader_split.py) ignore verbosity 0 and call OodleCore_Printf_Default, which goes into the SDK's stdout and
+// its TLS: on the Mac an abort, here a fault (and with a debugger attached the end of the app). The plugin pointer that
+// ooLogError tests (`cbz xR` past its __FILE__ load) is set to NULL before anything runs.
+
+static uint64_t adrp_page(uint64_t pc, uint32_t w) {
+    int64_t imm = (int64_t)(((w >> 29) & 3) | (((w >> 5) & 0x7FFFF) << 2));
+    if (imm & (1 << 20)) imm -= 1 << 21;
+    return (pc & ~0xFFFull) + (uint64_t)(imm << 12);
+}
+static int is_branch_insn(uint32_t w) {
+    return (w & 0x7C000000) == 0x14000000 || (w & 0x7C000000) == 0x34000000 || (w & 0xFF000010) == 0x54000000 || (w & 0xFE000000) == 0xD6000000;
+}
+// The starts of the NUL-terminated strings of main's read-only data that contain needle
+static int strs_containing(const nso_t *m, const char *needle, uint64_t *strs, int max) {
+    const uint8_t *ro = m->img + m->ro_off, *re = m->img + m->data_off, *p = ro;
+    size_t len = strlen(needle); int ns = 0;
+    while (ns < max && p < re && (p = memmem(p, (size_t)(re - p), needle, len))) {
+        const uint8_t *st = p; while (st > ro && st[-1]) st--;
+        strs[ns++] = (uint64_t)(st - m->img);
+        p += len;
+    }
+    return ns;
+}
+// The pointer slot loaded into reg before cbz_pc (direct adrp+add+ldr / adrp+ldr, or through the GOT): its offset in
+// main's data, or -1. base: the address main's relocations were applied against.
+static int64_t printf_slot_at(const nso_t *m, uint64_t base, uint64_t lo, uint64_t cbz_pc, unsigned reg) {
+    const uint8_t *b = m->img; uint64_t data_end = m->size;
+    uint64_t ldr1_pc = 0, off1 = 0; unsigned rb = 32;
+    for (uint64_t q = cbz_pc; q > lo && cbz_pc - q <= 24; ) {
+        q -= 4; uint32_t w = U32(b, q);
+        if (is_branch_insn(w)) return -1;
+        if ((w & 0xFFC00000) == 0xF9400000 && (w & 31) == reg) { ldr1_pc = q; rb = (w >> 5) & 31; off1 = ((uint64_t)((w >> 10) & 0xFFF)) * 8; break; }
+    }
+    if (rb > 30) return -1;
+    uint64_t add_pc = 0, add_imm = 0, got_pc = 0, got_off = 0, adrp_pc = 0; unsigned preg = rb; int kind = 0;
+    for (uint64_t q = ldr1_pc; q > lo && ldr1_pc - q <= 24; ) {
+        q -= 4; uint32_t w = U32(b, q);
+        if (is_branch_insn(w)) return -1;
+        if ((w & 0x9F000000) == 0x90000000 && (w & 31) == rb) { adrp_pc = q; kind = 1; break; }
+        if (!off1 && (w & 0xFFC00000) == 0x91000000 && (w & 31) == rb) { add_pc = q; preg = (w >> 5) & 31; add_imm = (w >> 10) & 0xFFF; kind = 2; break; }
+        if (!off1 && (w & 0xFFC00000) == 0xF9400000 && (w & 31) == rb) { got_pc = q; preg = (w >> 5) & 31; got_off = ((uint64_t)((w >> 10) & 0xFFF)) * 8; kind = 3; break; }
+    }
+    if (!kind || preg > 30) return -1;
+    if (kind != 1) {
+        uint64_t start = kind == 2 ? add_pc : got_pc; int found = 0;
+        for (uint64_t q = start; q > lo && start - q <= 24; ) {
+            q -= 4; uint32_t w = U32(b, q);
+            if (is_branch_insn(w)) return -1;
+            if ((w & 0x9F000000) == 0x90000000 && (w & 31) == preg) { adrp_pc = q; found = 1; break; }
+        }
+        if (!found) return -1;
+    }
+    uint64_t page = adrp_page(adrp_pc, U32(b, adrp_pc)), off;
+    if (kind == 1 || kind == 2) {
+        off = page + (kind == 1 ? off1 : add_imm);
+        if (off < m->data_off || off + 8 > data_end || (off & 7)) return -1;
+    } else {
+        uint64_t goff = page + got_off;
+        if (goff < m->ro_off || goff + 8 > data_end || (goff & 7)) return -1;
+        uint64_t v = U64(b, goff);
+        if (v < base) return -1;
+        off = v - base;
+        if (off < m->data_off || off + 8 > data_end || (off & 7)) return -1;
+    }
+    uint64_t cur = U64(b, off);
+    if (cur && (cur < base || cur >= base + m->text_end || (cur & 3))) return -1;
+    return (int64_t)off;
+}
+static int printf_scan(const nso_t *m, uint64_t base, uint64_t lo, uint64_t hi, const uint64_t *strs, int ns, int64_t *out) {
+    const uint8_t *b = m->img; int64_t found = -1; int matched = 0;
+    for (uint64_t pc = lo; pc + 4 <= hi; pc += 4) {
+        uint32_t w = U32(b, pc);
+        if ((w & 0x9F000000) != 0x90000000) continue;
+        uint64_t page = adrp_page(pc, w); int hit = 0;
+        for (int k = 1; k < 8 && pc + 4 * k + 4 <= hi; k++) {
+            uint32_t w2 = U32(b, pc + 4 * k);
+            if ((w2 & 0xFF800000) != 0x91000000 || ((w2 >> 5) & 31) != (w & 31)) continue;
+            uint64_t a = page + ((w2 >> 10) & 0xFFF);
+            for (int i = 0; i < ns; i++) if (a == strs[i]) { hit = 1; break; }
+            break;
+        }
+        if (!hit) continue;
+        for (uint64_t cp = pc; cp > lo && pc - cp <= 32; ) {
+            cp -= 4; uint32_t cw = U32(b, cp);
+            if ((cw & 0xFF000000) != 0xB4000000) continue;   // cbz xR, rel19
+            int64_t rel = (int64_t)((cw >> 5) & 0x7FFFF); if (rel & (1 << 18)) rel -= 1 << 19;
+            uint64_t skip = cp + (uint64_t)(rel * 4);
+            if (skip <= pc || skip > hi) continue;
+            int64_t slot = printf_slot_at(m, base, lo, cp, cw & 31);
+            if (slot < 0) break;
+            if (found >= 0 && found != slot) return -1;   // disagreeing slots: fail closed
+            found = slot; matched++;
+            break;
+        }
+    }
+    *out = found;
+    return matched;
+}
+
 // MARK: - Guest heap and imports
 
 typedef struct gd gd_t;
@@ -676,6 +777,25 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         P32(n.img, at, 0x58000050u); P32(n.img, at + 4, 0xD61F0200u); P64(n.img, at + 8, (uint64_t)(uintptr_t)import_for(k_taken[i]));
         if (strlen(taken) + strlen(k_taken[i]) + 3 < sizeof taken) { if (*taken) strcat(taken, " / "); strcat(taken, k_taken[i]); }
     }
+    // Oodle's printf plugin: off (see printf_scan)
+    char quiet[96] = "";
+    if (g->kind == 1 || g->kind == 2) {
+        uint64_t strs[16]; int ns = strs_containing(&n, "oodlelzcompressors.cpp", strs, 16);
+        int64_t slot = -1; int hits = 0;
+        if (ns) {
+            uint64_t fs = 0, fe = 0;
+            fspan(&n, &ft, g->kind == 1 ? g->f_dec : g->f_some, &fs, &fe);
+            hits = printf_scan(&n, base, fs, fe, strs, ns, &slot);
+            if (hits == 0) hits = printf_scan(&n, base, 0, n.text_end, strs, ns, &slot);
+        }
+        if (hits > 0 && slot >= 0) {
+            P64(n.img, (uint64_t)slot, 0);
+            snprintf(quiet, sizeof quiet, "; Oodle printf plugin silenced at main+%llx", (unsigned long long)slot);
+        } else {
+            snprintf(quiet, sizeof quiet, "; Oodle printf plugin NOT silenced (%s)", hits < 0 ? "disagreeing sites" : ns ? "not found" : "no oodlelzcompressors.cpp");
+        }
+        tracef("%s", quiet + 2);
+    }
     // Horizon-only instructions in the code: TLS reads → our zeroed TLS page, TLS writes → nop, svc → udf
     uint64_t tls = base + g->tls_off;
     int tls_fix = 0, svc_fix = 0;
@@ -741,9 +861,9 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
 
     const char *what = g->kind == 3 ? "LZ5_decompress_safe" : g->kind == 1 ? "OodleLZ_Decompress" : "OodleLZDecoder MemorySizeNeeded / Create / DecodeSome";
     uint64_t at = g->kind == 2 ? g->f_some : g->f_dec;
-    snprintf(g->desc, sizeof g->desc, "%s at main+%llx, run natively (%s JIT, %d import(s)%s%s, %d TLS / %d svc instruction(s) adapted)",
+    snprintf(g->desc, sizeof g->desc, "%s at main+%llx, run natively (%s JIT, %d import(s)%s%s, %d TLS / %d svc instruction(s) adapted%s)",
              what, (unsigned long long)at, g->r.script ? "StikDebug iOS 26" : "debugger", g->nimports,
-             *taken ? "; main's own allocators taken over: " : "", taken, tls_fix, svc_fix);
+             *taken ? "; main's own allocators taken over: " : "", taken, tls_fix, svc_fix, quiet);
     tracef("ready: %s", g->desc);
     free(ft.starts);
     nso_free(&n);

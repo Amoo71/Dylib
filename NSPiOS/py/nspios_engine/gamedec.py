@@ -73,6 +73,13 @@ def open_decoder(game):
         if path in _handles:
             return _handles[path]
         err = ctypes.create_string_buffer(1024)
+        if LOG_PATH:
+            try:   # Spur der nativen Seite (übersteht auch einen Absturz): neben dem Log
+                fn = _lib().nspios_gamedec_set_trace
+                fn.argtypes = [ctypes.c_char_p]
+                fn(os.path.join(os.path.dirname(LOG_PATH), 'gamedec.trace').encode())
+            except AttributeError:
+                pass
         h = _lib().nspios_gamedec_open(path.encode(), err, len(err))
         if not h:
             raise RuntimeError(err.value.decode(errors='replace') or 'gamedec: the decoder could not be loaded')

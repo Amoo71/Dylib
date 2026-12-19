@@ -711,6 +711,11 @@ struct GameLogSheet: View {
         if let gd = try? String(contentsOf: root.appendingPathComponent("gamedec.log"), encoding: .utf8), !gd.isEmpty {
             text += "== Oodle decoder (gamedec)\n" + (gd.count > 20_000 ? String(gd.prefix(20_000)) + "\n…" : gd) + "\n"
         }
+        for name in ["gamedec.trace", "gamedec.trace.cur"] {
+            if let t = try? String(contentsOf: root.appendingPathComponent(name), encoding: .utf8), !t.isEmpty {
+                text += "== \(name)\n" + String(t.suffix(8_000)).trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+            }
+        }
         for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             for work in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where work.lastPathComponent.hasSuffix("_pack") {
                 let logs = work.appendingPathComponent("logs", isDirectory: true)
