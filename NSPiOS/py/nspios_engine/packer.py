@@ -653,6 +653,7 @@ def _run_nxn_pack(script):
         exec(compile(_fix_nxn_pack(src[:cut]) + '\n', script, 'exec'), mod.__dict__)
         if callable(mod.__dict__.get('romfs_index_identity')):
             mod.romfs_index_identity = _folder_identity(mod.romfs_index_identity)
+        _nro_hooks(mod)
         mod.main()
     finally:
         if saved_main is not None:
@@ -670,6 +671,94 @@ _UE_INLINE_NEW = """        if not listing and uepak.unreal_paks(str(src), inlin
             continue
         if not listing:
             die('%s: the RomFS has Unreal paks, but none of them holds a shader code archive"""
+
+
+# NRO-Module (nn::ro): Spiele laden Teile ihres Codes zur Laufzeit (Outlast: PhysX-Cooking/-Extensions). nxn_pack.py
+# sammelt sie nicht ein – der Host meldet dann „no rewritten NRO … not in the patched modules' nro.tsv“ und das Spiel
+# stürzt ab. Wie build_ipa_from_nsp.py (collect_nros + rewrite): nro_collect.py findet sie über die SHA-256 der NRRs,
+# patch_nso.py schreibt sie um, nro.tsv liegt bei den Modulen. In die App kommen sie nur mit der eigenen Shell
+# (Spiele ohne Profil): nur deren Lader kennt die gepackten NRO-Abschnitte im Guest.framework (ShellPatches).
+def _nro_hooks(mod):
+    import shutil
+    for name in ('step_rewrite', 'step_guest', 'step_assemble', 'romfs_source', 'run', 'say', 'warn', 'TOOLS', 'PY'):
+        if name not in mod.__dict__:
+            return
+    state = {'own_shell': False}
+    orig_rewrite, orig_guest, orig_assemble = mod.step_rewrite, mod.step_guest, mod.step_assemble
+
+    def nros_complete(out):
+        from . import guest_nro
+        names = guest_nro.nro_names(str(out))
+        return all((out / (n + s)).is_file() for n in names for s in ('.patched.bin', '.fixups.tsv', '.gates.tsv'))
+
+    def step_rewrite(exe_dir, mods, out, work, tid, force=False):
+        orig_rewrite(exe_dir, mods, out, work, tid, force)
+        out = Path(out)
+        if not force and ((out / 'nro.none').is_file() or ((out / 'nro.tsv').is_file() and nros_complete(out))):
+            return
+        romfs = mod.romfs_source(Path(exe_dir).parent)
+        try:   # romfs.py liest ein RomFS-Abbild wie einen Ordner (wie in nro_collect.py)
+            sys.path.insert(0, str(mod.TOOLS))
+            import romfs as rfs
+            has_nrr = any(f.endswith('.nrr') for _, _, fs in rfs.os.walk(str(romfs)) for f in fs)
+        except Exception:
+            has_nrr = True
+        if not has_nrr:
+            (out / 'nro.tsv').unlink(missing_ok=True)
+            (out / 'nro.none').write_text('the game registers no NRO modules\n')
+            return
+        tmp = Path(work) / 'nro'
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            mod.run([mod.PY, mod.TOOLS / 'nro_collect.py', romfs, tmp, '--missing-ok'],
+                    log=Path(work) / 'logs' / 'nro_collect.log', what='looking for NRO modules (nn::ro)')
+        except BaseException as e:   # kein NRR im Spiel (der Normalfall) oder Fehler: ohne NROs weiter
+            if isinstance(e, KeyboardInterrupt): raise
+            try: text = (Path(work) / 'logs' / 'nro_collect.log').read_text(errors='replace')
+            except OSError: text = ''
+            mod.warn('NRO modules not collected (%s): a game that loads one at run time stops there%s'
+                     % (str(e) or type(e).__name__, ('\n' + text.strip()[-600:]) if text.strip() else ''))
+            return
+        from . import guest_nro
+        names = guest_nro.nro_names(str(tmp))
+        for n in names:
+            mod.run([mod.PY, mod.TOOLS / 'patch_nso.py', tmp / (n + '.nro'), out, n],
+                    log=Path(work) / 'logs' / ('rewrite_%s.log' % n), what='rewriting NRO %s' % n)
+        shutil.copyfile(tmp / 'nro.tsv', out / 'nro.tsv')
+        mod.say('NRO modules: %d rewritten%s' % (len(names), (' (%s)' % ', '.join(names)) if names else ''))
+        if (tmp / 'missing.tsv').is_file():
+            mod.warn('some registered NRO modules are in no file (the game decodes them at run time); they cannot be loaded')
+
+    def step_assemble(shell, *a, **k):
+        state['own_shell'] = Path(str(shell)).name.startswith('nspios-shell-')
+        return orig_assemble(shell, *a, **k)
+
+    def step_guest(patched, mods, stage):
+        from . import guest_nro
+        names = guest_nro.nro_names(str(patched))
+        if not names:
+            return orig_guest(patched, mods, stage)
+        if not state['own_shell']:
+            mod.warn('the game loads %d NRO module(s), but this shell cannot hold them (only the NSPiOS shell for games '
+                     'without a profile can): they stay out' % len(names))
+            return orig_guest(patched, mods, stage)
+        sys.path.insert(0, str(mod.TOOLS))
+        import guest_dylib
+        saved = guest_dylib.build
+        guest_dylib.build = guest_nro.build
+        try:
+            orig_guest(patched, mods, stage)
+        finally:
+            guest_dylib.build = saved
+        dm = Path(stage) / 'dm'; dm.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(patched) / 'nro.tsv', dm / 'nro.tsv')
+        for n in names:
+            for suf in ('.fixups.tsv', '.gates.tsv', '.cuts.tsv', '.obs.tsv', '.changed.tsv'):
+                s = Path(patched) / (n + suf)
+                if s.is_file(): shutil.copyfile(s, dm / s.name)
+        mod.say('NRO modules in the app: %s' % ', '.join(names))
+
+    mod.step_rewrite, mod.step_guest, mod.step_assemble = step_rewrite, step_guest, step_assemble
 
 
 def _fix_nxn_pack(src):
