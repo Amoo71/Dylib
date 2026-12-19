@@ -78,8 +78,22 @@ enum JIT {
         }
     }
 
+    /// Braucht dieses Spiel JIT? Nur Spiele mit Oodle-komprimierten Shadern: vom Packer gemerkt, aus seiner letzten
+    /// Fehlermeldung oder aus seinem Oodle-Scan (cache/oodle/<Titel-ID>/*.json mit genannten Archiven).
+    nonisolated static func gameNeedsJIT(_ entry: GameEntry) -> Bool {
+        if entry.needsJIT == true || needsJIT(entry.lastError) { return true }
+        let dir = GameBuilder.root.appendingPathComponent("cache/oodle/\(entry.titleID)", isDirectory: true)
+        for file in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        where file.pathExtension == "json" {
+            if let data = try? Data(contentsOf: file),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let archives = json["archives"] as? [String: Any], !archives.isEmpty { return true }
+        }
+        return false
+    }
+
     /// Fehlertext des Packers: braucht das Spiel den Oodle-Decoder (also JIT)?
-    static func needsJIT(_ error: String?) -> Bool {
+    nonisolated static func needsJIT(_ error: String?) -> Bool {
         guard let error else { return false }
         return error.contains("Oodle") || error.contains("gamedec")
     }

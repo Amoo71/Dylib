@@ -48,6 +48,8 @@ struct GameEntry: Codable, Identifiable, Hashable {
     var version: UInt32?
     /// Früher: "melonx" für Spiele im Emulator MeloNX (nicht mehr unterstützt, solche Einträge werden ignoriert).
     var engine: String?
+    /// Braucht den Oodle-Decoder des Spiels (also JIT über StikDebug) – vom Packer erkannt.
+    var needsJIT: Bool?
 
     var id: String { titleID }
     var bundleName: String { "NSPiOS-\(titleID).app" }
@@ -85,6 +87,17 @@ final class GameLibrary: ObservableObject {
         GameBuilder.gamesRoot.appendingPathComponent(tid).appendingPathComponent("game.json")
     }
 
+    /// Im Hintergrund unterbrochener Bau, der nach dem Laden neu startet.
+    private var resumeAfterLoad: String?
+
+    /// Höchstens zweimal hintereinander von selbst fortsetzen (ein Bau, der jedes Mal stirbt, soll nicht endlos laufen).
+    private static func mayResume(_ tid: String) -> Bool {
+        let key = "autoResume-\(tid)"
+        let n = UserDefaults.standard.integer(forKey: key)
+        UserDefaults.standard.set(n + 1, forKey: key)
+        return n < 2
+    }
+
     func load() {
         let fm = FileManager.default
         let dirs = (try? fm.contentsOfDirectory(at: GameBuilder.gamesRoot, includingPropertiesForKeys: nil)) ?? []
@@ -97,6 +110,9 @@ final class GameLibrary: ObservableObject {
             // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
             if entry.state == .building || entry.state == .buildingFinal {
                 Self.markInterrupted(&entry, installed: installedApp(entry) != nil)
+                if let heartbeat, heartbeat.titleID == entry.titleID, heartbeat.background, Self.mayResume(entry.titleID) {
+                    resumeAfterLoad = entry.titleID   // im Hintergrund beendet: von selbst neu starten (Schritte im Cache bleiben)
+                }
                 if let heartbeat, heartbeat.titleID == entry.titleID {
                     entry.lastError = L("The build was interrupted: ", "Der Bau wurde unterbrochen: ") + heartbeat.reason
                         + L(" – Use Rebuild to start it again.", " – Mit „Neu bauen“ neu starten.")
@@ -376,6 +392,14 @@ final class GameLibrary: ObservableObject {
     }
 
     func buildAndInstall(_ start: GameEntry, final: Bool) async {
+        // Oodle-Spiel ohne JIT: erst StikDebug, dann bauen – nicht mitten im Bau wechseln müssen (iOS beendet NSPiOS
+        // im Hintergrund). Alle anderen Spiele bauen wie bisher ohne JIT.
+        if JIT.gameNeedsJIT(start), !JIT.enabled {
+            message = L("\(start.name) needs JIT: StikDebug opens, the build starts when you come back.",
+                        "\(start.name) braucht JIT: StikDebug öffnet sich, der Bau startet, sobald du zurückkommst.")
+            JIT.request(rebuild: start.titleID)
+            return
+        }
         defer { runQueuedRebuild() }
         var entry = start
         entry.state = final ? .buildingFinal : .building
@@ -393,6 +417,7 @@ final class GameLibrary: ObservableObject {
             if entry.expectedShaders == 0 { entry.expectedShaders = Self.expectedShaderCount(entry.titleID) }
             try install(app, entry: entry)
             entry.state = final ? .ready : .needsCapture
+            UserDefaults.standard.removeObject(forKey: "autoResume-\(entry.titleID)")
             entry.builtShaders = final ? capturedCount(entry) : nil
             entry.packerTag = GameBuilder.shellTag
             entry.builtAt = Date()
@@ -407,6 +432,7 @@ final class GameLibrary: ObservableObject {
         } catch {
             entry.state = final && entry.program.needsCapture ? .needsCapture : .failed
             entry.lastError = error.localizedDescription
+            if JIT.needsJIT(entry.lastError) { entry.needsJIT = true }
             save(entry)
             errorMessage = error.localizedDescription
         }
@@ -743,6 +769,11 @@ final class GameLibrary: ObservableObject {
 
     func refresh() async {
         load()
+        if let tid = resumeAfterLoad, !GameBuilder.shared.running, let entry = game(tid) {
+            resumeAfterLoad = nil
+            message = L("Continuing the interrupted build of \(entry.name) …", "Setze den unterbrochenen Bau von \(entry.name) fort …")
+            Task { await rebuild(entry, recapture: false) }
+        }
         for entry in games { repairLiveContainerInfo(entry) }
         for entry in games where entry.state == .ready {
             captured[entry.titleID] = capturedCount(entry)
@@ -753,7 +784,7 @@ final class GameLibrary: ObservableObject {
             // Aufnahme vollständig → automatisch fertig bauen
             if entry.expectedShaders > 0, count >= Self.autoFinishThreshold(entry.expectedShaders),
                !autoFinishing.contains(entry.titleID),
-               !GameBuilder.shared.running {
+               !GameBuilder.shared.running, !JIT.gameNeedsJIT(entry) || JIT.enabled {
                 autoFinishing.insert(entry.titleID)
                 await buildAndInstall(entry, final: true)
                 autoFinishing.remove(entry.titleID)

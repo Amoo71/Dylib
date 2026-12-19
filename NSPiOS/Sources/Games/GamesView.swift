@@ -168,7 +168,7 @@ struct GamesView: View {
             Label(L("Rebuild", "Neu bauen"), systemImage: "arrow.triangle.2.circlepath")
         }
         .disabled(builder.running)
-        if game.state == .failed, JIT.needsJIT(game.lastError), !JIT.enabled {
+        if JIT.gameNeedsJIT(game), !JIT.enabled {
             Button { JIT.request(rebuild: game.titleID) } label: {
                 Label(L("Enable JIT (StikDebug) & rebuild", "JIT aktivieren (StikDebug) & neu bauen"), systemImage: "bolt.fill")
             }
