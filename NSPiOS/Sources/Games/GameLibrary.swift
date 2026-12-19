@@ -773,6 +773,8 @@ final class GameLibrary: ObservableObject {
             values["DM_ROMFS_OVERLAY"] = runtime.overlays.joined(separator: ":")
         }
         if values["DM_AOC_DIR"] == nil, let aoc = runtime.aoc { values["DM_AOC_DIR"] = aoc }
+        // Spiele ohne Profil: NVN-Objekte mitloggen, damit ein Absturz beim Grafikstart einem Aufruf zugeordnet werden kann
+        if entry.program.isExperimental, values["DM_NVN_LOG"] == nil { values["DM_NVN_LOG"] = "1" }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,
         // die erst später im Spiel entstehen (Neubau übernimmt sie dann).

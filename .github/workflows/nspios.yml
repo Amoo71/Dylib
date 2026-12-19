@@ -105,6 +105,50 @@ jobs:
           ./scripts/fetch_deps.sh
           echo "NS2IOS_TAG=$(python3 -c 'import json;print(json.load(open("py/upstream.json"))["tag"])')" >> "$GITHUB_ENV"
 
+      # Eigene Spiel-Shell aus dem Quellcode (scripts/build_shell.sh) – nur für Spiele ohne Profil, die anderen bleiben bei
+      # der Upstream-Shell. Liegt als Release nspios-shell-<Schlüssel> vor und wird nur neu gebaut, wenn sich Quellstand,
+      # Patches oder SDK ändern. Scheitert der Bau, fehlt sie in py/upstream.json und alles nimmt die Upstream-Shell.
+      - name: Eigene Spiel-Shell (Spiele ohne Profil)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          KEY=$( { cat Vendor/ns2ios-shell/.shell-base.txt; git -C Vendor/ns2ios-shell rev-parse HEAD; cat scripts/build_shell.sh; \
+                   cat ShellPatches/*.patch 2>/dev/null || true; xcrun --sdk iphoneos --show-sdk-version; } | shasum -a 256 | cut -c1-12 )
+          NAME="nspios-shell-$KEY"; REPO="${{ github.repository }}"
+          if ! gh release view "$NAME" --repo "$REPO" >/dev/null 2>&1; then
+            python3 -m pip install --quiet --break-system-packages fonttools || python3 -m pip install --quiet fonttools || true
+            if bash scripts/build_shell.sh "$PWD/dist-shell" "$NAME" > shell-build.log 2>&1; then
+              gh release create "$NAME" dist-shell/"$NAME".zip dist-shell/"$NAME".nm --repo "$REPO" --target "${{ github.sha }}" \
+                --title "NSPiOS game shell $KEY" --notes "Spiel-Shell aus dem Quellcode (scripts/build_shell.sh), für Spiele ohne Profil." \
+                --prerelease --latest=false || echo "::warning::Shell-Release konnte nicht angelegt werden"
+            else
+              tail -60 shell-build.log
+              grep -E 'error:|FAIL' shell-build.log | head -30
+              echo "::warning::eigene Shell nicht gebaut – alle Spiele nehmen die Upstream-Shell"
+            fi
+          fi
+          URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"
+          if curl -fsSL -o own-shell.zip "$URL"; then
+            SHA=$(shasum -a 256 own-shell.zip | cut -d' ' -f1); rm -f own-shell.zip
+            python3 - "$NAME.zip" "$URL" "$SHA" <<'PY'
+          import json, sys
+          p = 'py/upstream.json'; d = json.load(open(p))
+          d.update(ownShellFile=sys.argv[1], ownShellURL=sys.argv[2], ownShellSHA256=sys.argv[3])
+          json.dump(d, open(p, 'w'), indent=1)
+          PY
+            echo "eigene Shell: $NAME ($SHA)"
+          fi
+          true
+
+      - name: Shell-Build-Log hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-build-log
+          path: NSPiOS/shell-build.log
+          if-no-files-found: ignore
+
       - name: NCZ-Dekoder testen (NSZ/XCZ, künstliche Testdaten)
         run: |
           python3 -m venv /tmp/nczvenv

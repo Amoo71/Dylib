@@ -106,6 +106,14 @@ final class GameBuilder: ObservableObject {
         ?? URL(string: "https://github.com/xinerqu/ns2ios-shell/releases/download/v0.0.0047/ns2ios-20261121-ba34f1b-ba34f1b.zip")!
     nonisolated static let shellSHA256 = upstream["shellSHA256"] ?? "fb5175921a6ac63c82797093d2d66ddf7737952d7e2c56452eebfcc0c23dec4c"
 
+    /// Eigene, aus dem Quellcode gebaute Shell (scripts/build_shell.sh, mit Symboltabelle im Release): nur für Spiele ohne
+    /// Profil. Fehlt sie im Build, nehmen auch diese die Upstream-Shell.
+    nonisolated static let ownShell: (file: String, url: URL, sha: String)? = {
+        guard let file = upstream["ownShellFile"], let u = upstream["ownShellURL"], let url = URL(string: u),
+              let sha = upstream["ownShellSHA256"] else { return nil }
+        return (file, url, sha)
+    }()
+
     /// Commit von ns2ios-shell, zu dem der Packer gehört (Profile werden von genau diesem Stand geladen).
     nonisolated static let packerCommit = upstream["commit"] ?? "ba34f1ba3e22ed18d215d73f50f76dfdb60f015e"
 
@@ -276,21 +284,24 @@ final class GameBuilder: ObservableObject {
 
     // MARK: - Shell & Packer
 
-    func ensureShell() async throws -> URL {
-        let path = Self.shellPath
-        if FileManager.default.fileExists(atPath: path.path), (try? Self.sha256(of: path)) == Self.shellSHA256 {
+    func ensureShell(own: Bool = false) async throws -> URL {
+        let mine = own ? Self.ownShell : nil
+        let path = mine.map { Self.root.appendingPathComponent("shell/\($0.file)") } ?? Self.shellPath
+        let sha = mine?.sha ?? Self.shellSHA256
+        if FileManager.default.fileExists(atPath: path.path), (try? Self.sha256(of: path)) == sha {
             return path
         }
         progress = L("Downloading game shell …", "Lade Spiel-Shell …")
-        let (temp, response) = try await URLSession.shared.download(from: Self.shellURL)
+        let (temp, response) = try await URLSession.shared.download(from: mine?.url ?? Self.shellURL)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw GameBuilderError.shellDownload("HTTP \(http.statusCode)")
         }
-        guard try Self.sha256(of: temp) == Self.shellSHA256 else { throw GameBuilderError.shellChecksum }
+        guard try Self.sha256(of: temp) == sha else { throw GameBuilderError.shellChecksum }
         try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Shells älterer nxnative-Stände werden nicht mehr gebraucht
+        // Shells älterer Stände werden nicht mehr gebraucht (die beiden aktuellen bleiben)
+        let keep = Set([Self.shellFile, Self.ownShell?.file].compactMap { $0 })
         for old in (try? FileManager.default.contentsOfDirectory(at: path.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
-        where old.lastPathComponent != path.lastPathComponent {
+        where !keep.contains(old.lastPathComponent) {
             try? FileManager.default.removeItem(at: old)
         }
         try? FileManager.default.removeItem(at: path)
@@ -398,7 +409,8 @@ final class GameBuilder: ObservableObject {
             endBackgroundWork()
         }
 
-        let shell = try await ensureShell()
+        // Spiele ohne Profil: die selbst gebaute Shell (Symboltabelle zu Absturzadressen im Release, eigene Fixes)
+        let shell = try await ensureShell(own: program.profileTitleID == nil)
         try checkCancel()
         progress = L("Preparing packer …", "Bereite Packer vor …")
         let packer = try await ensurePacker()
