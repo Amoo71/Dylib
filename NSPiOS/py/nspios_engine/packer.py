@@ -765,6 +765,86 @@ def _nro_hooks(mod):
         mod.say('NRO modules in the app: %s' % ', '.join(names))
 
     mod.step_rewrite, mod.step_guest, mod.step_assemble = step_rewrite, step_guest, step_assemble
+    if 'step_shaders' in mod.__dict__:
+        orig_shaders = mod.step_shaders
+
+        def step_shaders(*a, **k):
+            pkg, tb, diff = orig_shaders(*a, **k)
+            cap = os.environ.get('NSPIOS_NVN_CAPTURE')
+            try:
+                n = add_nvn_capture(Path(pkg), Path(tb), Path(cap) if cap else None)
+                if n: mod.say('shaders captured while playing: %d added to the shader map' % n)
+            except Exception as e:
+                mod.warn('captured shaders not added (%s)' % e)
+            return pkg, tb, diff
+        mod.step_shaders = step_shaders
+
+
+# Shader, die das Spiel beim Laufen benutzt und die die Aufteilung nicht fand (Outlast: UE3-Pakete, 0 Shader):
+# die Shell speichert sie mit DM_NVN_SHDUMP als <key>.ctl (Steuerteil) und <key>.code (Codebereich), NSPiOS sichert sie
+# und gibt den Ordner beim Neubau mit. Hier werden sie wie shader_split.py write_packages als Datensätze ins Paket
+# geschrieben (BTCDBTCD, Schlüssel +0x08, Längen +0x28/+0x2c, Kopf 0x38, Code, Steuerteil – wie dmsh_live.py) und
+# bekommen Zeilen in shader_map.tsv; der Übersetzer findet einen Datensatz über seinen Schlüssel.
+_CAP_SRC = '/nvn_capture/'
+_CTL_MAGIC = b'\x34\x12\x76\x98'
+_STAGES = {1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
+
+
+def _cap_stage(code):
+    import struct
+    if len(code) < 0x84: return None
+    magic = struct.unpack_from('<I', code, 0)[0]
+    if magic == 0x12345679: return ('cs', 'compute')
+    if magic != 0x12345678: return None
+    return _STAGES.get((struct.unpack_from('<I', code, 0x30)[0] >> 10) & 0xf)
+
+
+def add_nvn_capture(pkg, tb, cap):
+    import re, struct
+    smap, facts = tb / 'shader_map.tsv', tb / 'shader_facts.tsv'
+    for f in pkg.glob('*_nvncap.bin'): f.unlink()
+    if smap.is_file():
+        keep = [l for l in smap.read_text(encoding='utf-8', errors='replace').splitlines(True) if _CAP_SRC not in l]
+        smap.write_text(''.join(keep), encoding='utf-8')
+    mine = tb / 'nvncap_facts.txt'   # die Schlüssel der Fakten-Zeilen, die von hier stammen (beim nächsten Lauf wieder heraus)
+    if facts.is_file() and mine.is_file():
+        old = set(mine.read_text().split())
+        keep = [l for l in facts.read_text(encoding='utf-8', errors='replace').splitlines(True) if l.split('\t', 1)[0] not in old]
+        facts.write_text(''.join(keep), encoding='utf-8')
+    if mine.is_file(): mine.unlink()
+    if cap is None or not cap.is_dir() or not smap.is_file(): return 0
+    have = set()
+    for l in smap.read_text(encoding='utf-8', errors='replace').splitlines():
+        c = l.split('\t')
+        if len(c) >= 4 and not l.startswith('#'): have.add(c[3])
+    recs, rows, fact_rows = {}, [], []
+    for ctl_path in sorted(cap.glob('*.ctl')):
+        key = ctl_path.stem.lower()
+        code_path = ctl_path.with_suffix('.code')
+        if not re.fullmatch('[0-9a-f]{16}', key) or key in have or not code_path.is_file(): continue
+        ctl, code = ctl_path.read_bytes(), code_path.read_bytes()
+        if ctl[:4] != _CTL_MAGIC or _CTL_MAGIC in code or b'BTCDBTCD' in code + ctl: continue
+        st = _cap_stage(code)
+        if st is None: continue
+        if st[0] == 'cs':
+            if len(ctl) < 0x758: continue
+            x, y, z = struct.unpack_from('<3I', ctl, 0x748); sh = struct.unpack_from('<I', ctl, 0x754)[0]
+            if not x * y * z: continue
+            fact_rows.append('%s\t{"local": [%d, %d, %d], "shared": %d}\n' % (key, x, y, z, (sh + 15) // 16 * 16))
+        name = '%s_nvncap.bin' % st[0]
+        rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
+        lst = recs.setdefault(name, [])
+        rows.append('%s\t%d\t%s\t%s\t%s%s\n' % (name, len(lst), st[1], key, _CAP_SRC, key))
+        lst.append(bytes(rec) + code + ctl)
+        have.add(key)
+    for name, lst in recs.items():
+        (pkg / name).write_bytes(b''.join(lst))
+    if rows:
+        with open(smap, 'a', encoding='utf-8') as f: f.write(''.join(rows))
+    if fact_rows and facts.is_file():
+        with open(facts, 'a', encoding='utf-8') as f: f.write(''.join(fact_rows))
+        mine.write_text(''.join(r.split('\t', 1)[0] + '\n' for r in fact_rows))
+    return len(rows)
 
 
 def _fix_nxn_pack(src):
@@ -1012,6 +1092,10 @@ def pack(args):
         argv.append('--no-shaders')
     if args.get('vk_capture'):
         argv += ['--vk-capture', str(args['vk_capture'])]
+    if args.get('nvn_capture'):
+        os.environ['NSPIOS_NVN_CAPTURE'] = str(args['nvn_capture'])
+    else:
+        os.environ.pop('NSPIOS_NVN_CAPTURE', None)
     if args.get('version'):
         argv += ['-p', str(args['version'])]
     # Oodle-Spiele: mit JIT läuft der Decoder des Spiels nativ (gamedec.py). Der Packer sucht „gamedec“ in --tools

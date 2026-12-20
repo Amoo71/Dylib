@@ -426,10 +426,11 @@ final class GameLibrary: ObservableObject {
         save(entry)
         do {
             let capture = final && entry.program.needsCapture ? try keepCapture(entry) : nil
+            let nvnCapture = entry.program.isExperimental ? keepNVNCapture(entry) : nil
             let program = try sources(entry)
             // Mods: romfs-Ebenen und Code-Patches (60 fps, Fixes) fließen vor dem Packen ein
             let modded = try await ModStore.applyForBuild(program)
-            let app = try await GameBuilder.shared.build(modded.program, noShaders: !final, vkCapture: capture,
+            let app = try await GameBuilder.shared.build(modded.program, noShaders: !final, vkCapture: capture, nvnCapture: nvnCapture,
                                                          extraVersions: Self.extraVersionSources(for: program))
             Self.keepExeFS(program)
             if let report = modded.report { NSLog("NSPiOS mods for \(entry.titleID): \(report)") }
@@ -455,6 +456,22 @@ final class GameLibrary: ObservableObject {
             save(entry)
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// Spiele ohne Profil: Shader, die die Shell beim Spielen nicht in ihrer Tabelle fand (DM_NVN_SHDUMP=nvncap,
+    /// je <key>.ctl + <key>.code), in NSPiOS sichern; der Neubau übersetzt sie mit (packer.py add_nvn_capture).
+    private func keepNVNCapture(_ entry: GameEntry) -> URL? {
+        let keep = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("nvncap", isDirectory: true)
+        let fm = FileManager.default
+        if let docs = documents(entry),
+           let files = try? fm.contentsOfDirectory(at: docs.appendingPathComponent("nvncap", isDirectory: true), includingPropertiesForKeys: nil) {
+            try? fm.createDirectory(at: keep, withIntermediateDirectories: true)
+            for file in files where file.pathExtension == "ctl" || file.pathExtension == "code" {
+                let target = keep.appendingPathComponent(file.lastPathComponent)
+                if !fm.fileExists(atPath: target.path) { try? fm.copyItem(at: file, to: target) }
+            }
+        }
+        return fm.fileExists(atPath: keep.path) ? keep : nil
     }
 
     /// Sichert die Aufnahme in NSPiOS (für schnelle Neubauten ohne erneutes Aufnehmen).
@@ -803,6 +820,11 @@ final class GameLibrary: ObservableObject {
         if values["DM_AOC_DIR"] == nil, let aoc = runtime.aoc { values["DM_AOC_DIR"] = aoc }
         // Spiele ohne Profil: NVN-Objekte mitloggen, damit ein Absturz beim Grafikstart einem Aufruf zugeordnet werden kann
         if entry.program.isExperimental, values["DM_NVN_LOG"] == nil { values["DM_NVN_LOG"] = "1" }
+        // Spiele ohne Profil: Shader, die nicht in der Tabelle stehen, beim Spielen speichern (der nächste Neubau übersetzt sie)
+        if entry.program.isExperimental, values["DM_NVN_SHDUMP"] == nil {
+            try? fm.createDirectory(at: docs.appendingPathComponent("nvncap"), withIntermediateDirectories: true)
+            values["DM_NVN_SHDUMP"] = "nvncap"
+        }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,
         // die erst später im Spiel entstehen (Neubau übernimmt sie dann).
@@ -858,7 +880,14 @@ final class GameLibrary: ObservableObject {
         let live = (try? FileManager.default.contentsOfDirectory(atPath: docs.appendingPathComponent("vkcap").path)) ?? []
         let kept = (try? FileManager.default.contentsOfDirectory(
             atPath: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("vkcap").path)) ?? []
-        return Set((live + kept).filter { $0.hasSuffix(".spv") }).count
+        var count = Set((live + kept).filter { $0.hasSuffix(".spv") }).count
+        if entry.program.isExperimental {   // beim Spielen gespeicherte NVN-Shader (nvncap)
+            let nLive = (try? FileManager.default.contentsOfDirectory(atPath: docs.appendingPathComponent("nvncap").path)) ?? []
+            let nKept = (try? FileManager.default.contentsOfDirectory(
+                atPath: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("nvncap").path)) ?? []
+            count += Set((nLive + nKept).filter { $0.hasSuffix(".ctl") }).count
+        }
+        return count
     }
 
     // MARK: - Starten / Löschen

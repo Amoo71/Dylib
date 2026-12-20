@@ -373,7 +373,7 @@ final class GameBuilder: ObservableObject {
 
     /// Baut die Spiel-App. `noShaders` = Aufnahme-Lauf (Spiel erzeugt seine Shader beim ersten Start).
     @discardableResult
-    func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
+    func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, nvnCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
         guard !running else { throw GameBuilderError.pack(L("A build is already running.", "Es läuft schon ein Build.")) }
         running = true
         currentTitle = program.titleID
@@ -490,6 +490,7 @@ final class GameBuilder: ObservableObject {
             "no_shaders": noShaders, "cancel": cancelFile.path,
         ]
         if let vkCapture { args["vk_capture"] = vkCapture.path }
+        if let nvnCapture { args["nvn_capture"] = nvnCapture.path }
 
         progress = L("Packing …", "Packe …")
         let watcher = Task { [weak self] in
