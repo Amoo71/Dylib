@@ -1000,6 +1000,118 @@ def _drop_untranslated(work, iosout, mod):
             for l in [l.strip() for l in txt if 'rror' in l or 'RED' in l or 'fail' in l.lower()][:6]: mod.say('  shaders.log: ' + l[:300])
 
 
+def _calibrate(samples):
+    """Aus beim Spielen aufgenommenen Shadern, die in den Dateien gefunden wurden: wie aus dem gespeicherten Steuerteil
+    der echte wird. Je 4-Byte-Wort des echten Steuerteils: fester Wert, Länge des Codes, oder aus der Datei an einer
+    festen Stelle hinter dem Steuerteil-Anfang. Gilt nur, wenn es alle Beispiele genau wiederherstellt.
+    → (Regel als dict, Logzeile) oder (None, Logzeile)"""
+    if len(samples) < 3: return None, 'layout: only %d captured shaders found in the files, too few to learn the stored form' % len(samples)
+    n = min(len(c) for c, _, _, _ in samples)
+    if any(len(c) != n for c, _, _, _ in samples): return None, 'layout: captured control sections differ in length'
+    gaps = {dist - len(k) for _, k, dist, _ in samples}
+    if len(gaps) != 1: return None, 'layout: the space between code and control varies (%s)' % sorted(gaps)[:6]
+    rule, open_ = [], []
+    for r in range(0, n, 4):
+        vals = [c[r:r + 4] for c, _, _, _ in samples]
+        same = all(v == vals[0] for v in vals)
+        if same and vals[0] == bytes(4): rule.append(('k', vals[0])); continue
+        if all(int.from_bytes(v, 'little') == len(k) for v, (_, k, _, _) in zip(vals, samples)): rule.append(('len', None)); continue
+        best = None
+        w0 = samples[0][3]
+        for pos in ([r] if w0[r:r + 4] == vals[0] else []) + list(range(0, len(w0) - 3)):
+            if w0[pos:pos + 4] != vals[0]: continue
+            if all(len(w) >= pos + 4 and w[pos:pos + 4] == v for v, (_, _, _, w) in zip(vals, samples)): best = pos; break
+        if best is not None: rule.append(('d', best))
+        elif same: rule.append(('k', vals[0]))
+        else: open_.append(r); rule.append(('?', None))
+    if open_: return None, 'layout: %d control words not found in the stored form (first at %s)' % (len(open_), ', '.join('%#x' % r for r in open_[:8]))
+    lay = {'n': n, 'gap': gaps.pop(), 'rule': [(t, v.hex() if t == 'k' else v) for t, v in rule]}
+    ok = sum(1 for c, k, _, w in samples if _rebuild_ctl(lay, w, len(k)) == c)
+    if ok != len(samples): return None, 'layout: the learned form rebuilds %d of %d captured control sections exactly' % (ok, len(samples))
+    span = max([v for t, v in lay['rule'] if t == 'd'] + [0]) + 4
+    lay['span'] = span
+    return lay, 'layout: learned from %d captured shaders: code, then %#x bytes, then the stored control section (%#x bytes read); it rebuilds all of them exactly' % (len(samples), lay['gap'], span)
+
+
+def _rebuild_ctl(lay, w, ncode):
+    out = bytearray()
+    for t, v in lay['rule']:
+        if t == 'k': out += bytes.fromhex(v)
+        elif t == 'len': out += ncode.to_bytes(4, 'little')
+        elif t == 'd':
+            if v + 4 > len(w): return None
+            out += w[v:v + 4]
+        else: return None
+    return bytes(out)
+
+
+def _learned_records(d, lay, start=0, final=True):
+    """Shader nach der gelernten Form: Codebereich (Magie), dann gap Bytes, dann der gespeicherte Steuerteil."""
+    out, c = [], d.find(_CTL_MAGIC, start)
+    while c >= 0:
+        if c + lay['span'] > len(d):
+            if not final: return out, c
+            break
+        lo = max(0, c - (4 << 20))
+        a = max(d.rfind(_GFX_MAGIC, lo, c), d.rfind(_CS_MAGIC, lo, c))
+        if a >= 0 and d.rfind(_CTL_MAGIC, a, c) < 0:
+            ncode = c - a - lay['gap']
+            if ncode > 0x80:
+                ctl = _rebuild_ctl(lay, bytes(d[c:c + lay['span']]), ncode)
+                if ctl: out.append((ctl, bytes(d[a:a + ncode])))
+        c = d.find(_CTL_MAGIC, c + 4)
+    return out, len(d)
+
+
+class _LayoutStudy:
+    """Wie liegen die beim Spielen aufgenommenen Shader in den Spieldateien? Sucht deren Codebereiche (an Bytes
+    0x80..0x88 erkannt) und vergleicht die Umgebung mit Steuerteil und Code aus dem Speicher: für ein Spiel, dessen
+    Dateien die Shader anders ablegen als das Spiel sie an NVN gibt (Outlast: Steuerteile nur ~0x240 Bytes)."""
+    def __init__(self, cap, static):
+        self.need, self.seen, self.lines, self.total, self.samples = {}, set(), [], 0, []
+        for cp in sorted(cap.glob('*.code')):
+            if cp.stem in static: continue
+            code = cp.read_bytes(); ctlp = cp.with_suffix('.ctl')
+            if len(code) < 0xc0 or not ctlp.is_file(): continue
+            self.need.setdefault(code[0x80:0x88], (cp.stem, code, ctlp.read_bytes()))
+        self.total = len(self.need)
+
+    def scan(self, d, rel):
+        if not self.need: return
+        for mg in (_GFX_MAGIC, _CS_MAGIC):
+            a = d.find(mg)
+            while a >= 0:
+                hit = self.need.get(bytes(d[a + 0x80:a + 0x88]))
+                if hit and hit[0] not in self.seen: self.note(d, a, rel, *hit)
+                a = d.find(mg, a + 4)
+
+    def note(self, d, a, rel, key, code, ctl):
+        self.seen.add(key)
+        c = d.find(_CTL_MAGIC, a + 4, a + len(code) + 0x2000)
+        if c >= 0 and len(self.samples) < 64 and bytes(d[a:a + len(code)]) == code:
+            w = bytes(d[c:c + 0x1000])
+            cut = [k for k in (w.find(_CTL_MAGIC, 4), w.find(_GFX_MAGIC, 4), w.find(_CS_MAGIC, 4)) if k > 0]
+            self.samples.append((ctl, code, c - a, w[:min(cut)] if cut else w))   # nur bis zum nächsten Shader
+        if len(self.lines) >= 40: return
+        same = next((i for i in range(min(len(code), len(d) - a)) if d[a + i] != code[i]), min(len(code), len(d) - a))
+        c = d.find(_CTL_MAGIC, a, a + len(code) + 0x2000)
+        cb = d.rfind(_CTL_MAGIC, max(0, a - 0x2000), a)
+        out = ['layout %s: shader %s (code %#x, control %#x bytes) in %s at %#x: code equal for %#x bytes'
+               % (len(self.lines) // 5 + 1, key, len(code), len(ctl), rel, a, same),
+               '  32 bytes before the code: %s' % bytes(d[max(0, a - 32):a]).hex()]
+        for name, cc in (('after', c), ('before', cb)):
+            if cc < 0: continue
+            disk = bytes(d[cc:cc + 0x900])
+            eq = next((i for i in range(min(len(ctl), len(disk))) if disk[i] != ctl[i]), min(len(ctl), len(disk)))
+            nz = [i for i in range(len(ctl)) if ctl[i]]
+            found = sum(1 for i in range(0, len(ctl) - 8, 8) if ctl[i:i + 8] != bytes(8) and ctl[i:i + 8] in disk)
+            out.append('  control magic %s the code at %+#x: equal for %#x bytes; the real control section has %d nonzero bytes (last at %#x); %d of its nonzero 8-byte words occur there'
+                       % (name, cc - a, eq, len(nz), nz[-1] if nz else 0, found))
+            out.append('  disk control %s: %s' % (name, disk[:0x60].hex()))
+        out.append('  real control: %s | +0x6f0: %s' % (ctl[:0x60].hex(), ctl[0x6f0:0x760].hex()))
+        self.lines += out
+
+
 def rescue_raw_shaders(roots, cap, tools=None, say=None):
     """Shader aus den Spieldateien, die die Aufteilung nicht übernahm: offen liegende (globaler UE3-Shader-Cache) und
     solche in UE3-Paketen mit LZ4-Chunks (Outlast), wie aufgenommene in den Aufnahme-Ordner (<key>.ctl/.code,
@@ -1012,8 +1124,16 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
     sk = cap / 'static_keys.txt'
     if done_f.is_file() and not sk.is_file(): done_f.unlink()   # ältere Läufe ohne Schlüsselliste: einmal neu durchsuchen
     done = set(done_f.read_text(encoding='utf-8', errors='replace').splitlines()) if done_f.is_file() else set()
+    study = _LayoutStudy(cap, set(sk.read_text().split()) if sk.is_file() else set())
+    if study.need and not (cap / 'layout_study.txt').is_file(): done = set()   # einmal alles durchsuchen, um sie zu finden
+    import json
+    lay_f = cap / 'layout.json'
+    lay = None
+    if lay_f.is_file():
+        try: lay = json.loads(lay_f.read_text())
+        except ValueError: lay = None
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
-    why, bad, new_keys, opened = [], [], set(), []
+    why, bad, new_keys, opened, notes = [], [], set(), [], []
 
     def save(recs):
         for ctl, code in recs:
@@ -1023,38 +1143,55 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
             if cp.exists(): continue
             cp.write_bytes(ctl); (cap / (key + '.code')).write_bytes(code); st['new'] += 1
 
-    for root in roots:
-        for top, _, names in rfs.walk(str(root)):
-            for n in names:
-                pth = os.path.join(top, n)
-                rel = os.path.relpath(pth, str(root))
-                try: size = rfs.stat(pth).st_size
-                except OSError: continue
-                mark = '%s\t%d' % (rel, size)
-                if mark in done or size < 64: continue
-                with rfs.open(pth, 'rb') as f:
-                    if f.read(4) != _UE3_TAG:
-                        if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')): continue
-                        f.seek(0); d = f.read()
-                        recs, _ = _raw_records(d, why=why)
-                        if recs: st['files'] += 1; save(recs)
-                        if d.count(_CTL_MAGIC): opened.append('%s: %d of %d control sections taken' % (rel, len(recs), d.count(_CTL_MAGIC)))
-                        continue
-                    f.seek(0)
-                    buf, pos, ok = bytearray(), 0, True
-                    try:
-                        for piece in _ue3_stream(f, size):
-                            buf += piece; st['mb'] += len(piece)
-                            if len(buf) > (48 << 20):
-                                recs, pos = _raw_records(buf, pos, False, why); save(recs)
-                                drop = max(0, min(pos, len(buf) - (8 << 20)))
-                                del buf[:drop]; pos -= drop
-                        recs, _ = _raw_records(buf, pos, True, why); save(recs)
-                        st['pk'] += 1
-                    except ValueError as e:
-                        ok = False; st['failed'] += 1
-                        if len(bad) < 3: bad.append('%s: %s' % (rel, e))
-                    if ok: done.add(mark)
+    def walk(lay, done):
+        tag = ('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw'
+        extract = (lambda d, pos=0, final=True: _learned_records(d, lay, pos, final)) if lay else \
+                  (lambda d, pos=0, final=True: _raw_records(d, pos, final, why))
+        for root in roots:
+            for top, _, names in rfs.walk(str(root)):
+                for n in names:
+                    pth = os.path.join(top, n)
+                    rel = os.path.relpath(pth, str(root))
+                    try: size = rfs.stat(pth).st_size
+                    except OSError: continue
+                    mark = '%s\t%d\t%s' % (rel, size, tag)
+                    if mark in done or size < 64: continue
+                    with rfs.open(pth, 'rb') as f:
+                        if f.read(4) != _UE3_TAG:
+                            if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')): continue
+                            f.seek(0); d = f.read()
+                            study.scan(d, rel)
+                            recs, _ = extract(d)
+                            if recs: st['files'] += 1; save(recs)
+                            if d.count(_CTL_MAGIC): opened.append('%s: %d of %d control sections taken' % (rel, len(recs), d.count(_CTL_MAGIC)))
+                            continue
+                        f.seek(0)
+                        buf, pos, ok = bytearray(), 0, True
+                        try:
+                            for piece in _ue3_stream(f, size):
+                                buf += piece; st['mb'] += len(piece)
+                                if len(buf) > (48 << 20):
+                                    study.scan(buf, rel)
+                                    recs, pos = extract(buf, pos, False); save(recs)
+                                    drop = max(0, min(pos, len(buf) - (8 << 20)))
+                                    del buf[:drop]; pos -= drop
+                            study.scan(buf, rel)
+                            recs, _ = extract(buf, pos, True); save(recs)
+                            st['pk'] += 1
+                        except ValueError as e:
+                            ok = False; st['failed'] += 1
+                            if len(bad) < 3: bad.append('%s: %s' % (rel, e))
+                        if ok: done.add(mark)
+
+    walk(lay, done)
+    if lay is None and study.samples:
+        lay, line = _calibrate(study.samples)
+        notes.append(line)
+        if lay:   # gelernt: gleich noch einmal alles mit der richtigen Form
+            lay_f.write_text(json.dumps(lay))
+            for k in list(st): st[k] = 0
+            opened.clear(); why.clear()
+            walk(lay, done)
     done_f.write_text(''.join(m + '\n' for m in sorted(done)), encoding='utf-8')
     if new_keys or not sk.is_file():
         old = set(sk.read_text().split()) if sk.is_file() else set()
@@ -1063,6 +1200,11 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         say('game files searched for shaders: %d packages read here (%d MB, LZ4/zlib/unpacked), %d could not be read; %d shader records, %d different shaders, %d new, added like captured ones'
             % (st['pk'], st['mb'] >> 20, st['failed'], st['found'], len(new_keys), st['new']))
         for o in opened: say('  open shader cache ' + o)
+        if study.total:
+            say('shaders captured while playing found in the game files by their code: %d of %d' % (len(study.seen), study.total))
+            for l in notes: say(l)
+            for l in study.lines[:15]: say('  ' + l)
+            (cap / 'layout_study.txt').write_text('\n'.join(study.lines) + '\n')
         for b in bad: say('  not unpacked: ' + b)
         for w in why: say('  no code area found: ' + w)
     return st
