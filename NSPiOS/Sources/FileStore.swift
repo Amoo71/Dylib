@@ -395,13 +395,19 @@ final class FileStore: ObservableObject {
             }
         }
 
-        let touched = Set(urls.flatMap { metas[$0] ?? [] }.filter { $0.type == 0x80 || $0.isUpdate }.map(\.baseTitleID))
+        var touched = Set<UInt64>()
+        for url in urls {
+            for info in metas[url] ?? [] where info.type == 0x80 || info.isUpdate { touched.insert(info.baseTitleID) }
+        }
         guard !touched.isEmpty else { return }
         // „Unterwegs“ gilt nur, solange wirklich etwas läuft: nach einem Fehler oder Abbruch darf es erneut versucht werden
         if job == nil, pending.isEmpty, !GameBuilder.shared.running { updatesInFlight.removeAll() }
         for tid in touched {
-            let updates = metas.flatMap { url, list in list.filter { $0.isUpdate && $0.baseTitleID == tid }.map { (url, $0) } }
-                .sorted { $0.1.version > $1.1.version }
+            var updates: [(URL, ContentMeta.Info)] = []
+            for (url, list) in metas {
+                for info in list where info.isUpdate && info.baseTitleID == tid { updates.append((url, info)) }
+            }
+            updates.sort { (a: (URL, ContentMeta.Info), b: (URL, ContentMeta.Info)) -> Bool in a.1.version > b.1.version }
             guard let newest = updates.first else { continue }
             let (updateURL, update) = newest
             let tidHex = String(format: "%016llX", tid)
