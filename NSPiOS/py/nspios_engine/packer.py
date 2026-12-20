@@ -795,6 +795,16 @@ def _nro_hooks(mod):
                 mod.warn('captured shaders not added (%s)' % e)
             return pkg, tb, diff
         mod.step_shaders = step_shaders
+
+    if 'step_translate' in mod.__dict__ and 'library_presence' in mod.__dict__:
+        orig_translate = mod.step_translate
+
+        def step_translate(pkg, work, xlate, iosout, *a, **k):
+            r = orig_translate(pkg, work, xlate, iosout, *a, **k)
+            try: _drop_untranslated(Path(work), Path(iosout), mod)
+            except Exception as e: mod.warn('untranslated found shaders not checked (%s)' % e)
+            return r
+        mod.step_translate = step_translate
         cap_id = ['']
         if 'shader_cache_key' in mod.__dict__:
             orig_key = mod.shader_cache_key
@@ -938,8 +948,42 @@ def _ue3_stream(f, size):
             except zlib.error: pass
             if lz4b is None: raise ValueError('lz4 missing')
             try: yield lz4b.decompress(blk, uncompressed_size=u)
-            except Exception as e: raise ValueError('block %d of the chunk at %#x: %s' % (k, i, e))
+            except Exception as e: raise ValueError('block %d of the chunk at %#x (%d -> %d bytes, starts %s): %s' % (k, i, c, u, blk[:12].hex(' '), e))
         i = f.tell()
+
+
+def _drop_untranslated(work, iosout, mod):
+    """Shader aus den Spieldateien (rescue_raw_shaders, in static_keys.txt), die der Übersetzer nicht übersetzte:
+    aus der Shader-Tabelle nehmen, statt den ganzen Bau scheitern zu lassen, und im Log sagen, warum."""
+    cap = os.environ.get('NSPIOS_NVN_CAPTURE')
+    sk = Path(cap) / 'static_keys.txt' if cap else None
+    if sk is None or not sk.is_file(): return
+    static = set(sk.read_text().split())
+    imgs = sorted(iosout.glob('b-*.img'), key=lambda p: p.stat().st_mtime)
+    if not imgs: return
+    have, slice_only = mod.library_presence(imgs[-1])
+    maps = [m for m in work.rglob('shader_map.tsv') if 'cache' not in m.parts]
+    gone = set()
+    for m in maps:
+        lines = m.read_text(encoding='utf-8', errors='replace').splitlines(True)
+        keep = []
+        for l in lines:
+            c = l.split('\t')
+            if len(c) >= 4 and c[3] in static and c[3] not in have and c[3] not in slice_only: gone.add(c[3]); continue
+            keep.append(l)
+        if len(keep) != len(lines): m.write_text(''.join(keep), encoding='utf-8')
+    if not gone: return
+    mod.say('%d shaders found in the game files were not translated and are left out (the others: %d translated)' % (len(gone), len(static - gone)))
+    log = work / 'logs' / 'shaders.log'
+    if log.is_file():
+        txt = log.read_text(encoding='utf-8', errors='replace').splitlines()
+        shown = 0
+        for key in sorted(gone)[:40]:
+            hits = [l.strip() for l in txt if key in l][:2]
+            for h in hits: mod.say('  ' + h[:300]); shown += 1
+            if shown >= 6: break
+        if not shown:
+            for l in [l.strip() for l in txt if 'rror' in l or 'RED' in l or 'fail' in l.lower()][:6]: mod.say('  shaders.log: ' + l[:300])
 
 
 def rescue_raw_shaders(roots, cap, tools=None, say=None):
@@ -951,14 +995,16 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
     import romfs as rfs
     cap.mkdir(parents=True, exist_ok=True)
     done_f = cap / 'ue3_lz4_done.txt'
+    sk = cap / 'static_keys.txt'
+    if done_f.is_file() and not sk.is_file(): done_f.unlink()   # ältere Läufe ohne Schlüsselliste: einmal neu durchsuchen
     done = set(done_f.read_text(encoding='utf-8', errors='replace').splitlines()) if done_f.is_file() else set()
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
-    why, bad = [], []
+    why, bad, new_keys = [], [], set()
 
     def save(recs):
         for ctl, code in recs:
             key = hashlib.sha256(ctl + code).hexdigest()[:16]
-            st['found'] += 1
+            st['found'] += 1; new_keys.add(key)
             cp = cap / (key + '.ctl')
             if cp.exists(): continue
             cp.write_bytes(ctl); (cap / (key + '.code')).write_bytes(code); st['new'] += 1
@@ -995,6 +1041,9 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                         if len(bad) < 3: bad.append('%s: %s' % (rel, e))
                     if ok: done.add(mark)
     done_f.write_text(''.join(m + '\n' for m in sorted(done)), encoding='utf-8')
+    if new_keys or not sk.is_file():
+        old = set(sk.read_text().split()) if sk.is_file() else set()
+        sk.write_text(''.join(k + '\n' for k in sorted(old | new_keys)))
     if say:
         say('game files searched for shaders: %d packages unpacked here (%d MB, LZ4/zlib), %d could not be unpacked; %d shaders found, %d new, added like captured ones'
             % (st['pk'], st['mb'] >> 20, st['failed'], st['found'], st['new']))
