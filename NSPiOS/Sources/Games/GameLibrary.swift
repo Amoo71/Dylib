@@ -889,6 +889,14 @@ final class GameLibrary: ObservableObject {
         if entry.program.isExperimental, values["DM_OODLE_UE3"] == nil, values["DM_NVN_SHDUMP"] != nil, !readByNSPiOS {
             values["DM_OODLE_UE3"] = values["DM_NVN_SHDUMP"]
         }
+        // Unreal Engine 3 ohne Profil (Outlast, Outlast 2 …): wie jedes UE3-Profil in nxnative (Batman, Borderlands 3)
+        // die Texturen hochladen, die die CPU schreibt (Texture-Streaming) – sonst bleiben sie leer, ein leerer BC-Block
+        // ist schwarz und sieht aus wie fehlendes Licht / fehlende Schatten
+        let isUE3 = readByNSPiOS || fm.fileExists(atPath: staticKeys.deletingLastPathComponent().appendingPathComponent("reading.txt").path)
+        if entry.program.isExperimental, isUE3 {
+            if values["DM_TEX_FLUSH_UPLOAD"] == nil { values["DM_TEX_FLUSH_UPLOAD"] = "1" }
+            if values["DM_TEX_DIRTY_UPLOAD"] == nil { values["DM_TEX_DIRTY_UPLOAD"] = "1" }
+        }
         // Shader-Vorbereitung vor dem Spielstart: alle Kerne (die Shell nimmt sonst Kerne − 2, höchstens 6) –
         // einmalig und mit Fortschrittsseite, die Wartezeit zählt mehr als die Wärme
         if values["DM_SHADER_PREP_THREADS"] == nil {
