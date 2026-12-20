@@ -700,7 +700,27 @@ struct GameLogSheet: View {
         guard let log = try? String(contentsOf: docs.appendingPathComponent("log.txt"), encoding: .utf8) else {
             return header + "(no log.txt yet – start the game once)"
         }
-        return header + "\n" + (log.count > 80_000 ? "…\n" + String(log.suffix(80_000)) : log)
+        guard log.count > 80_000 else { return header + "\n" + log }
+        // Lang: Anfang (Start, Shader-Vorbereitung), dann jede Fehler-/Warnzeile (je Text einmal, mit Anzahl), dann das Ende –
+        // früher nur das Ende, und genau die Fehler vom Start fehlten
+        let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
+        let marks = ["[RED]", "【红】", "RED_", "FATAL", "rror", "cannot", "refused", "no vertex shader", "not translated",
+                     "no uniform buffer", "missing", "unsupported", "mismatch", "fallback", "invalid", "failed", "編不過", "编不过"]
+        var seen: [String: Int] = [:], order: [String] = []
+        for line in lines.dropFirst(400) where marks.contains(where: { line.contains($0) }) {
+            // Zahlen weg, damit gleiche Meldungen mit anderen Adressen zusammenfallen
+            let key = String(line.prefix(160)).replacingOccurrences(of: "[0-9a-fx]+", with: "#", options: .regularExpression)
+            if seen[key] == nil { order.append(String(line.prefix(600))); seen[key] = 0 }
+            seen[key]! += 1
+        }
+        var out = header + "\n" + lines.prefix(400).joined(separator: "\n") + "\n…\n"
+        out += "-- \(order.count) different error/warning line(s) after the start:\n"
+        for line in order.prefix(400) {
+            let key = String(line.prefix(160)).replacingOccurrences(of: "[0-9a-fx]+", with: "#", options: .regularExpression)
+            let n = seen[key] ?? 1
+            out += (n > 1 ? "(\(n)×) " : "") + line + "\n"
+        }
+        return out + "…\n" + lines.suffix(300).joined(separator: "\n")
     }
 
     /// Shader-Split des letzten Baus (<Spiel>/<Ordner>/<ID>_pack/logs/shader_split.log) und das Log des Oodle-Decoders.
