@@ -801,9 +801,22 @@ def _nro_hooks(mod):
         orig_translate = mod.step_translate
 
         def step_translate(pkg, work, xlate, iosout, *a, **k):
+            try:   # die Tabellen gibt es nirgends: einmal voll übersetzen (der Cache je Shader macht das schnell)
+                tid = a[0] if a else k.get('tid'); root = os.environ.get('NXN_SHADER_CACHE')
+                prof, store = Path(work) / 'profile' / str(tid), Path(root or '.') / str(tid) / 'tables'
+                if root and tid and prof.is_dir() and not (prof / 'c1_full.tsv').is_file() and not (store / 'c1_full.tsv').is_file() \
+                        and not (store / 'forced.txt').is_file():
+                    store.mkdir(parents=True, exist_ok=True); (store / 'forced.txt').write_text('once\n')   # nur einmal
+                    if len(a) >= 2: a = (a[0], True) + tuple(a[2:])
+                    else: k['force'] = True
+                    mod.say('c1_full.tsv / cb_extent.tsv missing: translating in full once so they are written')
+            except Exception:
+                pass
             r = orig_translate(pkg, work, xlate, iosout, *a, **k)
             try: _drop_untranslated(Path(work), Path(iosout), mod)
             except Exception as e: mod.warn('untranslated found shaders not checked (%s)' % e)
+            try: _keep_tables(Path(work), a[0] if a else k.get('tid'), mod)
+            except Exception as e: mod.warn('c1_full / cb_extent not kept (%s)' % e)
             return r
         mod.step_translate = step_translate
         cap_id = ['']
@@ -825,6 +838,24 @@ def _nro_hooks(mod):
 _CAP_SRC = '/nvn_capture/'
 _CTL_MAGIC = b'\x34\x12\x76\x98'
 _STAGES = {1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
+
+
+def _keep_tables(work, tid, mod):
+    """c1_full.tsv / cb_extent.tsv schreibt nur ein voller Übersetzungslauf ins Profil; kommt die Bibliothek aus dem Cache,
+    fehlen sie, und das Telefon gibt jedem c1 eigene 64 KiB und kopiert Uniform-Blöcke ganz. Darum neben dem Bibliotheks-
+    Cache aufheben und bei einem Treffer zurücklegen (die Shell prüft ihre Kopfzeile gegen den Stempel der Bibliothek)."""
+    import shutil
+    root = os.environ.get('NXN_SHADER_CACHE')
+    if not root or not tid: return
+    prof, store = work / 'profile' / str(tid), Path(root) / str(tid) / 'tables'
+    if not prof.is_dir(): return
+    back = []
+    for n in ('c1_full.tsv', 'cb_extent.tsv'):
+        if (prof / n).is_file():
+            store.mkdir(parents=True, exist_ok=True); shutil.copyfile(prof / n, store / n)
+        elif (store / n).is_file():
+            shutil.copyfile(store / n, prof / n); back.append(n)
+    if back: mod.say('%s taken from the last full shader build (the library came from the cache)' % ' and '.join(back))
 
 
 def _file_shader_rows(tb):
