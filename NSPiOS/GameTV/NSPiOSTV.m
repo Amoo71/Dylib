@@ -27,7 +27,18 @@ static BOOL nspios_env_on(NSString *key) {
     }
     return YES;
 }
-static BOOL nspios_enabled(void) { return nspios_env_on(@"NSPIOS_TV_BLACK"); }
+// Touch = Spieler 1, Controller ab Spieler 2 (DM_PAD_TOUCH_SOLO=1, nur beim Start über „Auf TV spielen“): das iPhone ist dann
+// die Steuerung von Spieler 1 und darf nicht schwarz werden
+static BOOL nspios_touch_solo(void) {
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/env.txt"];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSString *l = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([l hasPrefix:@"DM_PAD_TOUCH_SOLO="]) return [[l substringFromIndex:18] isEqualToString:@"1"];
+    }
+    return NO;
+}
+static BOOL nspios_enabled(void) { return nspios_env_on(@"NSPIOS_TV_BLACK") && !nspios_touch_solo(); }
 
 static BOOL nspios_tv_connected(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {

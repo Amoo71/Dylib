@@ -30,8 +30,11 @@ func L(_ en: String, _ de: String) -> String {
 // MARK: - Themes
 
 enum AppTheme: String, CaseIterable, Identifiable {
-    case dark, light, custom, rain
+    case dark, light, custom, rain, oled, midnight, ember, forest, nebula
     var id: String { rawValue }
+
+    /// Die zusätzlichen dunklen Themes: Farben aus einer Tabelle (DarkPalette)
+    var palette: DarkPalette? { DarkPalette.all[self] }
 
     var title: String {
         switch self {
@@ -39,6 +42,11 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .light: return L("Light", "Hell")
         case .custom: return L("Color", "Farbe")
         case .rain: return L("Rain", "Regen")
+        case .oled: return "OLED"
+        case .midnight: return L("Midnight", "Mitternacht")
+        case .ember: return L("Ember", "Glut")
+        case .forest: return L("Forest", "Wald")
+        case .nebula: return L("Nebula", "Nebel")
         }
     }
 
@@ -63,6 +71,7 @@ enum Theme {
         case .light: return Color(red: 0.0, green: 0.45, blue: 0.95)
         case .custom: return customColor
         case .rain: return Color(red: 0.56, green: 0.78, blue: 1.0)
+        default: return current.palette?.accent ?? Color(red: 0.38, green: 0.82, blue: 1.0)
         }
     }
 
@@ -72,18 +81,71 @@ enum Theme {
         case .light: return Color(red: 0.45, green: 0.32, blue: 0.95)
         case .custom: return customColor.mix(with: .white, by: 0.35)
         case .rain: return Color(red: 0.62, green: 0.66, blue: 0.92)
+        default: return current.palette?.violet ?? Color(red: 0.58, green: 0.45, blue: 1.0)
         }
     }
 
     static let danger = Color(red: 1.0, green: 0.36, blue: 0.40)
 
     static var rowBackground: Color {
-        current == .light ? Color.white.opacity(0.7) : Color.white.opacity(0.06)
+        if current == .light { return Color.white.opacity(0.7) }
+        return current == .oled ? Color.white.opacity(0.08) : Color.white.opacity(0.06)
     }
 
     static var colorScheme: ColorScheme {
         current == .light ? .light : .dark
     }
+}
+
+// MARK: - Dunkle Themes
+
+/// Farben eines dunklen Themes: Akzent, Zweitfarbe, 3×3-Verlauf des Hintergrunds und das Vorschau-Muster.
+struct DarkPalette {
+    let accent: Color
+    let violet: Color
+    let base: Color
+    let mesh: [Color]
+    let swatch: [Color]
+
+    private static func c(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r, green: g, blue: b) }
+
+    static let all: [AppTheme: DarkPalette] = [
+        // reines Schwarz: auf OLED sind die Pixel aus (spart Akku), nur ein Hauch Farbe oben
+        .oled: DarkPalette(
+            accent: c(0.30, 0.95, 0.75), violet: c(0.55, 0.60, 1.00), base: .black,
+            mesh: [c(0.04, 0.10, 0.09), c(0.01, 0.03, 0.03), .black,
+                   c(0.01, 0.03, 0.03), .black, .black,
+                   .black, .black, .black],
+            swatch: [c(0.06, 0.16, 0.14), .black]),
+        // tiefes Nachtblau mit Türkis
+        .midnight: DarkPalette(
+            accent: c(0.35, 0.90, 0.95), violet: c(0.40, 0.55, 1.00), base: c(0.01, 0.02, 0.05),
+            mesh: [c(0.02, 0.10, 0.22), c(0.02, 0.06, 0.16), c(0.01, 0.02, 0.06),
+                   c(0.01, 0.12, 0.20), c(0.02, 0.16, 0.24), c(0.01, 0.04, 0.10),
+                   c(0.01, 0.02, 0.05), c(0.02, 0.05, 0.12), c(0.00, 0.01, 0.03)],
+            swatch: [c(0.04, 0.20, 0.32), c(0.01, 0.02, 0.06)]),
+        // dunkle Glut: Rot und Orange
+        .ember: DarkPalette(
+            accent: c(1.00, 0.55, 0.25), violet: c(1.00, 0.35, 0.40), base: c(0.04, 0.01, 0.01),
+            mesh: [c(0.30, 0.07, 0.03), c(0.16, 0.04, 0.03), c(0.06, 0.02, 0.02),
+                   c(0.20, 0.06, 0.03), c(0.24, 0.09, 0.03), c(0.08, 0.02, 0.02),
+                   c(0.05, 0.01, 0.01), c(0.10, 0.03, 0.02), c(0.03, 0.01, 0.01)],
+            swatch: [c(0.40, 0.11, 0.04), c(0.06, 0.02, 0.02)]),
+        // dunkles Waldgrün
+        .forest: DarkPalette(
+            accent: c(0.50, 0.92, 0.45), violet: c(0.30, 0.80, 0.70), base: c(0.01, 0.03, 0.02),
+            mesh: [c(0.05, 0.20, 0.09), c(0.03, 0.10, 0.06), c(0.01, 0.04, 0.03),
+                   c(0.03, 0.14, 0.08), c(0.06, 0.18, 0.10), c(0.02, 0.06, 0.04),
+                   c(0.01, 0.03, 0.02), c(0.02, 0.07, 0.04), c(0.00, 0.02, 0.01)],
+            swatch: [c(0.08, 0.30, 0.14), c(0.01, 0.04, 0.03)]),
+        // Weltraum: Magenta und Violett
+        .nebula: DarkPalette(
+            accent: c(1.00, 0.45, 0.85), violet: c(0.65, 0.45, 1.00), base: c(0.03, 0.01, 0.05),
+            mesh: [c(0.28, 0.05, 0.26), c(0.12, 0.04, 0.24), c(0.03, 0.02, 0.08),
+                   c(0.10, 0.04, 0.22), c(0.20, 0.06, 0.30), c(0.05, 0.02, 0.10),
+                   c(0.03, 0.01, 0.06), c(0.08, 0.03, 0.16), c(0.01, 0.00, 0.03)],
+            swatch: [c(0.40, 0.08, 0.40), c(0.05, 0.02, 0.10)]),
+    ]
 }
 
 // MARK: - Hintergründe
@@ -99,6 +161,12 @@ struct AmbientBackground: View {
             case .light: mesh(Self.lightColors)
             case .custom: customMesh
             case .rain: RainBackground()
+            case let other:
+                if let palette = other.palette {
+                    mesh(palette.mesh).background(palette.base)
+                } else {
+                    mesh(Self.darkColors)
+                }
             }
         }
         .ignoresSafeArea()

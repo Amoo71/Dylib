@@ -521,16 +521,39 @@ final class GameLibrary: ObservableObject {
     /// Neues Paket → beim nächsten Spielstart die Shader-Vorbereitung wieder zeigen. Die Shell merkt sich „fertig“ in
     /// Library/Caches des Datencontainers nach Name + Größe der Bibliothek; die bleibt bei einem neuen Build oft gleich,
     /// dann wurde die Vorbereitung übersprungen. Schon kompilierte Shader kommen aus dem System-Cache (< 1 ms je Shader).
-    private static func resetShaderPrep(target: URL, entry: GameEntry) {
+    /// `full`: auch Metals Shader-Cache des Spiels löschen, damit wirklich alles neu kompiliert wird (Menü „Shader neu laden“).
+    @discardableResult
+    private static func resetShaderPrep(target: URL, entry: GameEntry, full: Bool = false) -> Int {
         let info = readPlist(target.appendingPathComponent("LCAppInfo.plist")) ?? [:]
         let uuid = (info["LCDataUUID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? entry.dataUUID
-        guard let dataRoot = LiveContainer.dataRoot else { return }
+        guard let dataRoot = LiveContainer.dataRoot else { return 0 }
         let caches = dataRoot.appendingPathComponent(uuid, isDirectory: true).appendingPathComponent("Library/Caches", isDirectory: true)
         let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? []
-        where name.hasPrefix("dm_shader_prep_") && name.hasSuffix(".done") {
-            try? fm.removeItem(at: caches.appendingPathComponent(name))
+        var removed = 0
+        for name in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? [] {
+            let marker = name.hasPrefix("dm_shader_prep_") && name.hasSuffix(".done")
+            if marker || (full && name.hasPrefix("com.apple.metal")) {
+                if (try? fm.removeItem(at: caches.appendingPathComponent(name))) != nil { removed += 1 }
+            }
         }
+        if full {   // Metal legt seinen Cache je nach System auch unter Caches/<Bundle-ID>/com.apple.metal ab
+            for sub in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? [] {
+                let metal = caches.appendingPathComponent(sub, isDirectory: true).appendingPathComponent("com.apple.metal")
+                if fm.fileExists(atPath: metal.path), (try? fm.removeItem(at: metal)) != nil { removed += 1 }
+            }
+        }
+        return removed
+    }
+
+    /// Menü „Shader neu laden“: beim nächsten Start werden alle Shader des Spiels neu vorbereitet (mit Fortschrittsseite).
+    func reloadShaders(_ entry: GameEntry) {
+        guard let app = installedApp(entry) else {
+            message = L("\(entry.name): not installed", "\(entry.name): nicht installiert")
+            return
+        }
+        Self.resetShaderPrep(target: app, entry: entry, full: true)
+        message = L("\(entry.name): shaders are prepared again at the next start",
+                    "\(entry.name): Shader werden beim nächsten Start neu vorbereitet")
     }
 
     /// LCAppInfo.plist (Datencontainer) wie LiveContainer selbst – ohne Vorbereitungs-/Signatur-Marker, damit

@@ -134,12 +134,11 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section(L("Appearance", "Darstellung")) {
-            HStack(spacing: 0) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 5), spacing: 14) {
                 ForEach(AppTheme.allCases) { option in
                     ThemeSwatch(theme: option, customHex: customHex, selected: option == theme) {
                         withAnimation(.smooth) { themeRaw = option.rawValue }
                     }
-                    .frame(maxWidth: .infinity)
                 }
             }
             .padding(.vertical, 6)
@@ -450,6 +449,8 @@ private struct ThemeSwatch: View {
             return AnyShapeStyle(LinearGradient(colors: [c, c.mix(with: .black, by: 0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
         case .rain:
             return AnyShapeStyle(LinearGradient(colors: [Color(red: 0.2, green: 0.28, blue: 0.4), Color(red: 0.05, green: 0.07, blue: 0.11)], startPoint: .top, endPoint: .bottom))
+        default:
+            return AnyShapeStyle(LinearGradient(colors: theme.palette?.swatch ?? [.gray, .black], startPoint: .topLeading, endPoint: .bottomTrailing))
         }
     }
 }

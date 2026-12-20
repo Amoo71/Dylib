@@ -164,6 +164,10 @@ struct GamesView: View {
             }
             .disabled(builder.running)
         }
+        Button { library.reloadShaders(game) } label: {
+            Label(L("Reload shaders", "Shader neu laden"), systemImage: "arrow.clockwise.circle")
+        }
+        .disabled(isBuilding(game))
         Button { Task { await library.rebuild(game, recapture: false) } } label: {
             Label(L("Rebuild", "Neu bauen"), systemImage: "arrow.triangle.2.circlepath")
         }

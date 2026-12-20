@@ -1,0 +1,34 @@
+diff --git a/dm/ios/Sources/DmGamepad.m b/dm/ios/Sources/DmGamepad.m
+index def995a..74b25da 100644
+--- a/dm/ios/Sources/DmGamepad.m
++++ b/dm/ios/Sources/DmGamepad.m
+@@ -1020,6 +1020,8 @@ static void placeLabel(CATextLayer *t, CGPoint c, CGFloat fs) {
+ static pad_slots g_slots;
+ static GCController *g_held[DM_PLAYERS];   // the controller of each slot, kept alive while it holds it (the slot table keys on its pointer)
+ static int g_merge, g_press_to_join;
++// NSPiOS: DM_PAD_TOUCH_SOLO=1 – the touch gamepad alone is player 1 (stays on screen), physical controllers start at player 2 (TV co-op)
++static int g_touch_solo; static const char g_touch_solo_owner = 0;
+ static const char *pad_name(GCController *c);
+ static void pad_lights(GCController *c, int p);
+ static void npad_name(int p, char *out, size_t cap);
+@@ -1141,6 +1143,12 @@ static void pads_start(void) {
+     e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && e && atoi(e);
+     LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : "each controller is a player of its own, the touch gamepad plays with player 1");
+     if (g_press_to_join) LOG("front end: a controller becomes a player at its first button press, the lowest player free (DM_PAD_PRESS_TO_JOIN)");
++    e = getenv("DM_PAD_TOUCH_SOLO"); g_touch_solo = !g_merge && e && atoi(e);
++    if (g_touch_solo) {   // slot 0 held for good by the touch gamepad: pad_slot_take / pad_slot_take_lowest skip it
++        g_slots.owner[0] = &g_touch_solo_owner; snprintf(g_slots.last[0], sizeof g_slots.last[0], "%s", "touch");
++        dm_pad_players(pad_slot_mask(&g_slots));
++        LOG("front end: the touch gamepad is player 1 on its own, controllers are player 2 and on (DM_PAD_TOUCH_SOLO)");
++    }
+     if (dm_pad_letters()) LOG("front end: non-Nintendo face buttons mapped by Xbox letters (DM_PAD_LETTERS)");
+     { int dzl = stick_deadzone_env(0), dzr = stick_deadzone_env(1);
+       if (dzl >= 0 || dzr >= 0) LOG("front end: controller stick deadzone override: L=%d%% R=%d%% (-1 keeps backend default)", dzl, dzr); }
+@@ -1200,6 +1208,7 @@ static BOOL pads_slotted(GCController *gone) {
+     for (s2_pad *d = dm_switch2_pads(); d; d = d->next) if (pad_slot_of(&g_slots, d) < 0) waiting = YES;
+     dm_pad_players(pad_slot_mask(&g_slots));
+     dispatch_async(dispatch_get_main_queue(), ^{ cp_poll(); });   // a controller came or went while the controller applet's prompt is up
++    if (g_touch_solo) return NO;   // NSPiOS: the touch gamepad stays, it is player 1
+     return waiting || pad_slot_mask(&g_slots) != 0;   // a controller waiting for its first press hides the touch gamepad too
+ }
+ // Nothing the controllers pressed stays pressed (resign active, user picker, controller prompt open); main queue

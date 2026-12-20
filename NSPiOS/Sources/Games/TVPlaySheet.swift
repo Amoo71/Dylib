@@ -77,6 +77,21 @@ struct TVPlaySheet: View {
                 .listRowBackground(Theme.rowBackground)
 
                 Section {
+                    Toggle(isOn: Binding(
+                        get: { values[GameLibrary.tvPrefix + Self.touchSoloKey] == "1" },
+                        set: { values[GameLibrary.tvPrefix + Self.touchSoloKey] = $0 ? "1" : nil }
+                    )) {
+                        SettingLabel(L("Touch = player 1, controller = player 2", "Touch = Spieler 1, Controller = Spieler 2"),
+                                     icon: "person.2.fill", color: Theme.accent)
+                    }
+                    .tint(Theme.accent)
+                } footer: {
+                    Text(L("For two players: the iPhone keeps its touch controls as player 1, every Bluetooth controller plays from player 2 on. The iPhone does not go black then. Needs a rebuild of the game once (new shell).",
+                           "Für zwei Spieler: das iPhone behält die Touch-Steuerung als Spieler 1, jeder Bluetooth-Controller spielt ab Spieler 2. Das iPhone wird dann nicht schwarz. Braucht einmal „Neu bauen“ (neue Shell)."))
+                }
+                .listRowBackground(Theme.rowBackground)
+
+                Section {
                     ForEach(options) { option in
                         Picker(selection: binding(option.key)) {
                             Text(L("Like on iPhone", "Wie auf dem iPhone")).tag("")
@@ -130,7 +145,8 @@ struct TVPlaySheet: View {
     }
 
     private var current: GameEntry { library.game(game.titleID) ?? game }
-    static let blackKey = "NSPIOS_TV_BLACK"   // liest NSPiOSTV.framework im Spiel (Documents/env.txt)
+    static let blackKey = "NSPIOS_TV_BLACK"
+    static let touchSoloKey = "DM_PAD_TOUCH_SOLO"   // Shell-Patch 0004 und NSPiOSTV (kein Schwarz)   // liest NSPiOSTV.framework im Spiel (Documents/env.txt)
 
     private func step(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
