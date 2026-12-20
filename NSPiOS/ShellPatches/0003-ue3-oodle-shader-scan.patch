@@ -1,8 +1,8 @@
 diff --git a/dm/host/hle_oodle.c b/dm/host/hle_oodle.c
-index 6c34135..0a72bb0 100644
+index 6c34135..961b95d 100644
 --- a/dm/host/hle_oodle.c
 +++ b/dm/host/hle_oodle.c
-@@ -267,7 +267,167 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
+@@ -267,7 +267,199 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
  
  static uint32_t rd32(FILE *f) { uint32_t v = 0; if (fread(&v, 4, 1, f) != 1) die("DM_OODLE_JOB: the job file ends early"); return v; }
  
@@ -19,7 +19,7 @@ index 6c34135..0a72bb0 100644
 +#define U3_BUF (24u << 20)
 +#define U3_CARRY (4u << 20)   // kept in front of the next blocks: a code area before its control section, a control section before its code area
 +typedef struct {
-+    const char *dir; uint8_t *buf, *comp, *scratch; size_t len, from, comp_cap, scratch_n; int have_dec;
++    const char *dir; uint8_t *buf, *comp, *scratch; size_t len, from, comp_cap, scratch_n; int have_dec, nodec;
 +    uint32_t pk, pk_oodle, found, written, lost, failed, zlib_mixed; uint64_t raw;
 +} u3_ctx;
 +static uint32_t u3_rd(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -68,6 +68,34 @@ index 6c34135..0a72bb0 100644
 +    size_t drop = x->len - U3_CARRY; if (x->from < drop) x->from = drop;
 +    memmove(x->buf, x->buf + drop, U3_CARRY); x->len = U3_CARRY; x->from -= drop;
 +}
++// Whether main has a decoder dec_find can take (it dies otherwise): LZ5's export, the one function naming OodleLZ_Decompress, or Oodle's streaming decoder. When it has none, the log
++// says what main holds instead (strings naming a compressor) and how the first block starts, so the decoder can be found another way
++static int u3_dec_ok(const char *pkg, const uint8_t *blk, uint32_t cl, uint32_t ul) {
++    const module_t *m = NULL;
++    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) m = &g_mod[i];
++    if (!m) return 0;
++    if (module_sym((module_t *)m, "LZ5_decompress_safe")) return 1;
++    uint64_t f[4]; if (str_fns(m, "OodleLZ_Decompress", 1, f, 4) == 1) return 1;
++    uint64_t src[4], leg[4]; int ns = str_fns(m, "oodlelzcompressors.cpp", 0, src, 4), nl = str_fns(m, "OODLE ERROR : OodleLZ_Decompress: asked to decode Legacy compressor", 0, leg, 4);
++    if (ns == 2 && nl == 1 && leg[0] == src[0]) return 1;
++    char hex[3 * 24 + 1] = ""; for (uint32_t k = 0; k < cl && k < 24; k++) snprintf(hex + 3 * k, 4, "%02x ", blk[k]);
++    LOG("[RED] DM_OODLE_UE3: main has no decoder the shell knows (no OodleLZ_Decompress name, no Oodle streaming decoder, no LZ5): %s, first compressed block %u → %u bytes: %s", pkg, cl, ul, hex);
++    static const char *const needles[] = {"oodle", "Oodle", "OODLE", "Kraken", "Mermaid", "Selkie", "Leviathan", "LZ4", "lz4", "LZO", "lzo", "zstd", "ZSTD", "Zstd", "LZMA", "lzham", "LZHAM", "Compress", "compress", "Decompress"};
++    int shown = 0;
++    for (size_t n = 0; n < sizeof needles / sizeof *needles && shown < 40; n++) {
++        uint64_t at[16]; int k = str_addrs(m, needles[n], 0, at, 16);
++        for (int j = 0; j < k && shown < 40; j++) {
++            uint64_t fn[4]; const char *str = (const char *)m->base + at[j];
++            int dup = 0; for (size_t q = 0; q < n && !dup; q++) if (strstr(str, needles[q])) dup = 1;
++            if (dup) continue;
++            int nf = str_fns(m, str, 1, fn, 4);
++            LOG("DM_OODLE_UE3: main+%#llx \"%.120s\" (%d function(s) take it%s%#llx)", (unsigned long long)at[j], str, nf, nf ? ", first main+" : ", ", (unsigned long long)(nf ? fn[0] : 0));
++            shown++;
++        }
++    }
++    if (!shown) LOG("DM_OODLE_UE3: main names no compressor in its strings");
++    return 0;
++}
 +static void u3_package(u3_ctx *x, int fd, uint64_t base, uint64_t size, const char *name) {
 +    enum { HEAD = 0x40000 }; size_t hn = size < HEAD ? (size_t)size : HEAD;
 +    uint8_t *head = malloc(HEAD); if (!head) return;
@@ -98,6 +126,7 @@ index 6c34135..0a72bb0 100644
 +                memset(dst, 0, ul); x->zlib_mixed++;
 +            } else {
 +                if (!decided) { decided = 1; x->pk_oodle++; }
++                if (!x->have_dec && (x->nodec || !u3_dec_ok(name, x->comp, cl, ul))) { x->nodec = 1; free(tab); return; }
 +                if (!x->have_dec) { dec_find("DM_OODLE_UE3"); x->have_dec = 1; LOG("DM_OODLE_UE3: %s at main+%#llx", g_dec.name, (unsigned long long)g_dec.off); }
 +                int64_t got = dec_run(x->comp, cl, dst, ul, x->scratch, (int64_t)x->scratch_n, 0);
 +                if (got != (int64_t)ul) { if (x->failed++ < 8) LOG("[RED] DM_OODLE_UE3: %s: a block at %#llx (%u → %u bytes) failed (decoder returned %lld)", name, (unsigned long long)o, cl, ul, (long long)got); memset(dst, 0, ul); }
@@ -117,6 +146,7 @@ index 6c34135..0a72bb0 100644
 +        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
 +        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
 +        struct stat st; if (stat(p, &st)) continue;
++        if (x->nodec) break;
 +        if (S_ISDIR(st.st_mode)) { u3_folder(x, p, depth + 1); continue; }
 +        if (!S_ISREG(st.st_mode) || st.st_size < 64) continue;
 +        int fd = open(p, O_RDONLY); if (fd < 0) continue;
@@ -144,6 +174,7 @@ index 6c34135..0a72bb0 100644
 +        if (!m) { LOG("[RED] DM_OODLE_UE3: %s is neither a folder nor a RomFS image", rom); free(x.buf); free(x.scratch); return; }
 +        for (uint64_t k = 1; k < m->n; k++) {
 +            const img_ent *e = &m->e[k]; uint8_t tag[4];
++            if (x.nodec) break;
 +            if (!e->type || e->b < 64 || !romfs_image_read(m->fd, tag, 4, (off_t)e->a) || memcmp(tag, U3_TAG, 4)) continue;
 +            char name[0x301]; memcpy(name, m->names + e->name, e->nlen); name[e->nlen] = 0;
 +            u3_package(&x, m->fd, e->a, e->b, name);
@@ -156,6 +187,7 @@ index 6c34135..0a72bb0 100644
 +        for (char *p = list ? strtok_r(list, ":", &save) : NULL; p; p = strtok_r(NULL, ":", &save)) if (!stat(p, &st) && S_ISDIR(st.st_mode)) u3_folder(&x, p, 0);
 +        free(list);
 +    }
++    if (x.nodec) { LOG("[RED] DM_OODLE_UE3: stopped, the game's packages are not decoded (the game starts as usual; it tries again at the next start)"); free(x.buf); free(x.scratch); free(x.comp); return; }
 +    gettimeofday(&t1, NULL);
 +    double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1e6;
 +    LOG("DM_OODLE_UE3: %u packages decoded with the game's decoder (%.0f MB) in %.1f s: %u shader records, %u new saved to %s (%u without their code area, %u blocks failed, %u zlib blocks among them left out)",

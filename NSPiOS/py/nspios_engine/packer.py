@@ -779,6 +779,15 @@ def _nro_hooks(mod):
                         mod.say(line)
             except Exception as e:
                 mod.warn('shader probe failed (%s)' % e)
+            try:   # offen liegende Shader (globaler UE3-Shader-Cache), die die Aufteilung nicht übernahm
+                if _file_shader_rows(Path(tb)) == 0:
+                    dirs, versions, work = a[0], a[1], Path(a[4])
+                    if not cap:
+                        cap = str(work / 'raw_shaders'); os.environ['NSPIOS_NVN_CAPTURE'] = cap
+                    nf, nfound, nnew = rescue_raw_shaders([mod.romfs_source(dirs[v]) for v in versions], Path(cap), mod.TOOLS)
+                    if nfound: mod.say('shaders lying open in %d game file(s): %d found, %d new, added like captured ones' % (nf, nfound, nnew))
+            except Exception as e:
+                mod.warn('open shaders not taken (%s)' % e)
             try:
                 n = add_nvn_capture(Path(pkg), Path(tb), Path(cap) if cap else None)
                 if n: mod.say('shaders captured while playing: %d added to the shader map' % n)
@@ -857,6 +866,84 @@ def _ue3_decode(d, budget):
     return ','.join(sorted(kinds)) or '?', (b''.join(out) if out is not None else None)
 
 
+def _raw_records(d):
+    """NVN-Shader in ungepackten UE3-Shader-Caches (GlobalShaderCache-Switch.bin): Codebereich direkt vor dem Steuerteil
+    (Länge bei +0x704) oder Steuerteil zuerst (Mortal Kombat 11). → [(Steuerteil, Codebereich)]"""
+    import struct
+    out, c = [], d.find(_CTL_MAGIC)
+    while c >= 0:
+        if c + 0x880 <= len(d):
+            own, ncode = struct.unpack_from('<I', d, c + 0x20)[0], struct.unpack_from('<I', d, c + 0x704)[0]
+            nctl = own if 0x760 <= own < 0x880 else 0x880
+            if 0 < ncode < (1 << 24):
+                if c >= 16:
+                    nc, nk, zero, rep = struct.unpack_from('<4I', d, c - 16)
+                    a = c + nc
+                    if not zero and nc == rep and 0x760 <= own <= nc and nk == ncode and a + nk <= len(d) and d[a:a + 4] in (_GFX_MAGIC, _CS_MAGIC):
+                        out.append((d[c:c + nctl], d[a:a + nk])); c = d.find(_CTL_MAGIC, c + 4); continue
+                a = c - ncode
+                if a >= 0 and d[a:a + 4] in (_GFX_MAGIC, _CS_MAGIC): out.append((d[c:c + nctl], d[a:c]))
+        c = d.find(_CTL_MAGIC, c + 4)
+    return out
+
+
+def rescue_raw_shaders(roots, cap, tools=None):
+    """Shader, die offen in den Spieldateien liegen, die Aufteilung aber nicht übernahm (Outlast: 1705 im globalen
+    Shader-Cache): wie aufgenommene in den Aufnahme-Ordner (<key>.ctl/.code, derselbe Schlüssel wie die Shell)."""
+    import hashlib
+    sys.path.insert(0, str(tools or Path(__file__).resolve().parent.parent / 'packer' / 'dm' / 'tools'))
+    import romfs as rfs
+    cap.mkdir(parents=True, exist_ok=True)
+    files = found = new = 0
+    for root in roots:
+        for top, _, names in rfs.walk(str(root)):
+            for n in names:
+                pth = os.path.join(top, n)
+                try: size = rfs.stat(pth).st_size
+                except OSError: continue
+                if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')): continue
+                with rfs.open(pth, 'rb') as f: d = f.read()
+                if d[:4] == _UE3_TAG and d.find(_UE3_TAG, 4) >= 0: continue   # gepackt: das macht die Shell (DM_OODLE_UE3)
+                recs = _raw_records(d)
+                if not recs: continue
+                files += 1
+                for ctl, code in recs:
+                    key = hashlib.sha256(ctl + code).hexdigest()[:16]
+                    found += 1
+                    cp = cap / (key + '.ctl')
+                    if cp.exists(): continue
+                    cp.write_bytes(ctl); (cap / (key + '.code')).write_bytes(code); new += 1
+    return files, found, new
+
+
+def _sample_block(d):
+    """Erster gepackter Block eines UE3-Pakets: (Kopf hex, gepackt, entpackt, was ihn entpackt)."""
+    import struct, zlib
+    i = d.find(_UE3_TAG, 4)
+    if i < 0 or i + 16 > len(d): return None
+    bs, cs, us = struct.unpack_from('<III', d, i + 4)
+    if not bs or us > 1 << 31: return None
+    nb = (us + bs - 1) // bs; o = i + 16 + 8 * nb
+    for k in range(nb):
+        if i + 16 + 8 * (k + 1) > len(d): return None
+        c, u = struct.unpack_from('<II', d, i + 16 + 8 * k)
+        if c != u:
+            blk = d[o:o + c]
+            if len(blk) < c: return (blk[:16].hex(' '), c, u, 'block beyond the sample')
+            ok = []
+            try:
+                import lz4.block
+                if len(lz4.block.decompress(blk, uncompressed_size=u)) == u: ok.append('lz4')
+            except Exception: pass
+            for w in (15, -15):
+                try:
+                    if len(zlib.decompress(blk, w)) == u: ok.append('zlib' if w > 0 else 'deflate')
+                except Exception: pass
+            return (blk[:16].hex(' '), c, u, ','.join(ok) or 'none of lz4/zlib/deflate')
+        o += c
+    return None
+
+
 def shader_probe(roots, cap, cache, split_log, tools=None):
     """Wo stecken die Shader eines Spiels, in dessen Dateien die Aufteilung keinen fand? Durchsucht die RomFS nach
     NVN-Steuerteilen/Codebereichen (roh und in zlib-UE3-Paketen) und nach Stücken der beim Spielen aufgenommenen Shader;
@@ -867,7 +954,7 @@ def shader_probe(roots, cap, cache, split_log, tools=None):
         for cp in sorted(cap.glob('*.code'))[:24]:
             code = cp.read_bytes()
             if len(code) >= 0xc0: needles.append((cp.stem, code[0x80:0xa0]))
-    key = hashlib.sha256(repr([str(r) for r in roots] + [n for n, _ in needles]).encode()).hexdigest()[:16]
+    key = hashlib.sha256(repr(['v2'] + [str(r) for r in roots] + [n for n, _ in needles]).encode()).hexdigest()[:16]
     if cache.is_file():
         t = cache.read_text(encoding='utf-8', errors='replace').splitlines()
         if t and t[0] == key: return t[1:]
@@ -906,6 +993,15 @@ def shader_probe(roots, cap, cache, split_log, tools=None):
             hits[rel] = nctl + ngfx + 1000 * len(mine)
             lines.append('shader probe: %s (%d MB%s): control sections %d, code areas %d, captured shaders found %d of %d'
                          % (rel, size >> 20, ', UE3 blocks ' + kind if kind else '', nctl, ngfx, len(mine), len(needles)))
+    samples = []
+    for pth, rel, size, ext in files:
+        if len(samples) >= 4: break
+        try:
+            with rfs.open(pth, 'rb') as f: h = f.read(4 << 20)
+        except OSError: continue
+        if h[:4] != _UE3_TAG: continue
+        sb = _sample_block(h)
+        if sb: samples.append(sb); lines.append('shader probe: %s first packed block %d -> %d bytes: %s (decodes with: %s)' % (rel, sb[1], sb[2], sb[0], sb[3]))
     if kinds: lines.append('shader probe: UE3 packages by block compression: %s' % ', '.join('%s %d' % kv for kv in kinds.most_common()))
     if any(k and 'oodle' in k for k in kinds):
         lines.append('shader probe: the Oodle packages are decoded by the game shell at its next start (DM_OODLE_UE3, once): every shader in them is saved like a captured one, and the next build translates them all')
