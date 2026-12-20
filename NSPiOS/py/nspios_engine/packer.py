@@ -771,6 +771,14 @@ def _nro_hooks(mod):
         def step_shaders(*a, **k):
             pkg, tb, diff = orig_shaders(*a, **k)
             cap = os.environ.get('NSPIOS_NVN_CAPTURE')
+            try:   # Spiel ohne Profil, und die Aufteilung fand in den Dateien nichts: nachsehen, wo die Shader stecken
+                if _file_shader_rows(Path(tb)) == 0:
+                    dirs, versions, work = a[0], a[1], Path(a[4])
+                    for line in shader_probe([mod.romfs_source(dirs[v]) for v in versions], Path(cap) if cap else None,
+                                             work / 'shader_probe.txt', work / 'logs' / 'shader_split.log', mod.TOOLS):
+                        mod.say(line)
+            except Exception as e:
+                mod.warn('shader probe failed (%s)' % e)
             try:
                 n = add_nvn_capture(Path(pkg), Path(tb), Path(cap) if cap else None)
                 if n: mod.say('shaders captured while playing: %d added to the shader map' % n)
@@ -798,6 +806,116 @@ def _nro_hooks(mod):
 _CAP_SRC = '/nvn_capture/'
 _CTL_MAGIC = b'\x34\x12\x76\x98'
 _STAGES = {1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
+
+
+def _file_shader_rows(tb):
+    smap = tb / 'shader_map.tsv'
+    if not smap.is_file(): return -1
+    return sum(1 for l in smap.read_text(encoding='utf-8', errors='replace').splitlines()
+               if l and not l.startswith('#') and _CAP_SRC not in l)
+
+
+_UE3_TAG = b'\xc1\x83\x2a\x9e'
+_GFX_MAGIC, _CS_MAGIC = b'\x78\x56\x34\x12', b'\x79\x56\x34\x12'
+_PROBE_FULL = 256 << 20     # Dateien bis zu dieser Größe werden ganz gelesen und nach aufgenommenen Shadern durchsucht
+_PROBE_BUDGET = 6 << 30     # so viel liest die Suche höchstens
+
+
+def _block_kind(blk, c, u):
+    if c == u: return 'stored'
+    if len(blk) >= 2 and blk[0] & 0x0f == 8 and blk[0] >> 4 <= 7 and int.from_bytes(blk[:2], 'big') % 31 == 0: return 'zlib'
+    if len(blk) >= 2 and blk[0] in (0x8c, 0xcc, 0x0c, 0x4c): return 'oodle'
+    if blk[:3] == b'\x28\xb5\x2f' or blk[:4] == b'\x28\xb5\x2f\xfd': return 'zstd'
+    return 'other %s' % blk[:2].hex()
+
+
+def _ue3_decode(d, budget):
+    """Ein UE3-Paket mit komprimierten Chunks: (Art der Blöcke, entpackter Inhalt oder None). Nur zlib/gespeichert wird hier entpackt."""
+    import struct, zlib
+    i = d.find(_UE3_TAG, 4)
+    if i < 0: return 'not compressed', d
+    kinds, out = set(), [d[:i]]
+    while i + 16 <= len(d) and d[i:i + 4] == _UE3_TAG:
+        wide = d[i + 4:i + 8] == bytes(4)
+        w, fmt = (8, '<QQ') if wide else (4, '<II')
+        bs, cs, us = struct.unpack_from('<QQQ' if wide else '<III', d, i + w)
+        if not bs or us > 1 << 31: break
+        nb = (us + bs - 1) // bs; t = i + 4 * w; o = t + 2 * w * nb
+        for k in range(nb):
+            if t + 2 * w * (k + 1) > len(d): return ','.join(sorted(kinds)) or '?', None
+            c, u = struct.unpack_from(fmt, d, t + 2 * w * k)
+            blk = d[o:o + c]; kind = _block_kind(blk, c, u); kinds.add(kind)
+            if out is not None:
+                if kind == 'stored': out.append(blk)
+                elif kind == 'zlib':
+                    try: out.append(zlib.decompress(blk))
+                    except zlib.error: out = None
+                else: out = None
+            o += c
+        i = o
+        if out is not None and sum(map(len, out)) > budget: out = None
+    return ','.join(sorted(kinds)) or '?', (b''.join(out) if out is not None else None)
+
+
+def shader_probe(roots, cap, cache, split_log, tools=None):
+    """Wo stecken die Shader eines Spiels, in dessen Dateien die Aufteilung keinen fand? Durchsucht die RomFS nach
+    NVN-Steuerteilen/Codebereichen (roh und in zlib-UE3-Paketen) und nach Stücken der beim Spielen aufgenommenen Shader;
+    gibt Logzeilen zurück (nur Dateinamen, Größen und Zählungen). Das Ergebnis bleibt für den nächsten Bau liegen."""
+    import collections, hashlib
+    needles = []
+    if cap is not None and cap.is_dir():
+        for cp in sorted(cap.glob('*.code'))[:24]:
+            code = cp.read_bytes()
+            if len(code) >= 0xc0: needles.append((cp.stem, code[0x80:0xa0]))
+    key = hashlib.sha256(repr([str(r) for r in roots] + [n for n, _ in needles]).encode()).hexdigest()[:16]
+    if cache.is_file():
+        t = cache.read_text(encoding='utf-8', errors='replace').splitlines()
+        if t and t[0] == key: return t[1:]
+    sys.path.insert(0, str(tools or Path(__file__).resolve().parent.parent / 'packer' / 'dm' / 'tools'))
+    import romfs as rfs
+    exts, files = collections.Counter(), []
+    for root in roots:
+        for top, _, names in rfs.walk(str(root)):
+            for n in names:
+                pth = os.path.join(top, n)
+                try: size = rfs.stat(pth).st_size
+                except OSError: continue
+                ext = os.path.splitext(n)[1].lower() or '(none)'
+                exts[ext] += 1
+                files.append((pth, os.path.relpath(pth, str(root)), size, ext))
+    lines = ['shader probe: %d files; by type %s' % (len(files), ', '.join('%s %d' % kv for kv in exts.most_common(8)))]
+    shaderish = lambda rel: 'shader' in rel.lower()
+    files.sort(key=lambda f: (not shaderish(f[1]), f[2]))
+    kinds, hits, found, read = collections.Counter(), collections.Counter(), {}, 0
+    for pth, rel, size, ext in files:
+        if read >= _PROBE_BUDGET: lines.append('shader probe: stopped after %d MB read' % (read >> 20)); break
+        whole = size <= _PROBE_FULL or shaderish(rel)
+        with rfs.open(pth, 'rb') as f: d = f.read() if whole else f.read(1 << 16)
+        read += len(d)
+        body, kind = d, None
+        if d[:4] == _UE3_TAG:
+            kind, body = _ue3_decode(d, 1 << 30) if whole else (_ue3_decode(d, 0)[0], None)
+            kinds[kind] += 1
+        if body is None:
+            if shaderish(rel): lines.append('shader probe: %s (%d MB, UE3 blocks %s): not readable here' % (rel, size >> 20, kind))
+            continue
+        nctl, ngfx = body.count(_CTL_MAGIC), body.count(_GFX_MAGIC) + body.count(_CS_MAGIC)
+        mine = [n for n, nd in needles if nd in body]
+        for n in mine: found.setdefault(n, rel)
+        if nctl or ngfx or mine or shaderish(rel):
+            hits[rel] = nctl + ngfx + 1000 * len(mine)
+            lines.append('shader probe: %s (%d MB%s): control sections %d, code areas %d, captured shaders found %d of %d'
+                         % (rel, size >> 20, ', UE3 blocks ' + kind if kind else '', nctl, ngfx, len(mine), len(needles)))
+    if kinds: lines.append('shader probe: UE3 packages by block compression: %s' % ', '.join('%s %d' % kv for kv in kinds.most_common()))
+    lines.append('shader probe: captured shaders located in the files: %d of %d' % (len(found), len(needles)))
+    if len(lines) > 60: lines = lines[:1] + sorted(lines[1:-2], key=lambda l: 'found 0 of' in l)[:57] + lines[-2:]
+    if split_log.is_file():
+        reds = [l.strip() for l in split_log.read_text(encoding='utf-8', errors='replace').splitlines()
+                if 'RED' in l or 'red' in l.split(':', 1)[0].lower() or 'rror' in l][-8:]
+        lines += ['shader split said: ' + l[:300] for l in reds]
+    try: cache.write_text(key + '\n' + '\n'.join(lines) + '\n', encoding='utf-8')
+    except OSError: pass
+    return lines
 
 
 def _cap_identity(tb):
