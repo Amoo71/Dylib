@@ -780,6 +780,14 @@ def _nro_hooks(mod):
                         mod.say(line)
             except Exception as e:
                 mod.warn('shader probe failed (%s)' % e)
+            try:   # Oodle-UE3 (Outlast 2): die Suche sah Pakete, die nur die Shell entpackt -> merken (NSPiOS setzt dann
+                   # DM_OODLE_UE3, auch wenn hier schon offen liegende Shader gelesen wurden)
+                probe = Path(a[4]) / 'shader_probe.txt'
+                if cap and probe.is_file() and 'DM_OODLE_UE3' in probe.read_text(encoding='utf-8', errors='replace'):
+                    m = Path(cap) / 'oodle_packages.txt'
+                    if not m.is_file(): Path(cap).mkdir(parents=True, exist_ok=True); m.write_text('shell\n')
+            except Exception as e:
+                mod.warn('Oodle marker not written (%s)' % e)
             try:   # offen liegende Shader (globaler UE3-Shader-Cache), die die Aufteilung nicht übernahm
                 if _file_shader_rows(Path(tb)) == 0:
                     dirs, versions, work = a[0], a[1], Path(a[4])

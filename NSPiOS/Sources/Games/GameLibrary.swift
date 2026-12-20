@@ -460,6 +460,19 @@ final class GameLibrary: ObservableObject {
 
     /// Spiele ohne Profil: Shader, die die Shell beim Spielen nicht in ihrer Tabelle fand (DM_NVN_SHDUMP=nvncap,
     /// je <key>.ctl + <key>.code), in NSPiOS sichern; der Neubau übersetzt sie mit (packer.py add_nvn_capture).
+    /// Hat der Bau Unreal-Pakete gesehen, die nur der Decoder des Spiels entpackt (Oodle)? nvncap/oodle_packages.txt
+    /// (vom Packer) oder die Shader-Suche des letzten Baus (<Ordner>/<ID>_pack/shader_probe.txt) nennt DM_OODLE_UE3.
+    nonisolated static func hasOodlePackages(_ titleID: String) -> Bool {
+        let fm = FileManager.default
+        let game = GameBuilder.gamesRoot.appendingPathComponent(titleID)
+        if fm.fileExists(atPath: game.appendingPathComponent("nvncap/oodle_packages.txt").path) { return true }
+        for dir in (try? fm.contentsOfDirectory(at: game, includingPropertiesForKeys: nil)) ?? [] {
+            let probe = dir.appendingPathComponent("\(titleID)_pack/shader_probe.txt")
+            if let text = try? String(contentsOf: probe, encoding: .utf8), text.contains("DM_OODLE_UE3") { return true }
+        }
+        return false
+    }
+
     private func keepNVNCapture(_ entry: GameEntry) -> URL? {
         let keep = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("nvncap", isDirectory: true)
         let fm = FileManager.default
@@ -885,7 +898,9 @@ final class GameLibrary: ObservableObject {
         // Start nicht noch einmal suchen
         let staticKeys = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID)
             .appendingPathComponent("nvncap").appendingPathComponent("static_keys.txt")
-        let readByNSPiOS = ((try? fm.attributesOfItem(atPath: staticKeys.path)[.size] as? Int) ?? 0) > 0
+        // Oodle-Pakete (Outlast 2): die liest nur die Shell – auch wenn NSPiOS schon offene Shader fand (GlobalShaderCache)
+        let oodlePackages = Self.hasOodlePackages(entry.titleID)
+        let readByNSPiOS = !oodlePackages && ((try? fm.attributesOfItem(atPath: staticKeys.path)[.size] as? Int) ?? 0) > 0
         if entry.program.isExperimental, values["DM_OODLE_UE3"] == nil, values["DM_NVN_SHDUMP"] != nil, !readByNSPiOS {
             values["DM_OODLE_UE3"] = values["DM_NVN_SHDUMP"]
         }
