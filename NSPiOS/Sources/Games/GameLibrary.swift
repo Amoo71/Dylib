@@ -623,7 +623,9 @@ final class GameLibrary: ObservableObject {
         let tid = entry.titleID
         let source = URL(fileURLWithPath: entry.exefsPath).deletingLastPathComponent()
         let freed = await Task.detached(priority: .utility) {
-            Self.cleanWork(tid) + (deleteNCAs ? Self.deleteNCAs(in: source) : 0) + Self.cleanTemp() + Self.cleanTools()
+            // Caches bleiben (Übersetzungs-Cache je Shader, Bibliotheks-Cache ≤ 2 GB, Shell, Packer): sonst übersetzt
+            // jeder Neubau alles neu (Outlast: ~5 min statt Sekunden). „Bereinigen“ in den Einstellungen löscht sie.
+            Self.cleanWork(tid, keepCaches: true) + (deleteNCAs ? Self.deleteNCAs(in: source) : 0) + Self.cleanTemp()
         }.value
         if freed > 1_000_000 {
             message = L("Cleaned up · \(formatBytes(freed)) freed", "Aufgeräumt · \(formatBytes(freed)) frei")
@@ -645,14 +647,26 @@ final class GameLibrary: ObservableObject {
         return (try? FileManager.default.removeItem(at: url)) != nil ? size : 0
     }
 
-    nonisolated static func cleanWork(_ tid: String) -> Int64 {
+    nonisolated static func cleanWork(_ tid: String, keepCaches: Bool = false) -> Int64 {
         let fm = FileManager.default
         let game = GameBuilder.gamesRoot.appendingPathComponent(tid)
         let pack = game.appendingPathComponent("dump/\(tid)_pack")
         var freed: Int64 = 0
         // App-Bäume (die fertige App liegt schon in LiveContainer), übersetzte Shader (stecken in der App), Zwischenstände
-        for name in ["build/vkroot", "build/ios", "build/gl", "shader", "gl_prebuilt", "ue_shaders", "extract"] {
+        for name in ["build/vkroot", "build/ios", "build/gl", "gl_prebuilt", "ue_shaders", "extract"] {
             freed += remove(pack.appendingPathComponent(name))
+        }
+        let shader = pack.appendingPathComponent("shader")
+        if keepCaches {
+            // Nur die fertigen Bibliotheken (b-<Kette>.img / b-<Kette>/, stecken schon in der App) – der Cache je Shader
+            // (cas-*.db) bleibt, damit der nächste Bau nur neue Shader übersetzt
+            let cache = shader.appendingPathComponent("cache")
+            for item in (try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
+            where item.lastPathComponent.hasPrefix("b-") {
+                freed += remove(item)
+            }
+        } else {
+            freed += remove(shader)
         }
         for child in (try? fm.contentsOfDirectory(at: pack, includingPropertiesForKeys: nil)) ?? []
         where child.lastPathComponent.hasPrefix("stage") {
