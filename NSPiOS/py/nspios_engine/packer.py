@@ -920,6 +920,42 @@ def _raw_records(d, start=0, final=True, why=None):
     return out, len(d)
 
 
+_DNBC_RE = None
+def _dnbc_records(d, start=0, final=True):
+    """UE3-Shader als eigene kleine LZ4-Blöcke (wie upstream shader_split.py ue3_dnbc_shaders): u32 entpackt, u32 gepackt,
+    dann ein LZ4-Block, der mit dem Literal „DNBC“ beginnt; entpackt je Programm {"DNBC", u32 1, u32 Code-Länge, Code-Anfang,
+    Steuerteil-Länge, Steuerteil-Anfang, Reflexion-Länge, Reflexion-Anfang}, dann die drei Teile. → ([(Steuerteil, Code)], weiter ab)"""
+    import re, struct
+    global _DNBC_RE
+    if _DNBC_RE is None: _DNBC_RE = re.compile(b'[\x40-\xef]DNBC')
+    import lz4.block as lz4b
+    out, nxt = [], start
+    for m in _DNBC_RE.finditer(d, max(8, start)):
+        at = m.start()
+        if at < nxt: continue
+        raw, stored = struct.unpack_from('<II', d, at - 8)
+        if not (0 < stored <= raw <= 0x400000): continue
+        if at + stored > len(d):
+            if not final: return out, at - 8
+            continue
+        try: body = lz4b.decompress(bytes(d[at:at + stored]), uncompressed_size=raw)
+        except Exception: continue
+        if not body.startswith(b'DNBC\x01\0\0\0'): continue
+        pos = 0
+        while pos + 32 <= len(body) and body[pos:pos + 8] == b'DNBC\x01\0\0\0':
+            nk, co, nc, cto, nr, ro = struct.unpack_from('<6I', body, pos + 8)
+            st0 = pos + 32
+            if co != 0 or cto != nk or ro != cto + nc or st0 + ro + nr > len(body): break
+            code, ctl = body[st0:st0 + nk], body[st0 + cto:st0 + cto + nc]
+            if ctl[:4] == _CTL_MAGIC and len(ctl) >= 0x708:
+                own = struct.unpack_from('<I', ctl, 0x20)[0]
+                ctl = ctl[:own if 0x760 <= own < 0x880 else 0x880]
+                out.append((bytes(ctl), bytes(code)))
+            pos = st0 + ro + nr
+        nxt = at + stored
+    return out, max(nxt, len(d) - (1 << 20) if not final else len(d))
+
+
 def _ue3_stream(f, size):
     """Die entpackten Stücke eines UE3-Pakets mit LZ4-, zlib- oder ungepackten Chunks, der Reihe nach.
     Wirft ValueError bei einem Block, den keins davon entpackt (Oodle: das macht die Shell)."""
@@ -1134,8 +1170,10 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         except ValueError: lay = None
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
     why, bad, new_keys, opened, notes = [], [], set(), [], []
+    dnbc, guessed = [False], set()
+    captured = {p.stem for p in cap.glob('*.ctl')} - (set(sk.read_text().split()) if sk.is_file() else set())
 
-    def save(recs):
+    def save(recs, from_dnbc=False):
         for ctl, code in recs:
             key = hashlib.sha256(ctl + code).hexdigest()[:16]
             st['found'] += 1; new_keys.add(key)
@@ -1144,9 +1182,17 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
             cp.write_bytes(ctl); (cap / (key + '.code')).write_bytes(code); st['new'] += 1
 
     def walk(lay, done):
-        tag = ('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw'
-        extract = (lambda d, pos=0, final=True: _learned_records(d, lay, pos, final)) if lay else \
-                  (lambda d, pos=0, final=True: _raw_records(d, pos, final, why))
+        tag = 'dnbc-' + (('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw')
+        other = (lambda d, pos=0, final=True: _learned_records(d, lay, pos, final)) if lay else \
+                (lambda d, pos=0, final=True: _raw_records(d, pos, final, why))
+
+        def extract(d, pos=0, final=True):
+            recs, p1 = _dnbc_records(d, pos, final)
+            if recs: dnbc[0] = True
+            if recs or dnbc[0]: return recs, p1   # das Spiel legt sie als DNBC ab: nur so lesen
+            recs, p2 = other(d, pos, final)
+            for ctl, code in recs: guessed.add(hashlib.sha256(ctl + code).hexdigest()[:16])
+            return recs, p2
         for root in roots:
             for top, _, names in rfs.walk(str(root)):
                 for n in names:
@@ -1184,6 +1230,17 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                         if ok: done.add(mark)
 
     walk(lay, done)
+    if dnbc[0]:   # DNBC gelesen: was frühere, falsche Lesarten abgelegt hatten, wieder weg
+        old = ((set(sk.read_text().split()) if sk.is_file() else set()) | guessed) - (new_keys - guessed) - captured
+        new_keys -= guessed
+        for k in old:
+            for ext in ('.ctl', '.code'):
+                try: (cap / (k + ext)).unlink()
+                except OSError: pass
+        if sk.is_file(): sk.write_text('')
+        notes.append('shaders stored as DNBC blocks (LZ4 inside the packages): %d of the %d shaders captured while playing are among them, the same key -- the reading is right%s'
+                     % (len(captured & new_keys), len(captured), '' if captured & new_keys else ' only if this is not 0'))
+        lay = 'dnbc'
     if lay is None and study.samples:
         lay, line = _calibrate(study.samples)
         notes.append(line)
@@ -1200,9 +1257,9 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         say('game files searched for shaders: %d packages read here (%d MB, LZ4/zlib/unpacked), %d could not be read; %d shader records, %d different shaders, %d new, added like captured ones'
             % (st['pk'], st['mb'] >> 20, st['failed'], st['found'], len(new_keys), st['new']))
         for o in opened: say('  open shader cache ' + o)
-        if study.total:
+        for l in notes: say(l)
+        if study.total and not dnbc[0]:
             say('shaders captured while playing found in the game files by their code: %d of %d' % (len(study.seen), study.total))
-            for l in notes: say(l)
             for l in study.lines[:15]: say('  ' + l)
             (cap / 'layout_study.txt').write_text('\n'.join(study.lines) + '\n')
         for b in bad: say('  not unpacked: ' + b)
