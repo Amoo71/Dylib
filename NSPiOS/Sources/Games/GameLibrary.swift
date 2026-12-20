@@ -825,6 +825,12 @@ final class GameLibrary: ObservableObject {
             try? fm.createDirectory(at: docs.appendingPathComponent("nvncap"), withIntermediateDirectories: true)
             values["DM_NVN_SHDUMP"] = "nvncap"
         }
+        // Spiele ohne Profil: beim ersten Start entpackt die Shell einmal alle Unreal-Pakete mit dem eigenen Decoder des
+        // Spiels (Oodle, z. B. Outlast) und legt jeden Shader darin wie eine Aufnahme ab (nvncap/ue3_scan.txt = erledigt);
+        // der nächste Neubau übersetzt dann alle auf einmal statt Stück für Stück beim Spielen
+        if entry.program.isExperimental, values["DM_OODLE_UE3"] == nil, values["DM_NVN_SHDUMP"] != nil {
+            values["DM_OODLE_UE3"] = values["DM_NVN_SHDUMP"]
+        }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,
         // die erst später im Spiel entstehen (Neubau übernimmt sie dann).

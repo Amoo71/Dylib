@@ -826,7 +826,7 @@ def _block_kind(blk, c, u):
     if len(blk) >= 2 and blk[0] & 0x0f == 8 and blk[0] >> 4 <= 7 and int.from_bytes(blk[:2], 'big') % 31 == 0: return 'zlib'
     if len(blk) >= 2 and blk[0] in (0x8c, 0xcc, 0x0c, 0x4c): return 'oodle'
     if blk[:3] == b'\x28\xb5\x2f' or blk[:4] == b'\x28\xb5\x2f\xfd': return 'zstd'
-    return 'other %s' % blk[:2].hex()
+    return 'oodle/other'   # Oodle-Blöcke beginnen mit wechselnden Bytes; die Shell entpackt sie beim ersten Start (DM_OODLE_UE3)
 
 
 def _ue3_decode(d, budget):
@@ -907,6 +907,8 @@ def shader_probe(roots, cap, cache, split_log, tools=None):
             lines.append('shader probe: %s (%d MB%s): control sections %d, code areas %d, captured shaders found %d of %d'
                          % (rel, size >> 20, ', UE3 blocks ' + kind if kind else '', nctl, ngfx, len(mine), len(needles)))
     if kinds: lines.append('shader probe: UE3 packages by block compression: %s' % ', '.join('%s %d' % kv for kv in kinds.most_common()))
+    if any(k and 'oodle' in k for k in kinds):
+        lines.append('shader probe: the Oodle packages are decoded by the game shell at its next start (DM_OODLE_UE3, once): every shader in them is saved like a captured one, and the next build translates them all')
     lines.append('shader probe: captured shaders located in the files: %d of %d' % (len(found), len(needles)))
     if len(lines) > 60: lines = lines[:1] + sorted(lines[1:-2], key=lambda l: 'found 0 of' in l)[:57] + lines[-2:]
     if split_log.is_file():
