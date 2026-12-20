@@ -774,10 +774,20 @@ def _nro_hooks(mod):
             try:
                 n = add_nvn_capture(Path(pkg), Path(tb), Path(cap) if cap else None)
                 if n: mod.say('shaders captured while playing: %d added to the shader map' % n)
+                cap_id[0] = _cap_identity(Path(tb)) if n else ''
             except Exception as e:
                 mod.warn('captured shaders not added (%s)' % e)
             return pkg, tb, diff
         mod.step_shaders = step_shaders
+        cap_id = ['']
+        if 'shader_cache_key' in mod.__dict__:
+            orig_key = mod.shader_cache_key
+
+            # Der Bibliotheks-Cache hängt nur an Kette + RomFS: mit neuen aufgenommenen Shadern käme sonst die alte,
+            # kleinere Bibliothek zurück. Die aufgenommenen Schlüssel gehören deshalb mit in den Schlüssel.
+            def shader_cache_key(tid, chain, identity):
+                return orig_key(tid, chain, (str(identity) + ' nvncap:' + cap_id[0]) if identity and cap_id[0] else identity)
+            mod.shader_cache_key = shader_cache_key
 
 
 # Shader, die das Spiel beim Laufen benutzt und die die Aufteilung nicht fand (Outlast: UE3-Pakete, 0 Shader):
@@ -788,6 +798,13 @@ def _nro_hooks(mod):
 _CAP_SRC = '/nvn_capture/'
 _CTL_MAGIC = b'\x34\x12\x76\x98'
 _STAGES = {1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
+
+
+def _cap_identity(tb):
+    import hashlib
+    smap = tb / 'shader_map.tsv'
+    rows = sorted(l for l in smap.read_text(encoding='utf-8', errors='replace').splitlines() if _CAP_SRC in l) if smap.is_file() else []
+    return hashlib.sha256('\n'.join(rows).encode()).hexdigest()[:16] if rows else ''
 
 
 def _cap_stage(code):
