@@ -892,7 +892,9 @@ final class GameLibrary: ObservableObject {
         // Unreal Engine 3 ohne Profil (Outlast, Outlast 2 …): wie jedes UE3-Profil in nxnative (Batman, Borderlands 3)
         // die Texturen hochladen, die die CPU schreibt (Texture-Streaming) – sonst bleiben sie leer, ein leerer BC-Block
         // ist schwarz und sieht aus wie fehlendes Licht / fehlende Schatten
-        let isUE3 = readByNSPiOS || fm.fileExists(atPath: staticKeys.deletingLastPathComponent().appendingPathComponent("reading.txt").path)
+        // (auch Oodle-UE3 wie Outlast 2: deren Pakete liest erst die Shell, DM_OODLE_UE3 steht dann schon oben)
+        let isUE3 = readByNSPiOS || values["DM_OODLE_UE3"] != nil
+            || fm.fileExists(atPath: staticKeys.deletingLastPathComponent().appendingPathComponent("reading.txt").path)
         if entry.program.isExperimental, isUE3 {
             if values["DM_TEX_FLUSH_UPLOAD"] == nil { values["DM_TEX_FLUSH_UPLOAD"] = "1" }
             if values["DM_TEX_DIRTY_UPLOAD"] == nil { values["DM_TEX_DIRTY_UPLOAD"] = "1" }
