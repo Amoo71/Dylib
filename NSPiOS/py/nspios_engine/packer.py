@@ -928,7 +928,20 @@ def _ue3_stream(f, size):
     except Exception: lz4b = None
     head = f.read(min(size, 1 << 20))
     i = head.find(_UE3_TAG, 4)
-    if i < 0: yield head + f.read(); return
+
+    def plain():   # ungepackt (Engine.xxx, Startup.xxx): die Datei selbst, in Stücken
+        f.seek(0)
+        while True:
+            piece = f.read(32 << 20)
+            if not piece: return
+            yield piece
+
+    def sane(h):
+        wide = h[4:8] == bytes(4)
+        bs, cs, us = struct.unpack_from('<QQQ' if wide else '<III', h, 8 if wide else 4)
+        return bs and not bs & (bs - 1) and bs <= 1 << 24 and 0 < us <= 1 << 30 and 0 < cs <= size and cs <= us + (us >> 4) + 4096
+    if i < 0 or i + 32 > len(head) or not sane(head[i:i + 32]):
+        yield from plain(); return
     while i + 32 <= size:
         f.seek(i); h = f.read(32)
         if h[:4] != _UE3_TAG: break
@@ -963,17 +976,18 @@ def _drop_untranslated(work, iosout, mod):
     if not imgs: return
     have, slice_only = mod.library_presence(imgs[-1])
     maps = [m for m in work.rglob('shader_map.tsv') if 'cache' not in m.parts]
-    gone = set()
+    gone, listed = set(), set()
     for m in maps:
         lines = m.read_text(encoding='utf-8', errors='replace').splitlines(True)
         keep = []
         for l in lines:
             c = l.split('\t')
+            if len(c) >= 4 and c[3] in static: listed.add(c[3])
             if len(c) >= 4 and c[3] in static and c[3] not in have and c[3] not in slice_only: gone.add(c[3]); continue
             keep.append(l)
         if len(keep) != len(lines): m.write_text(''.join(keep), encoding='utf-8')
     if not gone: return
-    mod.say('%d shaders found in the game files were not translated and are left out (the others: %d translated)' % (len(gone), len(static - gone)))
+    mod.say('%d shaders found in the game files were not translated and are left out (%d of them translated; mostly records that only look like shaders)' % (len(gone), len(listed - gone)))
     log = work / 'logs' / 'shaders.log'
     if log.is_file():
         txt = log.read_text(encoding='utf-8', errors='replace').splitlines()
@@ -999,7 +1013,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
     if done_f.is_file() and not sk.is_file(): done_f.unlink()   # ältere Läufe ohne Schlüsselliste: einmal neu durchsuchen
     done = set(done_f.read_text(encoding='utf-8', errors='replace').splitlines()) if done_f.is_file() else set()
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
-    why, bad, new_keys = [], [], set()
+    why, bad, new_keys, opened = [], [], set(), []
 
     def save(recs):
         for ctl, code in recs:
@@ -1024,6 +1038,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                         f.seek(0); d = f.read()
                         recs, _ = _raw_records(d, why=why)
                         if recs: st['files'] += 1; save(recs)
+                        if d.count(_CTL_MAGIC): opened.append('%s: %d of %d control sections taken' % (rel, len(recs), d.count(_CTL_MAGIC)))
                         continue
                     f.seek(0)
                     buf, pos, ok = bytearray(), 0, True
@@ -1045,8 +1060,9 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         old = set(sk.read_text().split()) if sk.is_file() else set()
         sk.write_text(''.join(k + '\n' for k in sorted(old | new_keys)))
     if say:
-        say('game files searched for shaders: %d packages unpacked here (%d MB, LZ4/zlib), %d could not be unpacked; %d shaders found, %d new, added like captured ones'
-            % (st['pk'], st['mb'] >> 20, st['failed'], st['found'], st['new']))
+        say('game files searched for shaders: %d packages read here (%d MB, LZ4/zlib/unpacked), %d could not be read; %d shader records, %d different shaders, %d new, added like captured ones'
+            % (st['pk'], st['mb'] >> 20, st['failed'], st['found'], len(new_keys), st['new']))
+        for o in opened: say('  open shader cache ' + o)
         for b in bad: say('  not unpacked: ' + b)
         for w in why: say('  no code area found: ' + w)
     return st
