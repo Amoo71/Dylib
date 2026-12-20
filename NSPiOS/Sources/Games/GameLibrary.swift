@@ -515,6 +515,22 @@ final class GameLibrary: ObservableObject {
 
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
         try fm.moveItem(at: app, to: target)
+        Self.resetShaderPrep(target: target, entry: entry)
+    }
+
+    /// Neues Paket → beim nächsten Spielstart die Shader-Vorbereitung wieder zeigen. Die Shell merkt sich „fertig“ in
+    /// Library/Caches des Datencontainers nach Name + Größe der Bibliothek; die bleibt bei einem neuen Build oft gleich,
+    /// dann wurde die Vorbereitung übersprungen. Schon kompilierte Shader kommen aus dem System-Cache (< 1 ms je Shader).
+    private static func resetShaderPrep(target: URL, entry: GameEntry) {
+        let info = readPlist(target.appendingPathComponent("LCAppInfo.plist")) ?? [:]
+        let uuid = (info["LCDataUUID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? entry.dataUUID
+        guard let dataRoot = LiveContainer.dataRoot else { return }
+        let caches = dataRoot.appendingPathComponent(uuid, isDirectory: true).appendingPathComponent("Library/Caches", isDirectory: true)
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? []
+        where name.hasPrefix("dm_shader_prep_") && name.hasSuffix(".done") {
+            try? fm.removeItem(at: caches.appendingPathComponent(name))
+        }
     }
 
     /// LCAppInfo.plist (Datencontainer) wie LiveContainer selbst – ohne Vorbereitungs-/Signatur-Marker, damit
