@@ -828,8 +828,18 @@ final class GameLibrary: ObservableObject {
         // Spiele ohne Profil: beim ersten Start entpackt die Shell einmal alle Unreal-Pakete mit dem eigenen Decoder des
         // Spiels (Oodle, z. B. Outlast) und legt jeden Shader darin wie eine Aufnahme ab (nvncap/ue3_scan.txt = erledigt);
         // der nächste Neubau übersetzt dann alle auf einmal statt Stück für Stück beim Spielen
-        if entry.program.isExperimental, values["DM_OODLE_UE3"] == nil, values["DM_NVN_SHDUMP"] != nil {
+        // NSPiOS hat die Pakete beim Bau schon selbst gelesen (LZ4/zlib, static_keys.txt nicht leer): die Shell muss beim
+        // Start nicht noch einmal suchen
+        let staticKeys = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID)
+            .appendingPathComponent("nvncap").appendingPathComponent("static_keys.txt")
+        let readByNSPiOS = ((try? fm.attributesOfItem(atPath: staticKeys.path)[.size] as? Int) ?? 0) > 0
+        if entry.program.isExperimental, values["DM_OODLE_UE3"] == nil, values["DM_NVN_SHDUMP"] != nil, !readByNSPiOS {
             values["DM_OODLE_UE3"] = values["DM_NVN_SHDUMP"]
+        }
+        // Shader-Vorbereitung vor dem Spielstart: alle Kerne (die Shell nimmt sonst Kerne − 2, höchstens 6) –
+        // einmalig und mit Fortschrittsseite, die Wartezeit zählt mehr als die Wärme
+        if values["DM_SHADER_PREP_THREADS"] == nil {
+            values["DM_SHADER_PREP_THREADS"] = String(max(2, ProcessInfo.processInfo.activeProcessorCount))
         }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,

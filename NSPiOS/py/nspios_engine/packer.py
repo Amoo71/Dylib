@@ -168,13 +168,14 @@ def _install():
     _installed = True
     _make_spirv_stub()
     os.environ['SPIRV_CROSS'] = SPIRV
-    os.environ.setdefault('JT', '4')       # Threads der Shader-Übersetzung (Standard wäre 2× Kerne)
     os.environ['DM_REWRITE_J'] = '1'       # keine fork-Worker (auf iOS nicht möglich)
     os.environ['DMSH_PROCS'] = '0'         # dmsh_build.py: Shader in Threads statt Prozessen fertigstellen
     os.environ['NXN_METAL_TOOLS'] = 'off'  # kein Metal-Compiler: Quellen ins Paket, das Gerät kompiliert beim 1. Start
     os.environ['NSPIOS_ONE_LIBRARY'] = '1' # Reflexion ohne entry_u_side (keine <key>_bx, siehe scripts/patch_vendor.py)
     # Threads für Übersetzung/spirv-cross: alle Kerne (der Übersetzer läuft jetzt parallel, siehe native.dmsh_xlate)
     os.environ.setdefault('J', str(max(2, min(os.cpu_count() or 4, 8))))
+    # dmsh_build.py bekommt J = JT (nxn_pack XLATE_JOBS): früher fest 4, obwohl der Übersetzer parallel läuft – jetzt wie J
+    os.environ.setdefault('JT', os.environ['J'])
 
     # Prozess-Pools (shader_split.py u. a.) → Thread-Pools: iOS startet keine Zusatzprozesse.
     import concurrent.futures as cf
@@ -772,7 +773,7 @@ def _nro_hooks(mod):
             pkg, tb, diff = orig_shaders(*a, **k)
             cap = os.environ.get('NSPIOS_NVN_CAPTURE')
             try:   # Spiel ohne Profil, und die Aufteilung fand in den Dateien nichts: nachsehen, wo die Shader stecken
-                if _file_shader_rows(Path(tb)) == 0:
+                if _file_shader_rows(Path(tb)) == 0 and not (cap and (Path(cap) / 'reading.txt').is_file()):   # Lesart steht fest: nicht noch einmal GB lesen
                     dirs, versions, work = a[0], a[1], Path(a[4])
                     for line in shader_probe([mod.romfs_source(dirs[v]) for v in versions], Path(cap) if cap else None,
                                              work / 'shader_probe.txt', work / 'logs' / 'shader_split.log', mod.TOOLS):
@@ -1172,9 +1173,9 @@ class _LayoutStudy:
     """Wie liegen die beim Spielen aufgenommenen Shader in den Spieldateien? Sucht deren Codebereiche (an Bytes
     0x80..0x88 erkannt) und vergleicht die Umgebung mit Steuerteil und Code aus dem Speicher: für ein Spiel, dessen
     Dateien die Shader anders ablegen als das Spiel sie an NVN gibt (Outlast: Steuerteile nur ~0x240 Bytes)."""
-    def __init__(self, cap, static):
+    def __init__(self, cap, static, skip=False):
         self.need, self.seen, self.lines, self.total, self.samples = {}, set(), [], 0, []
-        for cp in sorted(cap.glob('*.code')):
+        for cp in ([] if skip else sorted(cap.glob('*.code'))):
             if cp.stem in static: continue
             code = cp.read_bytes(); ctlp = cp.with_suffix('.ctl')
             if len(code) < 0xc0 or not ctlp.is_file(): continue
@@ -1233,7 +1234,10 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
     sk = cap / 'static_keys.txt'
     if done_f.is_file() and not sk.is_file(): done_f.unlink()   # ältere Läufe ohne Schlüsselliste: einmal neu durchsuchen
     done = set(done_f.read_text(encoding='utf-8', errors='replace').splitlines()) if done_f.is_file() else set()
-    study = _LayoutStudy(cap, set(sk.read_text().split()) if sk.is_file() else set())
+    read_f = cap / 'reading.txt'   # die einmal bestätigte Lesart (lz4s/dnbc): kein Lernen, kein Neudurchsuchen mehr
+    known = read_f.read_text().strip() if read_f.is_file() else ''
+    if known and not sk.is_file(): known = ''
+    study = _LayoutStudy(cap, set(sk.read_text().split()) if sk.is_file() else set(), skip=bool(known))
     if study.need and not (cap / 'layout_study.txt').is_file(): done = set()   # einmal alles durchsuchen, um sie zu finden
     import json
     lay_f = cap / 'layout.json'
@@ -1243,7 +1247,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         except ValueError: lay = None
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
     why, bad, new_keys, opened, notes = [], [], set(), [], []
-    dnbc, guessed, lz4s = [False], set(), [False]
+    dnbc, guessed, lz4s = [known in ('lz4s', 'dnbc')], set(), [known == 'lz4s']
     captured = {p.stem for p in cap.glob('*.ctl')} - (set(sk.read_text().split()) if sk.is_file() else set())
 
     def save(recs, from_dnbc=False):
@@ -1282,12 +1286,14 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                     if mark in done or size < 64: continue
                     with rfs.open(pth, 'rb') as f:
                         if f.read(4) != _UE3_TAG:
-                            if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')): continue
+                            if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')):
+                                done.add(mark); continue   # nächster Bau: nicht einmal mehr öffnen
                             f.seek(0); d = f.read()
                             study.scan(d, rel)
                             recs, _ = extract(d)
                             if recs: st['files'] += 1; save(recs)
                             if d.count(_CTL_MAGIC): opened.append('%s: %d of %d control sections taken' % (rel, len(recs), d.count(_CTL_MAGIC)))
+                            if recs or dnbc[0]: done.add(mark)   # mit einer gelernten Lesart beim nächsten Mal neu
                             continue
                         f.seek(0)
                         buf, pos, ok = bytearray(), 0, True
@@ -1308,7 +1314,9 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                         if ok: done.add(mark)
 
     walk(lay, done)
-    if dnbc[0]:   # DNBC gelesen: was frühere, falsche Lesarten abgelegt hatten, wieder weg
+    if dnbc[0] and known:   # die Lesart stand schon fest: nur neue Pakete gelesen, nichts aufräumen
+        lay = known
+    elif dnbc[0]:   # DNBC gelesen: was frühere, falsche Lesarten abgelegt hatten, wieder weg
         old = ((set(sk.read_text().split()) if sk.is_file() else set()) | guessed) - (new_keys - guessed) - captured
         new_keys -= guessed
         for k in old:
@@ -1319,6 +1327,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         notes.append(('shaders stored as LZ4 streams of their own (code + control section)' if lz4s[0] else 'shaders stored as DNBC blocks (LZ4 inside the packages)') + ': %d of the %d shaders captured while playing are among them, the same key -- the reading is right%s'
                      % (len(captured & new_keys), len(captured), '' if captured & new_keys else ' only if this is not 0'))
         lay = 'dnbc'
+        read_f.write_text('lz4s\n' if lz4s[0] else 'dnbc\n')
     if lay is None and study.samples:
         lay, line = _calibrate(study.samples)
         notes.append(line)
@@ -1462,7 +1471,7 @@ def _cap_stage(code):
 
 
 def add_nvn_capture(pkg, tb, cap):
-    import re, struct
+    import re, shutil, struct
     smap, facts = tb / 'shader_map.tsv', tb / 'shader_facts.tsv'
     for f in pkg.glob('*_nvncap.bin'): f.unlink()
     if smap.is_file():
@@ -1479,6 +1488,30 @@ def add_nvn_capture(pkg, tb, cap):
     for l in smap.read_text(encoding='utf-8', errors='replace').splitlines():
         c = l.split('\t')
         if len(c) >= 4 and not l.startswith('#'): have.add(c[3])
+    # Zehntausende kleine Dateien sind auf dem Telefon das Langsame (Outlast: ~19000 Paare, ~90 s): das Ergebnis bleibt im
+    # Aufnahme-Ordner liegen und gilt, solange dieselben Dateien (Name, Größe, Zeit) und dieselben Tabellen-Schlüssel da sind
+    import hashlib
+    ent = []
+    with os.scandir(cap) as it:
+        for e in it:
+            if e.name.endswith(('.ctl', '.code')) and e.is_file():
+                stt = e.stat(); ent.append('%s %d %d' % (e.name, stt.st_size, stt.st_mtime_ns))
+    sig = hashlib.sha256(('nvncap-v1\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
+    cdir = cap / '.nvncap_cache'
+    if (cdir / 'sig.txt').is_file() and (cdir / 'sig.txt').read_text().strip() == sig:
+        try:
+            rows = (cdir / 'rows.tsv').read_text(encoding='utf-8')
+            fact_text = (cdir / 'facts.tsv').read_text(encoding='utf-8') if (cdir / 'facts.tsv').is_file() else ''
+            for b in cdir.glob('*_nvncap.bin'):
+                if not _clone(b, pkg / b.name): shutil.copyfile(b, pkg / b.name)
+            if rows:
+                with open(smap, 'a', encoding='utf-8') as f: f.write(rows)
+            if fact_text and facts.is_file():
+                with open(facts, 'a', encoding='utf-8') as f: f.write(fact_text)
+                mine.write_text(''.join(r.split('\t', 1)[0] + '\n' for r in fact_text.splitlines(True)))
+            return rows.count('\n')
+        except OSError:
+            pass
     recs, rows, fact_rows = {}, [], []
     for ctl_path in sorted(cap.glob('*.ctl')):
         key = ctl_path.stem.lower()
@@ -1506,6 +1539,15 @@ def add_nvn_capture(pkg, tb, cap):
     if fact_rows and facts.is_file():
         with open(facts, 'a', encoding='utf-8') as f: f.write(''.join(fact_rows))
         mine.write_text(''.join(r.split('\t', 1)[0] + '\n' for r in fact_rows))
+    try:   # für den nächsten Bau (die Pakete per clonefile: kein zweiter Platz auf dem Telefon)
+        shutil.rmtree(cdir, ignore_errors=True); cdir.mkdir()
+        for name in recs:
+            if not _clone(pkg / name, cdir / name): shutil.copyfile(pkg / name, cdir / name)
+        (cdir / 'rows.tsv').write_text(''.join(rows), encoding='utf-8')
+        (cdir / 'facts.tsv').write_text(''.join(fact_rows), encoding='utf-8')
+        (cdir / 'sig.txt').write_text(sig + '\n')
+    except OSError:
+        shutil.rmtree(cdir, ignore_errors=True)
     return len(rows)
 
 
