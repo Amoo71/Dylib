@@ -812,7 +812,7 @@ def _file_shader_rows(tb):
     smap = tb / 'shader_map.tsv'
     if not smap.is_file(): return -1
     return sum(1 for l in smap.read_text(encoding='utf-8', errors='replace').splitlines()
-               if l and not l.startswith('#') and _CAP_SRC not in l)
+               if l and not l.startswith(('#', 'package\t')) and _CAP_SRC not in l)
 
 
 _UE3_TAG = b'\xc1\x83\x2a\x9e'
