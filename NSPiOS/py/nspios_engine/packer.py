@@ -920,6 +920,75 @@ def _raw_records(d, start=0, final=True, why=None):
     return out, len(d)
 
 
+def _lz4_prefix(d, p, limit):
+    """Ein LZ4-Block ab p, ohne bekanntes Ende: entpackt, bis limit Bytes da sind oder der Strom keinen Sinn mehr ergibt.
+    → (Bytes, sauber bis limit gekommen)"""
+    out, n = bytearray(), len(d)
+    try:
+        while len(out) < limit:
+            t = d[p]; p += 1
+            L = t >> 4
+            if L == 15:
+                while True:
+                    b = d[p]; p += 1; L += b
+                    if b != 255: break
+            if p + L > n: return out, False
+            out += d[p:p + L]; p += L
+            if len(out) >= limit: break
+            if p + 2 > n: return out, False
+            off = d[p] | d[p + 1] << 8; p += 2
+            if not off or off > len(out): return out, False
+            M = t & 15
+            if M == 15:
+                while True:
+                    b = d[p]; p += 1; M += b
+                    if b != 255: break
+            M += 4
+            st = len(out) - off
+            if off >= M: out += out[st:st + M]
+            else:
+                pat = bytes(out[st:])
+                out += (pat * (M // off + 1))[:M]
+    except IndexError:
+        return out, False
+    return out, True
+
+
+def _lz4_shader_records(d, start=0, final=True):
+    """Shader, deren Code und Steuerteil zusammen ein eigener LZ4-Strom sind (Outlast: das Steuerbyte steht direkt vor
+    der Code-Magie, die als Literal beginnt). Ein Fund zählt nur, wenn im Entpackten ein Steuerteil steht, dessen
+    Code-Länge (+0x704) genau bis zu ihm reicht. → ([(Steuerteil, Code)], weiter ab)"""
+    import struct
+    out = []
+    for mg in (_GFX_MAGIC, _CS_MAGIC):
+        a = d.find(mg, max(2, start))
+        while a >= 0:
+            if not final and a > len(d) - (2 << 20): break
+            for tp in (a - 1, a - 2):
+                t = d[tp]
+                L = t >> 4
+                if tp == a - 1 and not 4 <= L < 15: continue
+                if tp == a - 2 and not (L == 15 and d[a - 1] != 255): continue
+                for limit in (0x10000, 0x40000, 0x100000):
+                    body, clean = _lz4_prefix(d, tp, limit)
+                    c, hit = body.find(_CTL_MAGIC, 4), None
+                    while c >= 0 and c + 0x708 <= len(body):
+                        if struct.unpack_from('<I', body, c + 0x704)[0] == c: hit = c; break
+                        c = body.find(_CTL_MAGIC, c + 4)
+                    if hit is not None:
+                        own = struct.unpack_from('<I', body, hit + 0x20)[0]
+                        nctl = own if 0x760 <= own < 0x880 else 0x880
+                        if hit + nctl > len(body) and clean: continue   # Steuerteil noch nicht ganz: weiter entpacken
+                        if hit + nctl <= len(body): out.append((bytes(body[hit:hit + nctl]), bytes(body[:hit])))
+                        break
+                    if not clean: break
+                break
+            a = d.find(mg, a + 4)
+    if not final:
+        return out, max(start, len(d) - (2 << 20))
+    return out, len(d)
+
+
 _DNBC_RE = None
 def _dnbc_records(d, start=0, final=True):
     """UE3-Shader als eigene kleine LZ4-Blöcke (wie upstream shader_split.py ue3_dnbc_shaders): u32 entpackt, u32 gepackt,
@@ -1145,6 +1214,10 @@ class _LayoutStudy:
                        % (name, cc - a, eq, len(nz), nz[-1] if nz else 0, found))
             out.append('  disk control %s: %s' % (name, disk[:0x60].hex()))
         out.append('  real control: %s | +0x6f0: %s' % (ctl[:0x60].hex(), ctl[0x6f0:0x760].hex()))
+        body, clean = _lz4_prefix(d, a - 1, len(code) + len(ctl) + 0x100)
+        out.append('  as an LZ4 stream from the byte before the code: %#x bytes (%s), code %s, control %s'
+                   % (len(body), 'clean' if clean else 'stops', 'equal' if body[:len(code)] == code else 'differs at %#x' % next((i for i in range(min(len(body), len(code))) if body[i] != code[i]), min(len(body), len(code))),
+                      'equal' if body[len(code):len(code) + len(ctl)] == ctl else 'differs (%s)' % body[len(code):len(code) + 0x40].hex()))
         self.lines += out
 
 
@@ -1170,7 +1243,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         except ValueError: lay = None
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
     why, bad, new_keys, opened, notes = [], [], set(), [], []
-    dnbc, guessed = [False], set()
+    dnbc, guessed, lz4s = [False], set(), [False]
     captured = {p.stem for p in cap.glob('*.ctl')} - (set(sk.read_text().split()) if sk.is_file() else set())
 
     def save(recs, from_dnbc=False):
@@ -1182,11 +1255,16 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
             cp.write_bytes(ctl); (cap / (key + '.code')).write_bytes(code); st['new'] += 1
 
     def walk(lay, done):
-        tag = 'dnbc-' + (('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw')
+        tag = 'lz4s-' + (('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw')
         other = (lambda d, pos=0, final=True: _learned_records(d, lay, pos, final)) if lay else \
                 (lambda d, pos=0, final=True: _raw_records(d, pos, final, why))
 
         def extract(d, pos=0, final=True):
+            recs, p1 = _lz4_shader_records(d, pos, final)
+            if recs: lz4s[0] = True
+            if recs or lz4s[0]:
+                dnbc[0] = True   # gleiche Behandlung: nur diese Lesart, frühere Funde aufräumen
+                return recs, p1
             recs, p1 = _dnbc_records(d, pos, final)
             if recs: dnbc[0] = True
             if recs or dnbc[0]: return recs, p1   # das Spiel legt sie als DNBC ab: nur so lesen
@@ -1238,7 +1316,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                 try: (cap / (k + ext)).unlink()
                 except OSError: pass
         if sk.is_file(): sk.write_text('')
-        notes.append('shaders stored as DNBC blocks (LZ4 inside the packages): %d of the %d shaders captured while playing are among them, the same key -- the reading is right%s'
+        notes.append(('shaders stored as LZ4 streams of their own (code + control section)' if lz4s[0] else 'shaders stored as DNBC blocks (LZ4 inside the packages)') + ': %d of the %d shaders captured while playing are among them, the same key -- the reading is right%s'
                      % (len(captured & new_keys), len(captured), '' if captured & new_keys else ' only if this is not 0'))
         lay = 'dnbc'
     if lay is None and study.samples:
