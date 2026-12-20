@@ -230,11 +230,14 @@ jobs:
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             NSPIOS_UPDATE_REPO="${{ github.repository }}" \
             ${CCARGS[@]+"${CCARGS[@]}"} \
+            SWIFT_COMPILATION_MODE=singlefile \
+            OTHER_SWIFT_FLAGS="-Xfrontend -warn-long-function-bodies=500 -Xfrontend -warn-long-expression-type-checking=500" \
             -showBuildTimingSummary \
             build 2>&1 | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
           command -v ccache >/dev/null && ccache -s || true
           # die langsamsten Schritte (für weitere Beschleunigung)
           sed -n '/Build Timing Summary/,$p' build.log | head -25 || true
+          grep -E "warning: (instance method|global function|getter|initializer|closure|expression|static method|function).*took [0-9]+ms" build.log | sort -u | head -20 || true
           test -d build/Build/Products/Release-iphoneos/NSPiOS.app
 
       - name: Build-Log hochladen (bei Fehler)
