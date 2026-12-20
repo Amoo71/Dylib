@@ -1234,6 +1234,8 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
     sk = cap / 'static_keys.txt'
     if done_f.is_file() and not sk.is_file(): done_f.unlink()   # ältere Läufe ohne Schlüsselliste: einmal neu durchsuchen
     done = set(done_f.read_text(encoding='utf-8', errors='replace').splitlines()) if done_f.is_file() else set()
+    if sk.is_file() and any(not (cap / (k + '.ctl')).is_file() for k in sk.read_text().split()):
+        done = set()   # ein gefundener Shader fehlt im Ordner: alles noch einmal lesen, statt mit Lücken weiterzubauen
     read_f = cap / 'reading.txt'   # die einmal bestätigte Lesart (lz4s/dnbc): kein Lernen, kein Neudurchsuchen mehr
     known = read_f.read_text().strip() if read_f.is_file() else ''
     if known and not sk.is_file(): known = ''
@@ -1247,6 +1249,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         except ValueError: lay = None
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
     why, bad, new_keys, opened, notes = [], [], set(), [], []
+    skipped = [False]   # ein Paket wurde als erledigt übersprungen: dann ist dies kein vollständiger Lauf
     dnbc, guessed, lz4s = [known in ('lz4s', 'dnbc')], set(), [known == 'lz4s']
     captured = {p.stem for p in cap.glob('*.ctl')} - (set(sk.read_text().split()) if sk.is_file() else set())
 
@@ -1259,7 +1262,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
             cp.write_bytes(ctl); (cap / (key + '.code')).write_bytes(code); st['new'] += 1
 
     def walk(lay, done):
-        tag = 'lz4s-' + (('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw')
+        tag = 'lz4s2-' + (('L' + hashlib.sha256(json.dumps(lay, sort_keys=True).encode()).hexdigest()[:8]) if lay else 'raw')
         other = (lambda d, pos=0, final=True: _learned_records(d, lay, pos, final)) if lay else \
                 (lambda d, pos=0, final=True: _raw_records(d, pos, final, why))
 
@@ -1283,7 +1286,8 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                     try: size = rfs.stat(pth).st_size
                     except OSError: continue
                     mark = '%s\t%d\t%s' % (rel, size, tag)
-                    if mark in done or size < 64: continue
+                    if mark in done: skipped[0] = True; continue
+                    if size < 64: continue
                     with rfs.open(pth, 'rb') as f:
                         if f.read(4) != _UE3_TAG:
                             if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')):
@@ -1314,8 +1318,9 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                         if ok: done.add(mark)
 
     walk(lay, done)
-    if dnbc[0] and known:   # die Lesart stand schon fest: nur neue Pakete gelesen, nichts aufräumen
-        lay = known
+    if dnbc[0] and (known or skipped[0]):   # Lesart stand schon fest oder nicht alles gelesen: nichts aufräumen
+        lay = known or 'dnbc'
+        if not known: read_f.write_text('lz4s\n' if lz4s[0] else 'dnbc\n')
     elif dnbc[0]:   # DNBC gelesen: was frühere, falsche Lesarten abgelegt hatten, wieder weg
         old = ((set(sk.read_text().split()) if sk.is_file() else set()) | guessed) - (new_keys - guessed) - captured
         new_keys -= guessed
