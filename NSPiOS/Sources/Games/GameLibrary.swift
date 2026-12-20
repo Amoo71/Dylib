@@ -849,6 +849,20 @@ final class GameLibrary: ObservableObject {
         for entry in games where entry.state == .ready {
             captured[entry.titleID] = capturedCount(entry)
         }
+        // Spiele ohne Profil (NVN-Aufnahme beim Spielen): neue Shader → beim Zurückkommen von selbst neu bauen und das
+        // Spiel gleich wieder starten, damit man nicht jedes Mal „Shader aktualisieren“ tippen muss
+        for entry in games where entry.state == .ready && entry.program.isExperimental {
+            let added = newShaders(entry)
+            guard added > 0, !autoFinishing.contains(entry.titleID), !GameBuilder.shared.running,
+                  !JIT.gameNeedsJIT(entry) || JIT.enabled else { continue }
+            autoFinishing.insert(entry.titleID)
+            message = L("\(entry.name): \(added) new shaders, updating …", "\(entry.name): \(added) neue Shader, wird aktualisiert …")
+            await buildAndInstall(entry, final: true)
+            autoFinishing.remove(entry.titleID)
+            if let done = game(entry.titleID), done.state == .ready, UIApplication.shared.applicationState == .active {
+                launch(done)
+            }
+        }
         for entry in games where entry.state == .needsCapture {
             let count = capturedCount(entry)
             captured[entry.titleID] = count
