@@ -104,14 +104,19 @@ jobs:
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
           to() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS hat kein timeout
-          for i in 1 2 3; do
-            command -v xcodegen >/dev/null || to 240 brew install xcodegen || true
+          for i in 1 2; do
+            command -v xcodegen >/dev/null || to 150 brew install xcodegen || true
             command -v xcodegen >/dev/null && break
             echo "brew: Versuch $i ohne xcodegen"; sleep 10
           done
+          if ! command -v xcodegen >/dev/null; then   # brew kaputt/hängt: XcodeGen direkt vom GitHub-Release
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+            echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"; export PATH="$RUNNER_TEMP/xg/xcodegen/bin:$PATH"
+          fi
           command -v xcodegen >/dev/null || { echo "xcodegen fehlt"; exit 1; }
-          command -v ccache >/dev/null || to 240 brew install ccache || echo "ccache nicht installiert (Bau ohne Cache)"
-          command -v ldid >/dev/null || to 180 brew install ldid || true
+          command -v ccache >/dev/null || to 150 brew install ccache || echo "ccache nicht installiert (Bau ohne Cache)"
+          command -v ldid >/dev/null || to 120 brew install ldid || true
 
       # Compiler-Cache für C/C++/ObjC (capstone, SPIRV-Cross, lz4, zstd …): unveränderte Dateien kommen aus dem Cache
       - name: Compiler-Cache laden
