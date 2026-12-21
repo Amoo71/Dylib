@@ -1115,8 +1115,16 @@ def _drop_untranslated(work, iosout, mod):
     aus der Shader-Tabelle nehmen, statt den ganzen Bau scheitern zu lassen, und im Log sagen, warum."""
     cap = os.environ.get('NSPIOS_NVN_CAPTURE')
     sk = Path(cap) / 'static_keys.txt' if cap else None
-    if sk is None or not sk.is_file(): return
-    static = set(sk.read_text().split())
+    static = set(sk.read_text().split()) if sk is not None and sk.is_file() else set()
+    # Auch aufgenommene Shader (/nvn_capture/): der UE3-Scan der Shell rät bei Outlast 2 die Lage des Codebereichs, ein
+    # falsch geratenes Paar übersetzt nicht – das darf nicht den ganzen Bau abbrechen (15 von 9238, „have no library“)
+    capd = set()
+    for m in [m for m in work.rglob('shader_map.tsv') if 'cache' not in m.parts]:
+        for l in m.read_text(encoding='utf-8', errors='replace').splitlines():
+            c = l.split('\t')
+            if len(c) >= 5 and _CAP_SRC in c[4]: capd.add(c[3])
+    if not static and not capd: return
+    static |= capd
     imgs = sorted(iosout.glob('b-*.img'), key=lambda p: p.stat().st_mtime)
     if not imgs: return
     have, slice_only = mod.library_presence(imgs[-1])
@@ -1132,7 +1140,7 @@ def _drop_untranslated(work, iosout, mod):
             keep.append(l)
         if len(keep) != len(lines): m.write_text(''.join(keep), encoding='utf-8')
     if not gone: return
-    mod.say('%d shaders found in the game files were not translated and are left out (%d of them translated; mostly records that only look like shaders)' % (len(gone), len(listed - gone)))
+    mod.say('%d shaders found in the game files or captured were not translated and are left out (%d of them translated; mostly records that only look like shaders)' % (len(gone), len(listed - gone)))
     log = work / 'logs' / 'shaders.log'
     if log.is_file():
         txt = log.read_text(encoding='utf-8', errors='replace').splitlines()
