@@ -455,7 +455,7 @@ final class GameLibrary: ObservableObject {
         } catch {
             entry.state = final && entry.program.needsCapture ? .needsCapture : .failed
             entry.lastError = error.localizedDescription
-            if JIT.needsJIT(entry.lastError) { entry.needsJIT = true }
+            entry.needsJIT = JIT.needsJIT(entry.lastError) ? true : nil
             save(entry)
             errorMessage = error.localizedDescription
         }

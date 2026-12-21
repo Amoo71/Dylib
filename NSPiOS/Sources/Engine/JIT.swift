@@ -103,7 +103,9 @@ enum JIT {
     /// Braucht dieses Spiel JIT? Nur Spiele mit Oodle-komprimierten Shadern: vom Packer gemerkt, aus seiner letzten
     /// Fehlermeldung oder aus seinem Oodle-Scan (cache/oodle/<Titel-ID>/*.json mit genannten Archiven).
     nonisolated static func gameNeedsJIT(_ entry: GameEntry) -> Bool {
-        if entry.needsJIT == true || needsJIT(entry.lastError) { return true }
+        // entry.needsJIT zählt nicht mehr allein: ältere Builds setzten es bei jeder Packer-Meldung mit „Oodle“ darin (die
+        // Info-Zeile „Oodle scan reused … 0 archive(s) named“) – Outlast 2 verlangte dann plötzlich JIT
+        if needsJIT(entry.lastError) { return true }
         return oodleScanNamesArchives(entry.titleID)
     }
 
@@ -122,6 +124,13 @@ enum JIT {
     /// Fehlertext des Packers: braucht das Spiel den Oodle-Decoder (also JIT)?
     nonisolated static func needsJIT(_ error: String?) -> Bool {
         guard let error else { return false }
-        return error.contains("Oodle") || error.contains("gamedec")
+        // Nur die Abbruchzeile ([x] …) zählt, und nur wenn sie den Decoder des Spiels verlangt. Das Packer-Log davor nennt
+        // „Oodle“ auch bei Spielen, die ihn gar nicht brauchen („Oodle scan reused from the cache: 0 archive(s) named“).
+        let lines = error.split(separator: "\n").map(String.init)
+        let fatal = lines.filter { $0.contains("[x]") }
+        return (fatal.isEmpty ? lines : fatal).contains { line in
+            if line.contains("Oodle scan") || line.contains("0 archive(s)") || line.contains("DM_OODLE_UE3") { return false }
+            return line.contains("gamedec") || line.contains("Oodle")
+        }
     }
 }
