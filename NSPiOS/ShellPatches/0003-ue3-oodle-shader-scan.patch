@@ -2,7 +2,7 @@ diff --git a/dm/host/hle_oodle.c b/dm/host/hle_oodle.c
 index 6c34135..961b95d 100644
 --- a/dm/host/hle_oodle.c
 +++ b/dm/host/hle_oodle.c
-@@ -267,7 +267,219 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
+@@ -267,7 +267,235 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
  
  static uint32_t rd32(FILE *f) { uint32_t v = 0; if (fread(&v, 4, 1, f) != 1) die("DM_OODLE_JOB: the job file ends early"); return v; }
  
@@ -21,6 +21,7 @@ index 6c34135..961b95d 100644
 +typedef struct {
 +    const char *dir; uint8_t *buf, *comp, *scratch; size_t len, from, comp_cap, scratch_n; int have_dec, nodec;
 +    uint32_t pk, pk_oodle, pk_lz4, found, written, lost, failed, zlib_mixed; uint64_t raw;
++    uint32_t rule_found[3], rule_known[3];   // NSPiOS: code area right before / after / a few bytes before the control section; known = already captured while playing
 +} u3_ctx;
 +// LZ4 block format (Outlast 2's UE3 chunks: appUncompressMemoryLZ4), decoded here, no decoder of the game needed. Returns the bytes written, -1 when the block is not LZ4.
 +static int64_t u3_lz4(const uint8_t *s, size_t sl, uint8_t *d, size_t dl) {
@@ -43,13 +44,14 @@ index 6c34135..961b95d 100644
 +}
 +static uint32_t u3_rd(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 +static const uint8_t U3_TAG[4] = {0xc1, 0x83, 0x2a, 0x9e}, U3_CTL[4] = {0x34, 0x12, 0x76, 0x98}, U3_GFX[4] = {0x78, 0x56, 0x34, 0x12}, U3_CS[4] = {0x79, 0x56, 0x34, 0x12};
-+static void u3_save(u3_ctx *x, const uint8_t *ctl, const uint8_t *code, uint32_t ncode) {
++static void u3_save(u3_ctx *x, const uint8_t *ctl, const uint8_t *code, uint32_t ncode, int rule) {
 +    struct { uint64_t data; const void *control; } sd = {(uint64_t)(uintptr_t)code, ctl};
 +    uint32_t nctl, nc; nvn_ctl_lens(ctl, &nctl, &nc);
 +    uint8_t k[8]; if (nc != ncode || !nvn_shader_key(&sd, k)) return;
-+    x->found++;
++    x->found++; x->rule_found[rule]++;
 +    char p[1200]; int n = snprintf(p, sizeof p, "%s/%02x%02x%02x%02x%02x%02x%02x%02x.ctl", x->dir, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7]);
-+    if (n <= 0 || n >= (int)sizeof p || !access(p, F_OK)) return;
++    if (n <= 0 || n >= (int)sizeof p) return;
++    if (!access(p, F_OK)) { x->rule_known[rule]++; return; }
 +    FILE *f = fopen(p, "wb"); if (!f) return;
 +    fwrite(ctl, 1, nctl, f); fclose(f);
 +    memcpy(p + n - 3, "code", 5);
@@ -71,12 +73,24 @@ index 6c34135..961b95d 100644
 +            if (!zero && nc == rep && own >= 0x760 && own <= nc && nk == ncode) {
 +                size_t a = c + nc;
 +                if (a + nk > len) { if (!final && a + nk - c < U3_CARRY) return c; x->lost++; }
-+                else if (!memcmp(d + a, U3_GFX, 4) || !memcmp(d + a, U3_CS, 4)) u3_save(x, d + c, d + a, nk);
++                else if (!memcmp(d + a, U3_GFX, 4) || !memcmp(d + a, U3_CS, 4)) u3_save(x, d + c, d + a, nk, 1);
 +                c += 4; continue;
 +            }
 +        }
-+        if (ncode <= c && (!memcmp(d + c - ncode, U3_GFX, 4) || !memcmp(d + c - ncode, U3_CS, 4))) u3_save(x, d + c, d + c - ncode, ncode);
-+        else if (ncode > c) x->lost++;
++        if (ncode <= c && (!memcmp(d + c - ncode, U3_GFX, 4) || !memcmp(d + c - ncode, U3_CS, 4))) { u3_save(x, d + c, d + c - ncode, ncode, 0); c += 4; continue; }
++        // NSPiOS: other layouts (Outlast 2: 12886 control sections, 8 with their code right before): the code area a little after the control section, or a few bytes before it.
++        // A wrong pair only makes a key no game draw asks for; rule_known (keys already captured while playing) shows which layout is the game's.
++        uint32_t nctl, nc; nvn_ctl_lens(d + c, &nctl, &nc); int got = 0;
++        for (uint32_t g = 0; g <= 256 && !got; g += 4) {
++            size_t a = c + nctl + g;
++            if (a + 4 > len) { if (!final && a + ncode - c < U3_CARRY) return c; break; }
++            if (memcmp(d + a, U3_GFX, 4) && memcmp(d + a, U3_CS, 4)) continue;
++            if (a + ncode > len) { if (!final && a + ncode - c < U3_CARRY) return c; break; }
++            u3_save(x, d + c, d + a, ncode, 1); got = 1;
++        }
++        for (uint32_t g = 4; g <= 256 && !got; g += 4)
++            if ((size_t)ncode + g <= c && (!memcmp(d + c - g - ncode, U3_GFX, 4) || !memcmp(d + c - g - ncode, U3_CS, 4))) { u3_save(x, d + c, d + c - g - ncode, ncode, 2); got = 1; }
++        if (!got) x->lost++;
 +        c += 4;
 +    }
 +    return c < len ? c : len;
@@ -179,7 +193,7 @@ index 6c34135..961b95d 100644
 +    const char *dir = getenv("DM_OODLE_UE3"), *rom = getenv("DM_ROMFS");
 +    if (!dir || !*dir) return;
 +    if (!rom) { LOG("[RED] DM_OODLE_UE3: DM_ROMFS is not set"); return; }
-+    char mark[1200]; snprintf(mark, sizeof mark, "%s/ue3_scan.txt", dir);
++    char mark[1200]; snprintf(mark, sizeof mark, "%s/ue3_scan2.txt", dir);   // 2: with the layouts after / beside the control section (a scan by an older shell runs again)
 +    if (!access(mark, F_OK)) return;
 +    mkdir(dir, 0777);
 +    u3_ctx x = {.dir = dir, .scratch_n = 16u << 20};
@@ -212,6 +226,8 @@ index 6c34135..961b95d 100644
 +    double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1e6;
 +    LOG("DM_OODLE_UE3: %u packages decoded with the game's decoder and %u LZ4 packages by the shell (%.0f MB) in %.1f s: %u shader records, %u new saved to %s (%u without their code area, %u blocks failed, %u zlib blocks among them left out)",
 +        x.pk_oodle, x.pk_lz4, x.raw / 1048576.0, s, x.found, x.written, dir, x.lost, x.failed, x.zlib_mixed);
++    LOG("DM_OODLE_UE3: code area right before the control section %u (%u already captured), after it %u (%u), a few bytes before it %u (%u)",
++        x.rule_found[0], x.rule_known[0], x.rule_found[1], x.rule_known[1], x.rule_found[2], x.rule_known[2]);
 +    FILE *f = fopen(mark, "w");
 +    if (f) { fprintf(f, "lz4 %u\npackages %u\nmegabytes %.0f\nseconds %.1f\nrecords %u\nsaved %u\nlost %u\nfailed %u\n", x.pk_lz4, x.pk_oodle, x.raw / 1048576.0, s, x.found, x.written, x.lost, x.failed); fclose(f); }
 +    free(x.buf); free(x.scratch); free(x.comp);
