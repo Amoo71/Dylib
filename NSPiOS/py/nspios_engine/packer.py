@@ -820,6 +820,8 @@ def _nro_hooks(mod):
                     mod.say('c1_full.tsv / cb_extent.tsv missing: translating in full once so they are written')
             except Exception:
                 pass
+            try: _stale_library(Path(work), Path(iosout), mod)
+            except Exception as e: mod.warn('shader library not checked against the shader map (%s)' % e)
             r = orig_translate(pkg, work, xlate, iosout, *a, **k)
             try: _drop_untranslated(Path(work), Path(iosout), mod)
             except Exception as e: mod.warn('untranslated found shaders not checked (%s)' % e)
@@ -1110,6 +1112,30 @@ def _ue3_stream(f, size):
         i = f.tell()
 
 
+def _map_keys(work):
+    keys = set()
+    for m in [m for m in work.rglob('shader_map.tsv') if 'cache' not in m.parts]:
+        for l in m.read_text(encoding='utf-8', errors='replace').splitlines():
+            c = l.split('\t')
+            if len(c) >= 4 and not l.startswith('#'): keys.add(c[3])
+    return keys
+
+
+def _stale_library(work, iosout, mod):
+    """nxn_pack hält die Übersetzung für erledigt, sobald b-<Kette>.img im Arbeitsordner liegt – auch wenn die Shader-Tabelle
+    inzwischen neue Shader nennt (Outlast 2: „already there“, 28 ohne Bibliothek, Bau abgebrochen). Fehlen der Bibliothek
+    Schlüssel, die nicht schon einmal unübersetzbar waren, kommt sie weg: dann Cache-Suche oder Übersetzen wie sonst."""
+    imgs = sorted(iosout.glob('b-*.img'), key=lambda p: p.stat().st_mtime) if iosout.is_dir() else []
+    if not imgs: return
+    have, slice_only = mod.library_presence(imgs[-1])
+    bad_f = work / 'nspios_untranslated.txt'
+    bad = set(bad_f.read_text().split()) if bad_f.is_file() else set()
+    short = _map_keys(work) - set(have) - set(slice_only) - bad
+    if not short: return
+    for p in imgs: p.unlink()
+    mod.say('the shader library here lacks %d shaders of the shader map: translating again' % len(short))
+
+
 def _drop_untranslated(work, iosout, mod):
     """Shader aus den Spieldateien (rescue_raw_shaders, in static_keys.txt), die der Übersetzer nicht übersetzte:
     aus der Shader-Tabelle nehmen, statt den ganzen Bau scheitern zu lassen, und im Log sagen, warum."""
@@ -1140,6 +1166,11 @@ def _drop_untranslated(work, iosout, mod):
             keep.append(l)
         if len(keep) != len(lines): m.write_text(''.join(keep), encoding='utf-8')
     if not gone: return
+    try:   # beim nächsten Bau kein Grund, die Bibliothek ihretwegen neu zu machen (_stale_library)
+        bad_f = work / 'nspios_untranslated.txt'
+        old = set(bad_f.read_text().split()) if bad_f.is_file() else set()
+        bad_f.write_text(''.join(k + '\n' for k in sorted(old | gone)))
+    except OSError: pass
     mod.say('%d shaders found in the game files or captured were not translated and are left out (%d of them translated; mostly records that only look like shaders)' % (len(gone), len(listed - gone)))
     log = work / 'logs' / 'shaders.log'
     if log.is_file():
