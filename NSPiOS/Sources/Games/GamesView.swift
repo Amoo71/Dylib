@@ -710,6 +710,17 @@ struct GameLogSheet: View {
         if let env = try? String(contentsOf: docs.appendingPathComponent("env.txt"), encoding: .utf8) {
             header += "env.txt:\n\(env)\n"
         }
+        // Ergebnis des einmaligen Shader-Scans der Shell (nvncap/ue3_scan*.txt): steht nur dort, wenn das Log des Laufs
+        // schon überschrieben ist – und erklärt, warum ein späterer Start nicht mehr scannt
+        let capDir = docs.appendingPathComponent("nvncap")
+        let marks = ((try? FileManager.default.contentsOfDirectory(atPath: capDir.path)) ?? [])
+            .filter { $0.hasPrefix("ue3_scan") && $0.hasSuffix(".txt") }.sorted()
+        for name in marks {
+            let url = capDir.appendingPathComponent(name)
+            let when = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date).map { "\($0)" } ?? "?"
+            let body = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            header += "nvncap/\(name) (\(when)): " + body.split(separator: "\n").joined(separator: ", ") + "\n"
+        }
         // Verlustfrei-tolerant lesen: die Shell schreibt mitunter Bytes aus dem Spielcode ins Log (Oodle-Scan); strenges UTF-8
         // ließ dann die ganze Datei als „fehlt“ erscheinen
         let logURL = docs.appendingPathComponent("log.txt"), prevURL = docs.appendingPathComponent("log.prev.txt")
