@@ -255,9 +255,10 @@ final class GameBuilder: ObservableObject {
     nonisolated static func findPrograms(in folder: URL) -> [GameProgram] {
         let fm = FileManager.default
         guard let children = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
-        let dirs = Dictionary(uniqueKeysWithValues: children
+        // „ExeFS“ neben „exefs“ (aus der Dateien-App) ist möglich: der erste gilt, statt abzustürzen
+        let dirs = Dictionary(children
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
-            .map { ($0.lastPathComponent.lowercased(), $0) })
+            .map { ($0.lastPathComponent.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
 
         let marker = folder.appendingPathComponent(PackageReader.versionMarker)
         let version = (try? String(contentsOf: marker, encoding: .utf8))
@@ -345,7 +346,13 @@ final class GameBuilder: ObservableObject {
         let dir = Self.packerPath.appendingPathComponent("dm/games/\(titleID)", isDirectory: true)
         if FileManager.default.fileExists(atPath: dir.appendingPathComponent("game.tsv").path) { return }
         progress = L("Downloading game profile …", "Lade Spielprofil …")
-        try await downloadFolder("dm/games/\(titleID)", to: dir)
+        // Erst vollständig daneben laden: ein halb geladenes Profil (Verbindung weg) galt sonst für immer als vorhanden
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("nspios-profile-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try await downloadFolder("dm/games/\(titleID)", to: temp)
+        try FileManager.default.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: dir)
+        try FileManager.default.moveItem(at: temp, to: dir)
         guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("game.tsv").path) else {
             throw GameBuilderError.pack(L("No nxnative profile for \(titleID).", "Kein nxnative-Profil für \(titleID)."))
         }
@@ -367,7 +374,10 @@ final class GameBuilder: ObservableObject {
             if item.type == "dir" {
                 try await downloadFolder("\(path)/\(item.name)", to: dir.appendingPathComponent(item.name, isDirectory: true))
             } else if item.type == "file", let link = item.download_url, let url = URL(string: link) {
-                let (temp, _) = try await URLSession.shared.download(from: url)
+                let (temp, reply) = try await URLSession.shared.download(from: url)
+                if let http = reply as? HTTPURLResponse, http.statusCode != 200 {
+                    throw GameBuilderError.pack(L("Profile download failed (HTTP \(http.statusCode)).", "Profil-Download fehlgeschlagen (HTTP \(http.statusCode))."))
+                }
                 let target = dir.appendingPathComponent(item.name)
                 try? fm.removeItem(at: target)
                 try fm.moveItem(at: temp, to: target)

@@ -72,6 +72,7 @@ final class GameLibrary: ObservableObject {
     @Published var errorMessage: String?
 
     private var autoFinishing = Set<String>()
+    private var autoFinishFailed: [String: Int] = [:]
 
     nonisolated static let cleanAfterBuildKey = "gamesCleanAfterBuild"
     nonisolated static let deleteSourceNCAKey = "gamesDeleteSourceNCAs"
@@ -114,6 +115,7 @@ final class GameLibrary: ObservableObject {
         games = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
             guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
+            if !buildActive { recoverInstall(entry) }
             // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
             // (load() läuft auch bei jedem Öffnen der App und im Spiele-Tab: ein laufender Bau ist NICHT unterbrochen)
             if entry.state == .building || entry.state == .buildingFinal, !buildActive {
@@ -223,7 +225,10 @@ final class GameLibrary: ObservableObject {
     /// Neues Spiel: Aufnahme-App (ohne Shader) bauen und installieren.
     func add(_ program: GameProgram) async {
         activeBuilds.insert(program.titleID)
-        defer { activeBuilds.remove(program.titleID) }
+        defer {
+            activeBuilds.remove(program.titleID)
+            runQueuedRebuild()   // auch wenn schon die Analyse scheitert, geht es mit dem nächsten Spiel weiter
+        }
         var entry = game(program.titleID) ?? GameEntry(
             titleID: program.titleID, name: program.name,
             exefsPath: program.exefs.path, romfsPath: program.romfs.path,
@@ -323,7 +328,7 @@ final class GameLibrary: ObservableObject {
     /// Neu bauen, sobald kein Build läuft (DLC hinzugefügt).
     func scheduleRebuild(_ tid: String) {
         guard let entry = game(tid) else { return }
-        if GameBuilder.shared.running || entry.state == .building || entry.state == .buildingFinal {
+        if buildActive || jobRunning || entry.state == .building || entry.state == .buildingFinal {
             if !rebuildQueued.contains(tid) { rebuildQueued.append(tid) }
             return
         }
@@ -381,7 +386,7 @@ final class GameLibrary: ObservableObject {
     }
 
     private func runQueuedRebuild() {
-        if GameBuilder.shared.running || jobRunning { return }
+        if buildActive || jobRunning { return }
         if !pendingJobs.isEmpty {
             let job = pendingJobs.removeFirst()
             jobRunning = true
@@ -417,6 +422,12 @@ final class GameLibrary: ObservableObject {
             JIT.request(rebuild: start.titleID)
             return
         }
+        // Läuft schon ein anderer Bau, stellt sich dieser an, statt mit „Es läuft schon ein Build“ zu scheitern
+        if GameBuilder.shared.running || activeBuilds.contains(where: { $0 != start.titleID }) {
+            save(start)   // die Warteschlange nimmt den gespeicherten Stand
+            if !rebuildQueued.contains(start.titleID) { rebuildQueued.append(start.titleID) }
+            return
+        }
         activeBuilds.insert(start.titleID)
         defer {
             activeBuilds.remove(start.titleID)
@@ -426,9 +437,11 @@ final class GameLibrary: ObservableObject {
         entry.state = final ? .buildingFinal : .building
         entry.lastError = nil
         save(entry)
+        // Mit welchen Shadern gebaut wird: was das Spiel während des Baus noch aufnimmt, bleibt als „neu“ stehen
+        let atStart = await capturedNames(entry, live: true)
         do {
             let capture = final && entry.program.needsCapture ? try keepCapture(entry) : nil
-            let nvnCapture = entry.program.isExperimental ? keepNVNCapture(entry) : nil
+            let nvnCapture = entry.program.isExperimental ? await keepNVNCapture(entry) : nil
             let program = try sources(entry)
             // Mods: romfs-Ebenen und Code-Patches (60 fps, Fixes) fließen vor dem Packen ein
             let modded = try await ModStore.applyForBuild(program)
@@ -440,11 +453,13 @@ final class GameLibrary: ObservableObject {
             try install(app, entry: entry)
             entry.state = final ? .ready : .needsCapture
             UserDefaults.standard.removeObject(forKey: "autoResume-\(entry.titleID)")
-            entry.builtShaders = final ? capturedCount(entry) : nil
+            entry.builtShaders = final ? atStart.intersection(await capturedNames(entry, live: true))
+                .union(await capturedNames(entry, live: false)).count : nil   // gesichert: auch, was der Packer selbst fand
             entry.packerTag = GameBuilder.shellTag
             entry.builtShell = entry.program.isExperimental ? (GameBuilder.ownShell?.file ?? GameBuilder.shellFile) : GameBuilder.shellFile
             entry.builtAt = Date()
             save(entry)
+            captured[entry.titleID] = await capturedNames(entry, live: true).count
             try writeEnvironment(entry)
             message = final
                 ? L("\(entry.name) is ready", "\(entry.name) ist bereit")
@@ -453,7 +468,11 @@ final class GameLibrary: ObservableObject {
                 await cleanUp(entry, deleteNCAs: final && UserDefaults.standard.bool(forKey: Self.deleteSourceNCAKey))
             }
         } catch {
-            entry.state = final && entry.program.needsCapture ? .needsCapture : .failed
+            if start.state == .ready, installedApp(entry) != nil {
+                entry.state = .ready   // Neubau gescheitert, das bisherige Spiel ist noch da und läuft
+            } else {
+                entry.state = final && entry.program.needsCapture ? .needsCapture : .failed
+            }
             entry.lastError = error.localizedDescription
             entry.needsJIT = JIT.needsJIT(entry.lastError) ? true : nil
             save(entry)
@@ -476,18 +495,21 @@ final class GameLibrary: ObservableObject {
         return false
     }
 
-    private func keepNVNCapture(_ entry: GameEntry) -> URL? {
+    private func keepNVNCapture(_ entry: GameEntry) async -> URL? {
         let keep = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("nvncap", isDirectory: true)
-        let fm = FileManager.default
-        if let docs = documents(entry),
-           let files = try? fm.contentsOfDirectory(at: docs.appendingPathComponent("nvncap", isDirectory: true), includingPropertiesForKeys: nil) {
-            try? fm.createDirectory(at: keep, withIntermediateDirectories: true)
-            for file in files where file.pathExtension == "ctl" || file.pathExtension == "code" {
-                let target = keep.appendingPathComponent(file.lastPathComponent)
-                if !fm.fileExists(atPath: target.path) { try? fm.copyItem(at: file, to: target) }
+        let live = documents(entry)?.appendingPathComponent("nvncap", isDirectory: true)
+        // Zehntausende kleine Dateien: im Hintergrund, sonst steht die Oberfläche
+        return await Task.detached(priority: .userInitiated) { () -> URL? in
+            let fm = FileManager.default
+            if let live, let files = try? fm.contentsOfDirectory(atPath: live.path) {
+                try? fm.createDirectory(at: keep, withIntermediateDirectories: true)
+                let have = Set((try? fm.contentsOfDirectory(atPath: keep.path)) ?? [])
+                for name in files where (name.hasSuffix(".ctl") || name.hasSuffix(".code")) && !have.contains(name) {
+                    try? fm.copyItem(at: live.appendingPathComponent(name), to: keep.appendingPathComponent(name))
+                }
             }
-        }
-        return fm.fileExists(atPath: keep.path) ? keep : nil
+            return fm.fileExists(atPath: keep.path) ? keep : nil
+        }.value
     }
 
     /// Sichert die Aufnahme in NSPiOS (für schnelle Neubauten ohne erneutes Aufnehmen).
@@ -529,9 +551,34 @@ final class GameLibrary: ObservableObject {
         try writeLiveContainerInfo(in: app, previous: previous, entry: entry,
                                    bundleID: plist["CFBundleIdentifier"] as? String)
 
-        if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-        try fm.moveItem(at: app, to: target)
+        // Das installierte Spiel erst löschen, wenn das neue liegt: sein RomFS kann die einzige Kopie der Spieldaten sein
+        let backup = Self.backupURL(target)
+        if fm.fileExists(atPath: target.path) {
+            try? fm.removeItem(at: backup)
+            try fm.moveItem(at: target, to: backup)
+        }
+        do {
+            try fm.moveItem(at: app, to: target)
+        } catch {
+            if fm.fileExists(atPath: backup.path) {
+                try? fm.removeItem(at: target)
+                try? fm.moveItem(at: backup, to: target)
+            }
+            throw error
+        }
+        try? fm.removeItem(at: backup)
         Self.resetShaderPrep(target: target, entry: entry)
+    }
+
+    private static func backupURL(_ target: URL) -> URL { target.appendingPathExtension("old") }
+
+    /// NSPiOS mitten im Austausch beendet: das alte Spiel zurückholen bzw. den Rest löschen.
+    private func recoverInstall(_ entry: GameEntry) {
+        guard let apps = LiveContainer.applicationsDir else { return }
+        let fm = FileManager.default
+        let target = apps.appendingPathComponent(entry.bundleName, isDirectory: true), backup = Self.backupURL(target)
+        guard fm.fileExists(atPath: backup.path) else { return }
+        if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: backup) } else { try? fm.moveItem(at: backup, to: target) }
     }
 
     /// Neues Paket → beim nächsten Spielstart die Shader-Vorbereitung wieder zeigen. Die Shell merkt sich „fertig“ in
@@ -944,18 +991,21 @@ final class GameLibrary: ObservableObject {
         }
         for entry in games { repairLiveContainerInfo(entry) }
         for entry in games where entry.state == .ready {
-            captured[entry.titleID] = capturedCount(entry)
+            captured[entry.titleID] = await capturedNames(entry, live: true).count
         }
         for entry in games where entry.state == .needsCapture {
-            let count = capturedCount(entry)
+            let count = await capturedNames(entry, live: true).count
             captured[entry.titleID] = count
             // Aufnahme vollständig → automatisch fertig bauen
             if entry.expectedShaders > 0, count >= Self.autoFinishThreshold(entry.expectedShaders),
-               !autoFinishing.contains(entry.titleID),
+               game(entry.titleID)?.state == .needsCapture, !buildActive,
+               !autoFinishing.contains(entry.titleID), autoFinishFailed[entry.titleID] != count,
                !GameBuilder.shared.running, !JIT.gameNeedsJIT(entry) || JIT.enabled {
                 autoFinishing.insert(entry.titleID)
                 await buildAndInstall(entry, final: true)
                 autoFinishing.remove(entry.titleID)
+                // Gescheitert: mit derselben Aufnahme nicht bei jedem Öffnen von NSPiOS noch einmal
+                autoFinishFailed[entry.titleID] = game(entry.titleID)?.state == .needsCapture ? count : nil
             }
         }
     }
@@ -969,22 +1019,35 @@ final class GameLibrary: ObservableObject {
     /// Neu aufgenommene Shader seit dem letzten Fertigbau (für „Shader aktualisieren“).
     func newShaders(_ entry: GameEntry) -> Int {
         guard entry.state == .ready, let built = entry.builtShaders else { return 0 }
-        return max(0, capturedCount(entry) - built)
+        return max(0, (captured[entry.titleID] ?? 0) - built)   // refresh() zählt; das Menü wird oft neu gezeichnet
     }
 
     func capturedCount(_ entry: GameEntry) -> Int {
-        guard let docs = documents(entry) else { return 0 }
-        let live = (try? FileManager.default.contentsOfDirectory(atPath: docs.appendingPathComponent("vkcap").path)) ?? []
-        let kept = (try? FileManager.default.contentsOfDirectory(
-            atPath: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("vkcap").path)) ?? []
-        var count = Set((live + kept).filter { $0.hasSuffix(".spv") }).count
-        if entry.program.isExperimental {   // beim Spielen gespeicherte NVN-Shader (nvncap)
-            let nLive = (try? FileManager.default.contentsOfDirectory(atPath: docs.appendingPathComponent("nvncap").path)) ?? []
-            let nKept = (try? FileManager.default.contentsOfDirectory(
-                atPath: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("nvncap").path)) ?? []
-            count += Set((nLive + nKept).filter { $0.hasSuffix(".ctl") }).count
+        Self.captureNames(docs: documents(entry), titleID: entry.titleID, experimental: entry.program.isExperimental, live: true).count
+    }
+
+    /// Aufgenommene Shader (Dateinamen): in NSPiOS gesichert und – mit `live` – im Documents-Ordner des Spiels.
+    /// Im Hintergrund gelesen, damit die Oberfläche nicht steht (Outlast: über 40.000 Dateinamen).
+    private func capturedNames(_ entry: GameEntry, live: Bool) async -> Set<String> {
+        let docs = documents(entry), tid = entry.titleID, experimental = entry.program.isExperimental
+        return await Task.detached(priority: .userInitiated) {
+            Self.captureNames(docs: docs, titleID: tid, experimental: experimental, live: live)
+        }.value
+    }
+
+    nonisolated private static func captureNames(docs: URL?, titleID: String, experimental: Bool, live: Bool) -> Set<String> {
+        guard let docs else { return [] }
+        let fm = FileManager.default
+        let game = GameBuilder.gamesRoot.appendingPathComponent(titleID)
+        var names = Set<String>()
+        for (folder, ext) in experimental ? [("vkcap", ".spv"), ("nvncap", ".ctl")] : [("vkcap", ".spv")] {   // nvncap: beim Spielen gespeicherte NVN-Shader
+            for dir in live ? [docs, game] : [game] {
+                for name in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent(folder).path)) ?? [] where name.hasSuffix(ext) {
+                    names.insert(name)
+                }
+            }
         }
-        return count
+        return names
     }
 
     // MARK: - Starten / Löschen
@@ -1012,6 +1075,10 @@ final class GameLibrary: ObservableObject {
     }
 
     func delete(_ entry: GameEntry, keepSaves: Bool) {
+        guard !activeBuilds.contains(entry.titleID) else {   // sonst legt der laufende Bau das Spiel wieder an
+            errorMessage = L("\(entry.name) is being built – cancel the build first.", "\(entry.name) wird gerade gebaut – brich zuerst den Bau ab.")
+            return
+        }
         let fm = FileManager.default
         if !keepSaves, let docs = documents(entry) {
             try? fm.removeItem(at: docs.deletingLastPathComponent())

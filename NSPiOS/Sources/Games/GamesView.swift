@@ -337,6 +337,13 @@ private struct GameCard: View {
                         .font(.caption)
                         .foregroundStyle(Theme.accent)
                 }
+                if game.lastError != nil {   // letzter Neubau gescheitert, die installierte Version läuft weiter
+                    Label(L("Last rebuild failed – this is the previous build (see Logs)", "Letzter Neubau gescheitert – es läuft der vorige Stand (siehe Logs)"),
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                }
             }
         case .failed:
             Text(game.lastError ?? L("Build failed", "Build fehlgeschlagen"))
