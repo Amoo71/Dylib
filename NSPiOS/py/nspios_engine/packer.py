@@ -1130,7 +1130,9 @@ def _stale_library(work, iosout, mod):
     dirs = [iosout, work / 'shader' / 'cache']
     imgs = sorted((p for d in dirs if d.is_dir() for p in d.glob('b-*.img')), key=lambda p: p.stat().st_mtime)
     if not imgs: return
-    have, slice_only = mod.library_presence(imgs[-1])
+    # geprüft wird die Bibliothek, die ins Paket geht (build/ios); nur ohne sie die im Shader-Cache
+    ship = [p for p in imgs if p.parent == iosout]
+    have, slice_only = mod.library_presence((ship or imgs)[-1])
     bad_f = work / 'nspios_untranslated.txt'
     bad = set(bad_f.read_text().split()) if bad_f.is_file() else set()
     short = _map_keys(work) - set(have) - set(slice_only) - bad
