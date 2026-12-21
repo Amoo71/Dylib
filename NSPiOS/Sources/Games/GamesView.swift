@@ -157,10 +157,14 @@ struct GamesView: View {
             }
             .disabled(builder.running || library.capturedCount(game) == 0)
         }
-        if game.state == .ready, library.newShaders(game) > 0 {
+        if game.state == .ready, library.newShaders(game) > 0 || library.shellOutdated(game) {
             Button { Task { await library.buildAndInstall(game, final: true) } } label: {
-                Label(L("Update shaders (+\(library.newShaders(game)))", "Shader aktualisieren (+\(library.newShaders(game)))"),
-                      systemImage: "sparkles")
+                if library.newShaders(game) > 0 {
+                    Label(L("Update shaders (+\(library.newShaders(game)))", "Shader aktualisieren (+\(library.newShaders(game)))"),
+                          systemImage: "sparkles")
+                } else {
+                    Label(L("Update game shell", "Spiel-Shell aktualisieren"), systemImage: "sparkles")
+                }
             }
             .disabled(builder.running)
         }
@@ -227,7 +231,12 @@ private struct GameCard: View {
                         .foregroundStyle(.secondary)
                 }
                 status
-                if game.state == .ready, game.packerTag != GameBuilder.shellTag {
+                if GameLibrary.shared.shellOutdated(game) {
+                    Label(L("New game shell – hold › Update game shell", "Neue Spiel-Shell – halten › Spiel-Shell aktualisieren"),
+                          systemImage: "arrow.up.circle")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.accent)
+                } else if game.state == .ready, game.packerTag != GameBuilder.shellTag {
                     Label(L("New nxnative \(GameBuilder.shellTag) – hold › Rebuild", "Neues nxnative \(GameBuilder.shellTag) – halten › Neu bauen"),
                           systemImage: "arrow.up.circle")
                         .font(.caption2)

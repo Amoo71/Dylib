@@ -50,6 +50,8 @@ struct GameEntry: Codable, Identifiable, Hashable {
     var engine: String?
     /// Braucht den Oodle-Decoder des Spiels (also JIT über StikDebug) – vom Packer erkannt.
     var needsJIT: Bool?
+    /// Shell-Datei, mit der die installierte Version gebaut wurde (eigene Shell bei Spielen ohne Profil).
+    var builtShell: String?
 
     var id: String { titleID }
     var bundleName: String { "NSPiOS-\(titleID).app" }
@@ -440,6 +442,7 @@ final class GameLibrary: ObservableObject {
             UserDefaults.standard.removeObject(forKey: "autoResume-\(entry.titleID)")
             entry.builtShaders = final ? capturedCount(entry) : nil
             entry.packerTag = GameBuilder.shellTag
+            entry.builtShell = entry.program.isExperimental ? (GameBuilder.ownShell?.file ?? GameBuilder.shellFile) : GameBuilder.shellFile
             entry.builtAt = Date()
             save(entry)
             try writeEnvironment(entry)
@@ -1041,6 +1044,12 @@ final class GameLibrary: ObservableObject {
         entry.version = program.version
         save(entry)
         await buildAndInstall(entry, final: !entry.program.needsCapture || capturedCount(entry) > 0)
+    }
+
+    /// Spiel ohne Profil, gebaut mit einer älteren eigenen Shell: „Shell aktualisieren“ (Neubau mit Caches, ohne neu zu entpacken).
+    func shellOutdated(_ entry: GameEntry) -> Bool {
+        guard entry.state == .ready, entry.program.isExperimental, let own = GameBuilder.ownShell?.file else { return false }
+        return entry.builtShell != own
     }
 
     var needsRebuildForShell: [String] {
