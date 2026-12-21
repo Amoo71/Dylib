@@ -154,6 +154,15 @@ jobs:
             fi
           fi
           URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"
+          if ! curl -fsSL -o /dev/null "$URL"; then
+            # Bau gescheitert (z. B. Intel-Runner: Swift-Typprüfung bricht ab, anderes SDK = anderer Schlüssel): die zuletzt
+            # erfolgreich gebaute Shell nehmen statt gar keiner – sonst lässt NSPiOS Spiele ohne Profil nicht mehr bauen
+            PREV=$(gh api "repos/$REPO/releases?per_page=100" --jq '[.[]|select(.tag_name|startswith("nspios-shell-"))]|sort_by(.created_at)|last|.tag_name' 2>/dev/null || true)
+            if [ -n "$PREV" ] && [ "$PREV" != "null" ]; then
+              echo "::warning::eigene Shell $NAME fehlt – nehme die letzte gebaute: $PREV"
+              NAME="$PREV"; URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"
+            fi
+          fi
           if curl -fsSL -o own-shell.zip "$URL"; then
             SHA=$(shasum -a 256 own-shell.zip | cut -d' ' -f1); rm -f own-shell.zip
             python3 - "$NAME.zip" "$URL" "$SHA" <<'PY'
