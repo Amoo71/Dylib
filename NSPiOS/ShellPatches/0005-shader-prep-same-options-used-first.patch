@@ -1,5 +1,5 @@
 diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
-index 89f41fe..1d16139 100644
+index 89f41fe..7d8fdbf 100644
 --- a/dm/ios/Sources/dm_shader_prep.m
 +++ b/dm/ios/Sources/dm_shader_prep.m
 @@ -129,6 +129,89 @@ static NSString *text_of(DmSrc *s) {
@@ -81,8 +81,8 @@ index 89f41fe..1d16139 100644
 +                if (!compile_one(dev, src[i], &why) && nb++ < 5) pl([NSString stringWithFormat:@"[RED] NSPiOS: background shader %@: %@", src[i].name, why]);
 +                double el = CFAbsoluteTimeGetCurrent() - a; NSProcessInfoThermalState th = NSProcessInfo.processInfo.thermalState;
 +                if (++n % 1000 == 0) pl([NSString stringWithFormat:@"NSPiOS: background shaders: %d done after %.0f s", n, CFAbsoluteTimeGetCurrent() - t0]);
-+                if (el > 0.005) usleep((useconds_t)(MIN(el, 1.0) * 1e6 * (th >= NSProcessInfoThermalStateSerious ? 3 : 1)));   // an answer from the cache needs no rest
-+                while (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateCritical) sleep(10);
++                if (el > 0.005) usleep((useconds_t)(MIN(el, 1.0) * 1e6 * (th >= NSProcessInfoThermalStateFair ? 3 : 1)));   // an answer from the cache needs no rest
++                while (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) sleep(20);   // the game's frame rate comes first
 +            }
 +        }
 +        pl([NSString stringWithFormat:@"NSPiOS: background shaders: all %d done after %.0f s, %d failed", n, CFAbsoluteTimeGetCurrent() - t0, nb]);
@@ -117,7 +117,7 @@ index 89f41fe..1d16139 100644
      UIWindow *win = nil;
      for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (!win || w.isKeyWindow) win = w;
      UIView *host = win.rootViewController.view ?: win; if (!host) { pl(@"【红】着色器准备：没有窗口可放进度页，跳过（进游戏后会边玩边编，第一次进新场景会顿）"); return 0; }
-@@ -217,7 +309,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -217,38 +309,34 @@ int dm_shader_prep_begin(void (^done)(void)) {
          [hint.centerXAnchor constraintEqualToAnchor:v.centerXAnchor], [hint.topAnchor constraintEqualToAnchor:play.bottomAnchor constant:14], [hint.widthAnchor constraintLessThanOrEqualToAnchor:v.widthAnchor multiplier:0.78]]];
      [host addSubview:v];
      UIApplication.sharedApplication.idleTimerDisabled = YES;   // 这几分钟别自动锁屏 | do not auto-lock the screen during these few minutes
@@ -126,8 +126,19 @@ index 89f41fe..1d16139 100644
      const char *te = getenv("DM_SHADER_PREP_THREADS"); if (te && atoi(te) > 0) threads = atoi(te);   // 测试开关：指定并行数 | test switch: set the degree of parallelism
      pl([NSString stringWithFormat:@"着色器准备：开始，共 %d 个，%d 线程，库 %@", total, threads, g_imgpath ? g_imgpath.lastPathComponent : msldir()]);
      CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); __block _Atomic int fin = 0, bad = 0;
-@@ -229,26 +321,16 @@ int dm_shader_prep_begin(void (^done)(void)) {
-     NSTimer *tm = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { tick(); }];
++    // NSPiOS: nobody waits longer than this for the page (DM_SHADER_PREP_MAX_S); compiling thousands of shaders took up to 26 minutes, for a game that had drawn with 474 of them
++    const char *ce = getenv("DM_SHADER_PREP_MAX_S"); double cap = ce && atof(ce) > 0 ? atof(ce) : 180;
+     void (^tick)(void) = ^{ int n = atomic_load(&fin); double el = CFAbsoluteTimeGetCurrent() - t0, left = n > 20 ? el / n * (total - n) : -1;
+         bar.progress = (float)n / total;
+         NSString *eta = left < 0 ? L3(@"正在估算剩余时间", @"estimating time left", @"calculando el tiempo restante") : left >= 90 ? [NSString stringWithFormat:L3(@"预计还要 %.0f 分钟", @"about %.0f min left", @"faltan unos %.0f min"), ceil(left / 60)] : [NSString stringWithFormat:L3(@"预计还要 %.0f 秒", @"about %.0f s left", @"faltan unos %.0f s"), ceil(left / 5) * 5];
+         sub.text = [NSString stringWithFormat:@"%d / %d · %@", n, total, eta]; };
+     tick();
+-    NSTimer *tm = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { tick(); }];
++    NSTimer *tm = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
++        tick();
++        if (CFAbsoluteTimeGetCurrent() - t0 > cap && !atomic_exchange(&stop, 1))
++            pl([NSString stringWithFormat:@"NSPiOS: %.0f s of waiting are enough (%d of %d done): the game starts, the others are prepared while it runs", cap, atomic_load(&fin), total]);
++    }];
      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
          id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); dispatch_semaphore_t sem = dispatch_semaphore_create(threads); dispatch_group_t g = dispatch_group_create();
 -        for (DmSrc *s in src) {
@@ -159,7 +170,7 @@ index 89f41fe..1d16139 100644
                  int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
                  dispatch_semaphore_signal(sem); } });
          }
-@@ -260,7 +342,8 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -260,7 +348,8 @@ int dm_shader_prep_begin(void (^done)(void)) {
          // 有编不过的、或玩家中途进了游戏，都不记完成：下次启动再过一遍（已编的很快）
          // Neither a failure nor a player who chose to play now records completion: the next launch runs it again (the already
          // compiled ones are fast).

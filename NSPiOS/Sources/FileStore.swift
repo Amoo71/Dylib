@@ -108,6 +108,9 @@ final class FileStore: ObservableObject {
     /// Updates, deren Basisspiel vielleicht noch entpackt wird: sobald die Warteschlange leer ist, erneut einspielen.
     private var deferredUpdates: Set<URL> = []
 
+    private var refreshing = false
+    private var refreshAgain = false
+
     init() {
         documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         packagesDir = documents.appendingPathComponent("NSP", isDirectory: true)
@@ -146,6 +149,9 @@ final class FileStore: ObservableObject {
     }
 
     func refresh() {
+        // Läuft schon eine Zählung (alle Dateien, bei Outlast Zehntausende), danach genau einmal neu statt mehrere nebeneinander
+        if refreshing { refreshAgain = true; return }
+        refreshing = true
         ensureDirectories()
         let packagesDir = packagesDir, extractedDir = extractedDir, documents = documents
         Task.detached(priority: .utility) {
@@ -159,9 +165,15 @@ final class FileStore: ObservableObject {
     }
 
     private func apply(packages: [FileItem], extracted: [FileItem], used: Int64, free: Int64) {
-        withAnimation(.smooth) {
-            self.packages = packages
-            self.extracted = extracted
+        refreshing = false
+        defer {
+            if refreshAgain { refreshAgain = false; refresh() }
+        }
+        if self.packages != packages || self.extracted != extracted {
+            withAnimation(.smooth) {
+                self.packages = packages
+                self.extracted = extracted
+            }
         }
         self.usedBytes = used
         self.freeBytes = free

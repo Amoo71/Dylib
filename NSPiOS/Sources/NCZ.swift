@@ -238,6 +238,8 @@ enum NCZ {
         var position = dataStart
         for i in 0..<sizes.count { offsets[i] = position; position += UInt64(sizes[i]) }
         guard position <= end else { throw Failure.corrupt(L("block table", "Block-Tabelle")) }
+        // Kaputte Datei: mehr Blöcke als Daten – sonst Unterlauf (Absturz) beim letzten Block
+        guard UInt64(sizes.count - 1) * UInt64(blockSize) < blockInfo.decompressed else { throw Failure.corrupt(L("block table", "Block-Tabelle")) }
 
         let lock = NSLock()
         var next = 0

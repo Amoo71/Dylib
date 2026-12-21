@@ -698,7 +698,9 @@ final class GameLibrary: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(at: control, includingPropertiesForKeys: nil)) ?? []
         let icons = files.filter { $0.lastPathComponent.lowercased().contains("icon_") }
             .sorted { $0.lastPathComponent.contains("AmericanEnglish") && !$1.lastPathComponent.contains("AmericanEnglish") }
-        guard let source = icons.first, let image = UIImage(contentsOfFile: source.path) else { return }
+        // Entpackter Ordner nach dem Bau gelöscht: das gemerkte Symbol nehmen, sonst hätte die neu gebaute App keins
+        let saved = iconURL(entry.titleID)
+        guard let source = icons.first ?? (FileManager.default.fileExists(atPath: saved.path) ? saved : nil), let image = UIImage(contentsOfFile: source.path) else { return }
         for (suffix, px) in [("@2x", 120.0), ("@3x", 180.0)] {
             let format = UIGraphicsImageRendererFormat.default()
             format.scale = 1
@@ -709,8 +711,9 @@ final class GameLibrary: ObservableObject {
         }
         plist["CFBundleIcons"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["AppIcon60x60"]]]
         try? FileManager.default.createDirectory(at: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID), withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: iconURL(entry.titleID))
-        try? FileManager.default.copyItem(at: source, to: iconURL(entry.titleID))
+        guard source != saved else { return }
+        try? FileManager.default.removeItem(at: saved)
+        try? FileManager.default.copyItem(at: source, to: saved)
     }
 
     nonisolated static func iconURL(_ tid: String) -> URL {
@@ -913,7 +916,9 @@ final class GameLibrary: ObservableObject {
     private func writeEnvironment(_ entry: GameEntry, tv: Bool = false) throws {
         guard let docs = documents(entry) else { return }
         var entry = entry
-        if let data = try? Data(contentsOf: docs.appendingPathComponent("log.txt")), case let log = String(decoding: data, as: UTF8.self),
+        if let data = try? Data(contentsOf: docs.appendingPathComponent("log.txt"), options: .mappedIfSafe),
+           data.range(of: Data("SetHeapSize OOM".utf8)) != nil,   // sonst nicht das ganze Log durchsuchen (bei jedem Start)
+           case let log = String(decoding: data, as: UTF8.self),
            let fix = Self.heapFix(log: log), fix.contains(where: { entry.settings[$0.key] != $0.value }) {
             for (key, value) in fix { entry.settings[key] = value }
             save(entry)
