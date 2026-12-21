@@ -2,7 +2,7 @@ diff --git a/dm/host/hle_oodle.c b/dm/host/hle_oodle.c
 index 6c34135..961b95d 100644
 --- a/dm/host/hle_oodle.c
 +++ b/dm/host/hle_oodle.c
-@@ -267,7 +267,199 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
+@@ -267,7 +267,219 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
  
  static uint32_t rd32(FILE *f) { uint32_t v = 0; if (fread(&v, 4, 1, f) != 1) die("DM_OODLE_JOB: the job file ends early"); return v; }
  
@@ -20,8 +20,27 @@ index 6c34135..961b95d 100644
 +#define U3_CARRY (4u << 20)   // kept in front of the next blocks: a code area before its control section, a control section before its code area
 +typedef struct {
 +    const char *dir; uint8_t *buf, *comp, *scratch; size_t len, from, comp_cap, scratch_n; int have_dec, nodec;
-+    uint32_t pk, pk_oodle, found, written, lost, failed, zlib_mixed; uint64_t raw;
++    uint32_t pk, pk_oodle, pk_lz4, found, written, lost, failed, zlib_mixed; uint64_t raw;
 +} u3_ctx;
++// LZ4 block format (Outlast 2's UE3 chunks: appUncompressMemoryLZ4), decoded here, no decoder of the game needed. Returns the bytes written, -1 when the block is not LZ4.
++static int64_t u3_lz4(const uint8_t *s, size_t sl, uint8_t *d, size_t dl) {
++    size_t i = 0, o = 0;
++    while (i < sl) {
++        unsigned tok = s[i++], b; size_t lit = tok >> 4, ml = tok & 15, off;
++        if (lit == 15) do { if (i >= sl) return -1; b = s[i++]; lit += b; } while (b == 255);
++        if (lit > sl - i || lit > dl - o) return -1;
++        memcpy(d + o, s + i, lit); i += lit; o += lit;
++        if (i == sl) break;   // the last sequence holds literals only
++        if (sl - i < 2) return -1;
++        off = (size_t)s[i] | (size_t)s[i + 1] << 8; i += 2;
++        if (!off || off > o) return -1;
++        if (ml == 15) do { if (i >= sl) return -1; b = s[i++]; ml += b; } while (b == 255);
++        ml += 4; if (ml > dl - o) return -1;
++        for (size_t k = 0; k < ml; k++) d[o + k] = d[o - off + k];   // the copy may overlap itself
++        o += ml;
++    }
++    return (int64_t)o;
++}
 +static uint32_t u3_rd(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 +static const uint8_t U3_TAG[4] = {0xc1, 0x83, 0x2a, 0x9e}, U3_CTL[4] = {0x34, 0x12, 0x76, 0x98}, U3_GFX[4] = {0x78, 0x56, 0x34, 0x12}, U3_CS[4] = {0x79, 0x56, 0x34, 0x12};
 +static void u3_save(u3_ctx *x, const uint8_t *ctl, const uint8_t *code, uint32_t ncode) {
@@ -121,6 +140,7 @@ index 6c34135..961b95d 100644
 +            if (x->len + ul > U3_BUF) u3_flush(x);
 +            uint8_t *dst = x->buf + x->len;
 +            if (cl == ul) memcpy(dst, x->comp, cl);
++            else if (u3_lz4(x->comp, cl, dst, ul) == (int64_t)ul) { if (!decided) { decided = 1; x->pk_lz4++; } }   // NSPiOS: LZ4 (Outlast 2)
 +            else if (x->comp[0] == 0x78) {   // zlib: a package of zlib chunks is shader_split.py's
 +                if (!decided) { free(tab); return; }
 +                memset(dst, 0, ul); x->zlib_mixed++;
@@ -190,10 +210,10 @@ index 6c34135..961b95d 100644
 +    if (x.nodec) { LOG("[RED] DM_OODLE_UE3: stopped, the game's packages are not decoded (the game starts as usual; it tries again at the next start)"); free(x.buf); free(x.scratch); free(x.comp); return; }
 +    gettimeofday(&t1, NULL);
 +    double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1e6;
-+    LOG("DM_OODLE_UE3: %u packages decoded with the game's decoder (%.0f MB) in %.1f s: %u shader records, %u new saved to %s (%u without their code area, %u blocks failed, %u zlib blocks among them left out)",
-+        x.pk_oodle, x.raw / 1048576.0, s, x.found, x.written, dir, x.lost, x.failed, x.zlib_mixed);
++    LOG("DM_OODLE_UE3: %u packages decoded with the game's decoder and %u LZ4 packages by the shell (%.0f MB) in %.1f s: %u shader records, %u new saved to %s (%u without their code area, %u blocks failed, %u zlib blocks among them left out)",
++        x.pk_oodle, x.pk_lz4, x.raw / 1048576.0, s, x.found, x.written, dir, x.lost, x.failed, x.zlib_mixed);
 +    FILE *f = fopen(mark, "w");
-+    if (f) { fprintf(f, "packages %u\nmegabytes %.0f\nseconds %.1f\nrecords %u\nsaved %u\nlost %u\nfailed %u\n", x.pk_oodle, x.raw / 1048576.0, s, x.found, x.written, x.lost, x.failed); fclose(f); }
++    if (f) { fprintf(f, "lz4 %u\npackages %u\nmegabytes %.0f\nseconds %.1f\nrecords %u\nsaved %u\nlost %u\nfailed %u\n", x.pk_lz4, x.pk_oodle, x.raw / 1048576.0, s, x.found, x.written, x.lost, x.failed); fclose(f); }
 +    free(x.buf); free(x.scratch); free(x.comp);
 +}
 +
