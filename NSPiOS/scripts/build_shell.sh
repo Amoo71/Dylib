@@ -85,6 +85,12 @@ SB="$UP/dm/ios/tools/shell_build.sh"
 grep -q '^strip -x "\$EXE"' "$SB" || { echo "build_shell: strip-Zeile in shell_build.sh nicht gefunden" >&2; exit 1; }
 sed -i '' 's|^strip -x "\$EXE"|nm -n "$EXE" > "$O/DmIOS.nm" 2>/dev/null \|\| true; strip -x "$EXE"|' "$SB"
 
+# Swift: größere Zeitgrenze für die Typprüfung – auf langsamen Runnern brach Library.swift mit „unable to type-check this
+# expression in reasonable time“ ab (nxnative v0.0.0059), und alle Spiele ohne Profil bekamen die Upstream-Shell
+grep -q "TARGETED_DEVICE_FAMILY='1,2'" "$SB" || { echo "build_shell: xcodebuild-Zeile in shell_build.sh nicht gefunden" >&2; exit 1; }
+sed -i '' "s|TARGETED_DEVICE_FAMILY='1,2'|TARGETED_DEVICE_FAMILY='1,2' OTHER_SWIFT_FLAGS='\$(inherited) -Xfrontend -solver-expression-time-threshold=900'|" "$SB"
+grep -q 'solver-expression-time-threshold' "$SB" || { echo "build_shell: Swift-Zeitgrenze nicht gesetzt" >&2; exit 1; }
+
 export DM_ROOT=$W/dm-work
 bash "$SB" || { cp "$DM_ROOT/build/shell/build.log" "$PWD/shell-xcodebuild.log" 2>/dev/null; exit 1; }
 mkdir -p "$OUT"

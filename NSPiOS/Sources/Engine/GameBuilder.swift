@@ -285,6 +285,12 @@ final class GameBuilder: ObservableObject {
     // MARK: - Shell & Packer
 
     func ensureShell(own: Bool = false) async throws -> URL {
+        // Spiele ohne Profil brauchen die eigene Shell (NRO-Module, UE3-Scan …): mit der Upstream-Shell stürzen sie ab.
+        // Fehlt sie in diesem NSPiOS-Build (CI konnte sie nicht bauen), lieber gar nicht bauen als ein kaputtes Spiel.
+        if own, Self.ownShell == nil {
+            throw GameBuilderError.pack(L("This NSPiOS build has no game shell for games without a profile (its CI build failed). The installed game stays as it is – update NSPiOS later and try again.",
+                                          "Diesem NSPiOS-Build fehlt die Spiel-Shell für Spiele ohne Profil (ihr CI-Bau ist fehlgeschlagen). Das installierte Spiel bleibt, wie es ist – NSPiOS später aktualisieren und neu versuchen."))
+        }
         let mine = own ? Self.ownShell : nil
         let path = mine.map { Self.root.appendingPathComponent("shell/\($0.file)") } ?? Self.shellPath
         let sha = mine?.sha ?? Self.shellSHA256
