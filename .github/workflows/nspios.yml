@@ -275,6 +275,10 @@ jobs:
 
       - name: IPA packen
         run: |
+          # Nur eine wirklich gebaute App verpacken: scheiterte xcodebuild, lag trotzdem ein halbes NSPiOS.app da – b164 wurde
+          # so veröffentlicht und stürzte beim Start sofort ab
+          grep -q "BUILD SUCCEEDED" build.log || { echo "::error::xcodebuild ist gescheitert – keine IPA"; exit 1; }
+          [ -s build/Build/Products/Release-iphoneos/NSPiOS.app/NSPiOS ] || { echo "::error::NSPiOS.app ohne Programmdatei"; exit 1; }
           rm -rf Payload NSPiOS.ipa
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/NSPiOS.app Payload/

@@ -713,9 +713,9 @@ struct GameLogSheet: View {
         // Ergebnis des einmaligen Shader-Scans der Shell (nvncap/ue3_scan*.txt): steht nur dort, wenn das Log des Laufs
         // schon überschrieben ist – und erklärt, warum ein späterer Start nicht mehr scannt
         let capDir = docs.appendingPathComponent("nvncap")
-        let marks = ((try? FileManager.default.contentsOfDirectory(atPath: capDir.path)) ?? [])
+        let scanMarks = ((try? FileManager.default.contentsOfDirectory(atPath: capDir.path)) ?? [])
             .filter { $0.hasPrefix("ue3_scan") && $0.hasSuffix(".txt") }.sorted()
-        for name in marks {
+        for name in scanMarks {
             let url = capDir.appendingPathComponent(name)
             let when = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date).map { "\($0)" } ?? "?"
             let body = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
