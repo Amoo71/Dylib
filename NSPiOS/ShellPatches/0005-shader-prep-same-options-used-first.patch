@@ -1,8 +1,16 @@
 diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
-index 89f41fe..7d8fdbf 100644
+index 89f41fe..5c6ee28 100644
 --- a/dm/ios/Sources/dm_shader_prep.m
 +++ b/dm/ios/Sources/dm_shader_prep.m
-@@ -129,6 +129,89 @@ static NSString *text_of(DmSrc *s) {
+@@ -30,6 +30,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <unistd.h>
+ #include "dm_shader_learn.h"
+ #include "msl_image.h"   // romfs_image.h: the shader library as one image, read in place (dm/tools/shader_lib.py)
+ 
+@@ -129,6 +130,89 @@ static NSString *text_of(DmSrc *s) {
      if (got != (ssize_t)s.size) return nil;
      return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
  }
@@ -92,7 +100,7 @@ index 89f41fe..7d8fdbf 100644
  static NSString *marker(NSArray<DmSrc *> *src) {
      // The key has to name this package's shaders, not just the source tree: the chain version (b-<V>) follows the source tree and
      // is the same for every game, so a marker keyed by it alone says "done" for a different game's package, or for a repack whose
-@@ -153,7 +236,7 @@ static NSString *marker(NSArray<DmSrc *> *src) {
+@@ -153,17 +237,38 @@ static NSString *marker(NSArray<DmSrc *> *src) {
      if (n) tag = [tag stringByAppendingFormat:@"-%llux%llu", n, bytes];
      NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
      long v = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion * 100 + NSProcessInfo.processInfo.operatingSystemVersion.minorVersion;
@@ -101,7 +109,38 @@ index 89f41fe..7d8fdbf 100644
  }
  // 要不要做：返回 1 = 已接手（显示进度页，做完调 done）；0 = 不用做（没源码着色器、上次已做完、或用户在设置里选了边玩边编）
  // Whether it needs to run: 1 = taken over (the page shows, done is called when it ends); 0 = nothing to do (no source shaders, done
-@@ -174,6 +257,15 @@ int dm_shader_prep_begin(void (^done)(void)) {
+ // last time, or the player chose "compile while playing" in the settings).
++// NSPiOS: what the system's Metal cache holds right now, for the log: after some rebuilds everything was still there, after others nothing was, and the log could not say which
++static void log_metal_cache(void) {
++    char buf[1024] = ""; confstr(_CS_DARWIN_USER_CACHE_DIR, buf, sizeof buf);
++    NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
++    NSFileManager *fm = NSFileManager.defaultManager; NSMutableSet<NSString *> *seen = [NSMutableSet set]; int found = 0;
++    for (NSString *root in @[c ?: @"", @(buf)]) {
++        if (!root.length || [seen containsObject:root.stringByResolvingSymlinksInPath]) continue;
++        [seen addObject:root.stringByResolvingSymlinksInPath];
++        for (NSString *n in [fm contentsOfDirectoryAtPath:root error:nil] ?: @[]) {
++            NSString *d = [n hasPrefix:@"com.apple.metal"] ? n : [n stringByAppendingPathComponent:@"com.apple.metal"], *full = [root stringByAppendingPathComponent:d];
++            unsigned long long bytes = 0; NSDate *oldest = nil; int files = 0;
++            NSDirectoryEnumerator *en = [fm enumeratorAtPath:full];
++            for (NSString *f in en) { NSDictionary *at = en.fileAttributes; if (![at.fileType isEqual:NSFileTypeRegular]) continue;
++                (void)f; files++; bytes += at.fileSize; NSDate *cd = at.fileCreationDate; if (cd && (!oldest || [cd compare:oldest] == NSOrderedAscending)) oldest = cd; }
++            if (files) { found++; pl([NSString stringWithFormat:@"NSPiOS: Metal cache %@: %d files, %.1f MB, oldest from %@", full, files, bytes / 1048576.0, oldest]); }
++        }
++    }
++    NSDictionary *fsa = [fm attributesOfFileSystemForPath:NSHomeDirectory() error:nil];
++    pl([NSString stringWithFormat:@"NSPiOS: %d Metal cache folder(s) found, %.1f GB of storage free", found, [fsa[NSFileSystemFreeSize] doubleValue] / 1073741824.0]);
++}
+ int dm_shader_prep_begin(void (^done)(void)) {
+     { const char *e = getenv("DM_SHADER_PREP");
+       if (e && (!strcmp(e, "0") || !strcasecmp(e, "no") || !strcasecmp(e, "off"))) {
+           pl(@"着色器准备：设置里选了「边玩边编」，跳过（游戏里用到哪个编哪个）");
+           return 0;
+       } }
++    log_metal_cache();
+     NSMutableArray<DmSrc *> *src = [shader_sources() mutableCopy];
+     // 每一步都要留一行：这个页面以前的三条「跳过」都是静默的，结果整包在边玩边编而没人知道（2026-11-08 查了两轮）
+     // Every skip says why in one line: all three used to be silent, which is how a whole package came to compile on demand
+@@ -174,6 +279,15 @@ int dm_shader_prep_begin(void (^done)(void)) {
      if (!src.count) { pl(@"着色器准备：这个包里没有以源码形式放的着色器，跳过（库已是编好的库，或路径不对）"); return 0; }
      NSString *mk = marker(src);
      if ([NSFileManager.defaultManager fileExistsAtPath:mk]) { pl([NSString stringWithFormat:@"着色器准备：上次已经编完，跳过（%@）", mk.lastPathComponent]); return 0; }
@@ -117,7 +156,7 @@ index 89f41fe..7d8fdbf 100644
      UIWindow *win = nil;
      for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (!win || w.isKeyWindow) win = w;
      UIView *host = win.rootViewController.view ?: win; if (!host) { pl(@"【红】着色器准备：没有窗口可放进度页，跳过（进游戏后会边玩边编，第一次进新场景会顿）"); return 0; }
-@@ -217,38 +309,34 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -217,38 +331,34 @@ int dm_shader_prep_begin(void (^done)(void)) {
          [hint.centerXAnchor constraintEqualToAnchor:v.centerXAnchor], [hint.topAnchor constraintEqualToAnchor:play.bottomAnchor constant:14], [hint.widthAnchor constraintLessThanOrEqualToAnchor:v.widthAnchor multiplier:0.78]]];
      [host addSubview:v];
      UIApplication.sharedApplication.idleTimerDisabled = YES;   // 这几分钟别自动锁屏 | do not auto-lock the screen during these few minutes
@@ -170,7 +209,7 @@ index 89f41fe..7d8fdbf 100644
                  int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
                  dispatch_semaphore_signal(sem); } });
          }
-@@ -260,7 +348,8 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -260,7 +370,8 @@ int dm_shader_prep_begin(void (^done)(void)) {
          // 有编不过的、或玩家中途进了游戏，都不记完成：下次启动再过一遍（已编的很快）
          // Neither a failure nor a player who chose to play now records completion: the next launch runs it again (the already
          // compiled ones are fast).
