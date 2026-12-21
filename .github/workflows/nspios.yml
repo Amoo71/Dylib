@@ -68,9 +68,9 @@ jobs:
               *) echo "Mac-Runner zugeteilt ✓"; exit 0 ;;
             esac
           done
-          echo "::warning::Kein macos-26-Runner nach 4 Min – starte Ersatz-Lauf auf macos-15-intel"
-          gh api -X POST "repos/${{ github.repository }}/actions/workflows/nspios.yml/dispatches" \
-            -f ref="${{ github.ref_name }}" -f 'inputs[runner]=macos-15-intel'
+          # Kein Ersatz-Lauf auf Intel mehr: dessen IPA (b164, macos-15-intel) ließ NSPiOS sofort abstürzen, und er brach den
+          # wartenden macos-26-Lauf ab (gleiche concurrency-Gruppe). Lieber warten, bis ein macos-26-Runner frei ist.
+          echo "::warning::Noch kein macos-26-Runner nach 4 Min – der Bau wartet weiter (kein Intel-Ersatz)"
 
   build:
     needs: upstream
