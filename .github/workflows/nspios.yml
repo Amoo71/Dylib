@@ -95,28 +95,25 @@ jobs:
       - name: Xcode-Version
         run: xcodebuild -version && xcodebuild -showsdks | grep -i iphoneos
 
-      # brew hing zweimal 40 min (Auto-Update/Netz): ohne Auto-Update, je Versuch höchstens 4 min, ccache/ldid optional
+      # XcodeGen als fertiges Release (brew hat für manche Runner keine Bottles mehr und baut es 15+ min aus dem Quellcode);
+      # ccache/ldid nur, wenn brew sie schnell als Bottle hat – sonst ohne (der Bau läuft auch so)
       - name: Werkzeuge installieren
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
           to() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS hat kein timeout
-          for i in 1 2; do
-            command -v xcodegen >/dev/null || to 150 brew install xcodegen || true
-            command -v xcodegen >/dev/null && break
-            echo "brew: Versuch $i ohne xcodegen"; sleep 10
-          done
-          if ! command -v xcodegen >/dev/null; then   # brew kaputt/hängt: XcodeGen direkt vom GitHub-Release
+          if ! command -v xcodegen >/dev/null; then
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
             unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
             echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"; export PATH="$RUNNER_TEMP/xg/xcodegen/bin:$PATH"
           fi
-          command -v xcodegen >/dev/null || { echo "xcodegen fehlt"; exit 1; }
-          command -v ccache >/dev/null || to 150 brew install ccache || echo "ccache nicht installiert (Bau ohne Cache)"
-          command -v ldid >/dev/null || to 120 brew install ldid || true
+          xcodegen --version
+          bottle() { brew info --json=v2 "$1" 2>/dev/null | grep -q '"bottle"' && to 120 brew install --force-bottle "$1"; }
+          command -v ccache >/dev/null || bottle ccache || echo "ccache nicht installiert (Bau ohne Cache)"
+          command -v ldid >/dev/null || bottle ldid || echo "ldid nicht installiert"
 
       # Compiler-Cache für C/C++/ObjC (capstone, SPIRV-Cross, lz4, zstd …): unveränderte Dateien kommen aus dem Cache
       - name: Compiler-Cache laden
