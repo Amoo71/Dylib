@@ -863,7 +863,7 @@ final class GameLibrary: ObservableObject {
     private func writeEnvironment(_ entry: GameEntry, tv: Bool = false) throws {
         guard let docs = documents(entry) else { return }
         var entry = entry
-        if let log = try? String(contentsOf: docs.appendingPathComponent("log.txt"), encoding: .utf8),
+        if let data = try? Data(contentsOf: docs.appendingPathComponent("log.txt")), case let log = String(decoding: data, as: UTF8.self),
            let fix = Self.heapFix(log: log), fix.contains(where: { entry.settings[$0.key] != $0.value }) {
             for (key, value) in fix { entry.settings[key] = value }
             save(entry)

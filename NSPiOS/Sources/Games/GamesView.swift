@@ -701,9 +701,14 @@ struct GameLogSheet: View {
         if let env = try? String(contentsOf: docs.appendingPathComponent("env.txt"), encoding: .utf8) {
             header += "env.txt:\n\(env)\n"
         }
-        guard let log = try? String(contentsOf: docs.appendingPathComponent("log.txt"), encoding: .utf8) else {
+        // Verlustfrei-tolerant lesen: die Shell schreibt mitunter Bytes aus dem Spielcode ins Log (Oodle-Scan); strenges UTF-8
+        // ließ dann die ganze Datei als „fehlt“ erscheinen
+        let logURL = docs.appendingPathComponent("log.txt"), prevURL = docs.appendingPathComponent("log.prev.txt")
+        guard let data = (try? Data(contentsOf: logURL)) ?? (try? Data(contentsOf: prevURL)) else {
             return header + "(no log.txt yet – start the game once)"
         }
+        if !FileManager.default.fileExists(atPath: logURL.path) { header += "(log.txt missing – showing log.prev.txt)\n" }
+        let log = String(decoding: data, as: UTF8.self)
         guard log.count > 80_000 else { return header + "\n" + log }
         // Lang: Anfang (Start, Shader-Vorbereitung), dann jede Fehler-/Warnzeile (je Text einmal, mit Anzahl), dann das Ende –
         // früher nur das Ende, und genau die Fehler vom Start fehlten
