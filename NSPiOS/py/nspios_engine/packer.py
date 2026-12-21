@@ -1125,7 +1125,10 @@ def _stale_library(work, iosout, mod):
     """nxn_pack hält die Übersetzung für erledigt, sobald b-<Kette>.img im Arbeitsordner liegt – auch wenn die Shader-Tabelle
     inzwischen neue Shader nennt (Outlast 2: „already there“, 28 ohne Bibliothek, Bau abgebrochen). Fehlen der Bibliothek
     Schlüssel, die nicht schon einmal unübersetzbar waren, kommt sie weg: dann Cache-Suche oder Übersetzen wie sonst."""
-    imgs = sorted(iosout.glob('b-*.img'), key=lambda p: p.stat().st_mtime) if iosout.is_dir() else []
+    # nxn_pack prüft „erledigt“ an work/shader/cache/b-<Kette>.img, das Paket nimmt build/ios/dmsh_b/b-<Kette>.img:
+    # beide müssen weg, sonst „already there“ und danach „no shader library“ (Outlast 2, b157)
+    dirs = [iosout, work / 'shader' / 'cache']
+    imgs = sorted((p for d in dirs if d.is_dir() for p in d.glob('b-*.img')), key=lambda p: p.stat().st_mtime)
     if not imgs: return
     have, slice_only = mod.library_presence(imgs[-1])
     bad_f = work / 'nspios_untranslated.txt'
