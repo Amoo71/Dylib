@@ -1540,7 +1540,7 @@ def add_nvn_capture(pkg, tb, cap):
         for e in it:
             if e.name.endswith(('.ctl', '.code')) and e.is_file():
                 stt = e.stat(); ent.append('%s %d %d' % (e.name, stt.st_size, stt.st_mtime_ns))
-    sig = hashlib.sha256(('nvncap-v1\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
+    sig = hashlib.sha256(('nvncap-v2\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
     cdir = cap / '.nvncap_cache'
     if (cdir / 'sig.txt').is_file() and (cdir / 'sig.txt').read_text().strip() == sig:
         try:
@@ -1573,7 +1573,10 @@ def add_nvn_capture(pkg, tb, cap):
         name = '%s_nvncap.bin' % st[0]
         rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
         lst = recs.setdefault(name, [])
-        rows.append('%s\t%d\t%s\t%s\t%s%s\n' % (name, len(lst), st[1], key, _CAP_SRC, key))
+        # Index-Spalte fest 0: der Übersetzer (rec_of) und die Shell finden einen Datensatz über seinen Schlüssel. Mit der
+        # laufenden Nummer verschob jeder neu aufgenommene Shader die Zeilen aller folgenden – deren Cache-Schlüssel
+        # (dmsh_build shader_key nimmt die Zeile mit) änderte sich und ALLE wurden neu übersetzt (Outlast 2: 6 min für +13)
+        rows.append('%s\t0\t%s\t%s\t%s%s\n' % (name, st[1], key, _CAP_SRC, key))
         lst.append(bytes(rec) + code + ctl)
         have.add(key)
     for name, lst in recs.items():
