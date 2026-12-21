@@ -95,8 +95,23 @@ jobs:
       - name: Xcode-Version
         run: xcodebuild -version && xcodebuild -showsdks | grep -i iphoneos
 
+      # brew hing zweimal 40 min (Auto-Update/Netz): ohne Auto-Update, je Versuch höchstens 4 min, ccache/ldid optional
       - name: Werkzeuge installieren
-        run: brew install xcodegen ldid ccache || brew install xcodegen ccache || brew install xcodegen
+        timeout-minutes: 15
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS hat kein timeout
+          for i in 1 2 3; do
+            command -v xcodegen >/dev/null || to 240 brew install xcodegen || true
+            command -v xcodegen >/dev/null && break
+            echo "brew: Versuch $i ohne xcodegen"; sleep 10
+          done
+          command -v xcodegen >/dev/null || { echo "xcodegen fehlt"; exit 1; }
+          command -v ccache >/dev/null || to 240 brew install ccache || echo "ccache nicht installiert (Bau ohne Cache)"
+          command -v ldid >/dev/null || to 180 brew install ldid || true
 
       # Compiler-Cache für C/C++/ObjC (capstone, SPIRV-Cross, lz4, zstd …): unveränderte Dateien kommen aus dem Cache
       - name: Compiler-Cache laden
