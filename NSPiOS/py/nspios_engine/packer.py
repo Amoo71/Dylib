@@ -4,7 +4,7 @@ iOS erlaubt keine Unterprozesse. Der Packer startet aber seine Teilschritte als 
 spirv-cross auf. Beides wird hier umgeleitet: Python-Skripte laufen im selben Interpreter (wie ein eigener Prozess:
 eigene argv/env/cwd/Ausgabe, frisch importierte Hilfsmodule), spirv-cross läuft in NSPiOSNative.framework.
 """
-import contextlib, io, os, runpy, signal, subprocess, sys, traceback
+import contextlib, io, json, os, runpy, signal, subprocess, sys, traceback
 from pathlib import Path
 
 # sys.executable bleibt unverändert: Python auf iOS findet seine nativen Module (Frameworks) relativ dazu.
@@ -799,6 +799,8 @@ def _nro_hooks(mod):
             try:
                 n = add_nvn_capture(Path(pkg), Path(tb), Path(cap) if cap else None)
                 if n: mod.say('shaders captured while playing: %d added to the shader map' % n)
+                for why, ks in sorted(_CAP_DROPPED.items(), key=lambda x: -len(x[1]))[:8]:
+                    mod.say('  %d captured files left out: %s (%s%s)' % (len(ks), why, ', '.join(ks[:4]), ' …' if len(ks) > 4 else ''))
                 cap_id[0] = _cap_identity(Path(tb)) if n else ''
             except Exception as e:
                 mod.warn('captured shaders not added (%s)' % e)
@@ -847,7 +849,7 @@ def _nro_hooks(mod):
 # bekommen Zeilen in shader_map.tsv; der Übersetzer findet einen Datensatz über seinen Schlüssel.
 _CAP_SRC = '/nvn_capture/'
 _CTL_MAGIC = b'\x34\x12\x76\x98'
-_STAGES = {1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
+_STAGES = {0: ('vs', 'vertex'), 1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
 
 
 def _keep_tables(work, tid, mod):
@@ -1549,13 +1551,32 @@ def _cap_identity(tb):
     return hashlib.sha256('\n'.join(rows).encode()).hexdigest()[:16] if rows else ''
 
 
-def _cap_stage(code):
+_CAP_DROPPED = {}   # Grund → Schlüssel der Aufnahmen, die der letzte Lauf nicht in die Tabelle nahm (fürs Pack-Log)
+
+
+def _cap_stage(code, ctl=b''):
+    """Stufe wie nxnatives glslc_stage / sph_stage: Typ 0 (VertexA) ist ein Vertex-Shader, und ein Compute-Shader kann
+    ohne Kopf 0x12345679 kommen (GLSLC aus SDK 6 und älter, z. B. Outlast 2 mit SDK 4) – dann verrät ihn nur die
+    Thread-Gruppe im Steuerteil (+0x748). Beide fielen hier früher stumm weg, und das Spiel übersprang ihre Arbeit."""
     import struct
-    if len(code) < 0x84: return None
+    if len(code) < 0x40: return None
     magic = struct.unpack_from('<I', code, 0)[0]
     if magic == 0x12345679: return ('cs', 'compute')
-    if magic != 0x12345678: return None
-    return _STAGES.get((struct.unpack_from('<I', code, 0x30)[0] >> 10) & 0xf)
+    if magic != 0x12345678:
+        if len(ctl) < 0x758: return None
+        x, y, z = struct.unpack_from('<3I', ctl, 0x748)   # Grenzen der Konsole: sonst ist es ein falsch geratenes Paar
+        return ('cs', 'compute') if 0 < x <= 1024 and 0 < y <= 1024 and 0 < z <= 64 and x * y * z <= 2048 else None
+    if len(code) < 0x84: return None
+    w = struct.unpack_from('<I', code, 0x30)[0]
+    if (w >> 10) & 0xf == 0:
+        if w & 0x1f != 1: return None
+        if len(ctl) >= 0x760:   # mit VertexB-Teil: dieselben Grenzen wie dmsh_build vertex_ab, das sonst den ganzen Bau abbricht
+            a, an, _, b, bn, _ = struct.unpack_from('<6I', ctl, 0x748); c1 = struct.unpack_from('<I', ctl, 0x700)[0]
+            if any((a, an, b, bn)):
+                bw = struct.unpack_from('<I', code, b)[0] if 0x80 <= b <= len(code) - 0x50 else 0
+                if a != 0x30 or not a + an <= c1 <= b or b + bn > len(code) or bw & 0x1f != 1 or (bw >> 10) & 0xf != 1 \
+                        or an < 0x50 or bn < 0x50 or (an - 0x50) % 32 or (bn - 0x50) % 32: return None
+    return _STAGES.get((w >> 10) & 0xf)
 
 
 def add_nvn_capture(pkg, tb, cap):
@@ -1571,6 +1592,8 @@ def add_nvn_capture(pkg, tb, cap):
         keep = [l for l in facts.read_text(encoding='utf-8', errors='replace').splitlines(True) if l.split('\t', 1)[0] not in old]
         facts.write_text(''.join(keep), encoding='utf-8')
     if mine.is_file(): mine.unlink()
+    _CAP_DROPPED.clear()
+    def drop(why, key): _CAP_DROPPED.setdefault(why, []).append(key)
     if cap is None or not cap.is_dir() or not smap.is_file(): return 0
     have = set()
     for l in smap.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -1584,11 +1607,12 @@ def add_nvn_capture(pkg, tb, cap):
         for e in it:
             if e.name.endswith(('.ctl', '.code')) and e.is_file():
                 stt = e.stat(); ent.append('%s %d %d' % (e.name, stt.st_size, stt.st_mtime_ns))
-    sig = hashlib.sha256(('nvncap-v2\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
+    sig = hashlib.sha256(('nvncap-v3\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
     cdir = cap / '.nvncap_cache'
     if (cdir / 'sig.txt').is_file() and (cdir / 'sig.txt').read_text().strip() == sig:
         try:
             rows = (cdir / 'rows.tsv').read_text(encoding='utf-8')
+            if (cdir / 'dropped.json').is_file(): _CAP_DROPPED.update(json.loads((cdir / 'dropped.json').read_text()))
             fact_text = (cdir / 'facts.tsv').read_text(encoding='utf-8') if (cdir / 'facts.tsv').is_file() else ''
             for b in cdir.glob('*_nvncap.bin'):
                 if not _clone(b, pkg / b.name): shutil.copyfile(b, pkg / b.name)
@@ -1604,15 +1628,17 @@ def add_nvn_capture(pkg, tb, cap):
     for ctl_path in sorted(cap.glob('*.ctl')):
         key = ctl_path.stem.lower()
         code_path = ctl_path.with_suffix('.code')
-        if not re.fullmatch('[0-9a-f]{16}', key) or key in have or not code_path.is_file(): continue
+        if not re.fullmatch('[0-9a-f]{16}', key) or key in have: continue
+        if not code_path.is_file(): drop('no code area saved', key); continue
         ctl, code = ctl_path.read_bytes(), code_path.read_bytes()
-        if ctl[:4] != _CTL_MAGIC or _CTL_MAGIC in code or b'BTCDBTCD' in code + ctl: continue
-        st = _cap_stage(code)
-        if st is None: continue
+        if ctl[:4] != _CTL_MAGIC: drop('no control section', key); continue
+        if _CTL_MAGIC in code or b'BTCDBTCD' in code + ctl: drop('code area runs into another shader', key); continue
+        st = _cap_stage(code, ctl)
+        if st is None: drop('unknown stage', '%s (code %s)' % (key, code[:4].hex())); continue
         if st[0] == 'cs':
-            if len(ctl) < 0x758: continue
+            if len(ctl) < 0x758: drop('compute, control section too short', key); continue
             x, y, z = struct.unpack_from('<3I', ctl, 0x748); sh = struct.unpack_from('<I', ctl, 0x754)[0]
-            if not x * y * z: continue
+            if not x * y * z: drop('compute, no thread group', key); continue
             fact_rows.append('%s\t{"local": [%d, %d, %d], "shared": %d}\n' % (key, x, y, z, (sh + 15) // 16 * 16))
         name = '%s_nvncap.bin' % st[0]
         rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
@@ -1636,6 +1662,7 @@ def add_nvn_capture(pkg, tb, cap):
             if not _clone(pkg / name, cdir / name): shutil.copyfile(pkg / name, cdir / name)
         (cdir / 'rows.tsv').write_text(''.join(rows), encoding='utf-8')
         (cdir / 'facts.tsv').write_text(''.join(fact_rows), encoding='utf-8')
+        (cdir / 'dropped.json').write_text(json.dumps(_CAP_DROPPED))
         (cdir / 'sig.txt').write_text(sig + '\n')
     except OSError:
         shutil.rmtree(cdir, ignore_errors=True)
