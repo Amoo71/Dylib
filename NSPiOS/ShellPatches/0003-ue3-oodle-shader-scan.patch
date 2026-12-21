@@ -1,8 +1,8 @@
 diff --git a/dm/host/hle_oodle.c b/dm/host/hle_oodle.c
-index 6c34135..961b95d 100644
+index 6c34135..b311d26 100644
 --- a/dm/host/hle_oodle.c
 +++ b/dm/host/hle_oodle.c
-@@ -267,7 +267,235 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
+@@ -267,7 +267,422 @@ static int64_t dec_run(const void *c, int64_t cl, void *r, int64_t rl, void *scr
  
  static uint32_t rd32(FILE *f) { uint32_t v = 0; if (fread(&v, 4, 1, f) != 1) die("DM_OODLE_JOB: the job file ends early"); return v; }
  
@@ -21,8 +21,15 @@ index 6c34135..961b95d 100644
 +typedef struct {
 +    const char *dir; uint8_t *buf, *comp, *scratch; size_t len, from, comp_cap, scratch_n; int have_dec, nodec;
 +    uint32_t pk, pk_oodle, pk_lz4, found, written, lost, failed, zlib_mixed; uint64_t raw;
-+    uint32_t rule_found[3], rule_known[3];   // NSPiOS: code area right before / after / a few bytes before the control section; known = already captured while playing
++    uint32_t rule_found[4], rule_known[4];   // NSPiOS: code area right before / after / a few bytes before the control section / learnt layout; known = already captured while playing
++    // NSPiOS: layout learning. Pass 1 finds, for control sections no rule pairs whose shader was captured while playing, where the captured code area lies in the package (after or before
++    // the control section, how far, how many code areas between); pass 2 pairs every other such control section the same way.
++    int pass, rule_dir, rule_kind, rule_magic; int32_t rule_v;   // rule_kind: 0 none, 1 distance, 2 code areas between
++    struct { uint64_t h; uint8_t k[8]; } *cap; size_t ncap; uint64_t *seen; uint32_t seen_n;
++    uint32_t lost_u, ev_match, ev_nofile, ev_fwd, ev_bwd, ev_miss, ev_diff, ev_magic, ev_shown, applied, applied_short;
++    struct { int32_t v; uint32_t n; } dist[2][48], rank[2][48];   // [0] code after the control section, [1] before it
 +} u3_ctx;
++#define U3_WIN (1u << 20)
 +// LZ4 block format (Outlast 2's UE3 chunks: appUncompressMemoryLZ4), decoded here, no decoder of the game needed. Returns the bytes written, -1 when the block is not LZ4.
 +static int64_t u3_lz4(const uint8_t *s, size_t sl, uint8_t *d, size_t dl) {
 +    size_t i = 0, o = 0;
@@ -57,6 +64,141 @@ index 6c34135..961b95d 100644
 +    memcpy(p + n - 3, "code", 5);
 +    if ((f = fopen(p, "wb"))) { fwrite(code, 1, ncode, f); fclose(f); x->written++; }
 +}
++static int u3_magic(const uint8_t *p) { return !memcmp(p, U3_GFX, 4) || !memcmp(p, U3_CS, 4); }
++static uint64_t u3_fnv(const uint8_t *p, size_t n) { uint64_t h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; } return h | 1; }
++static int u3_seen_add(u3_ctx *x, uint64_t h, int add) {   // 1 when the control section was not met before in this pass
++    if (!x->seen) return 1;
++    uint32_t m = (1u << 20) - 1, i = (uint32_t)(h ^ h >> 32) & m;
++    for (;; i = (i + 1) & m) {
++        if (x->seen[i] == h) return 0;
++        if (!x->seen[i]) { if (add && x->seen_n < m - (m >> 2)) { x->seen[i] = h; x->seen_n++; } return 1; }
++    }
++}
++static int u3_cap_cmp(const void *a, const void *b) { uint64_t p = *(const uint64_t *)a, q = *(const uint64_t *)b; return p < q ? -1 : p > q; }
++static void u3_cap_load(u3_ctx *x) {   // the control sections saved so far (captured while playing, or by an earlier scan), by a hash of their bytes
++    DIR *dp = opendir(x->dir); if (!dp) return;
++    struct dirent *e; size_t room = 0; uint8_t ctl[0x880]; char p[1200];
++    while ((e = readdir(dp))) {
++        if (strlen(e->d_name) != 20 || strcmp(e->d_name + 16, ".ctl") || strspn(e->d_name, "0123456789abcdef") != 16) continue;
++        uint8_t k[8]; for (int i = 0; i < 8; i++) { unsigned v = 0; sscanf(e->d_name + 2 * i, "%2x", &v); k[i] = (uint8_t)v; }
++        snprintf(p, sizeof p, "%s/%s", x->dir, e->d_name);
++        FILE *f = fopen(p, "rb"); if (!f) continue;
++        size_t n = fread(ctl, 1, sizeof ctl, f); fclose(f);
++        if (n < 0x760) continue;
++        if (x->ncap == room) { room = room ? 2 * room : 4096; void *q = realloc(x->cap, room * sizeof *x->cap); if (!q) break; x->cap = q; }
++        x->cap[x->ncap].h = u3_fnv(ctl, n); memcpy(x->cap[x->ncap].k, k, 8); x->ncap++;
++    }
++    closedir(dp);
++    if (x->ncap) qsort(x->cap, x->ncap, sizeof *x->cap, u3_cap_cmp);
++}
++static const uint8_t *u3_cap_find(const u3_ctx *x, uint64_t h) {
++    size_t lo = 0, hi = x->ncap;
++    while (lo < hi) { size_t mid = (lo + hi) / 2; if (x->cap[mid].h < h) lo = mid + 1; else hi = mid; }
++    return lo < x->ncap && x->cap[lo].h == h ? x->cap[lo].k : NULL;
++}
++static uint32_t u3_count_magic(const uint8_t *d, size_t a, size_t b) {   // code areas starting in [a, b)
++    uint32_t n = 0;
++    for (size_t at = a; at + 4 <= b; ) {
++        const uint8_t *m = memmem(d + at + 1, b - at - 1, U3_GFX + 1, 3); if (!m) break;
++        size_t q = (size_t)(m - d) - 1;
++        if (q + 4 > b) break;
++        if (d[q] == 0x78 || d[q] == 0x79) n++;
++        at = q + 1;
++    }
++    return n;
++}
++static void u3_bin_add(void *bins, int32_t v) {
++    struct { int32_t v; uint32_t n; } *b = bins;
++    for (int i = 0; i < 48; i++) { if (b[i].n && b[i].v == v) { b[i].n++; return; } if (!b[i].n) { b[i].v = v; b[i].n = 1; return; } }
++}
++static int u3_bin_top(const void *bins, int32_t *v) {
++    const struct { int32_t v; uint32_t n; } *b = bins; int best = -1;
++    for (int i = 0; i < 48; i++) if (b[i].n && (best < 0 || b[i].n > b[best].n)) best = i;
++    if (best < 0) return 0;
++    *v = b[best].v; return (int)b[best].n;
++}
++static void u3_bin_log(const char *what, const void *bins) {
++    struct { int32_t v; uint32_t n; } b[48]; memcpy(b, bins, sizeof b);
++    char s[600] = ""; size_t o = 0;
++    for (int shown = 0; shown < 10; shown++) {
++        int best = -1; for (int i = 0; i < 48; i++) if (b[i].n && (best < 0 || b[i].n > b[best].n)) best = i;
++        if (best < 0) break;
++        o += (size_t)snprintf(s + o, sizeof s - o, "%s%d×%u", shown ? ", " : "", b[best].v, b[best].n); b[best].n = 0;
++        if (o >= sizeof s) break;
++    }
++    if (*s) LOG("DM_OODLE_UE3: %s: %s", what, s);
++}
++static uint8_t *u3_code_file(const u3_ctx *x, const uint8_t *k, uint32_t want) {
++    char p[1200]; snprintf(p, sizeof p, "%s/%02x%02x%02x%02x%02x%02x%02x%02x.code", x->dir, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7]);
++    FILE *f = fopen(p, "rb"); if (!f) return NULL;
++    uint8_t *b = malloc(want); size_t n = b ? fread(b, 1, want, f) : 0; fclose(f);
++    if (n != want) { free(b); return NULL; }
++    return b;
++}
++// Pass 1: a control section no rule paired, met for the first time. When its shader was captured while playing, its code area is looked for in the package around it (by a piece from
++// its middle; its first bytes are a header many shaders share) and where it lies is counted.
++static void u3_learn(u3_ctx *x, const uint8_t *d, size_t len, size_t c, uint32_t nctl, uint32_t ncode) {
++    uint64_t h = u3_fnv(d + c, nctl);
++    if (!u3_seen_add(x, h, 1)) return;
++    x->lost_u++;
++    const uint8_t *k = u3_cap_find(x, h); if (!k) return;
++    if (++x->ev_match > 3000) return;   // enough to see the layout
++    uint8_t *code = u3_code_file(x, k, ncode); if (!code) { x->ev_nofile++; return; }
++    uint32_t po = ncode > 256 ? (ncode / 2) & ~3u : 0, pn = ncode - po < 64 ? ncode - po : 64;
++    size_t lo = c > U3_WIN ? c - U3_WIN : 0, hi = len - c > U3_WIN ? c + U3_WIN : len, a = SIZE_MAX; int dir = -1;
++    if (c + nctl + po + pn <= hi) {
++        const uint8_t *m = memmem(d + c + nctl + po, hi - c - nctl - po, code + po, pn);
++        if (m) { a = (size_t)(m - d) - po; dir = 0; }
++    }
++    if (dir < 0 && c >= (size_t)ncode && lo + po + pn <= c - ncode + po + pn) {   // the nearest one ending before the control section
++        size_t from = lo + po, end = c - ncode + po + pn;
++        for (const uint8_t *m; from + pn <= end && (m = memmem(d + from, end - from, code + po, pn)); from = (size_t)(m - d) + 1) { a = (size_t)(m - d) - po; dir = 1; }
++    }
++    if (dir < 0) { x->ev_miss++; free(code); return; }
++    int same = a + ncode <= len && !memcmp(d + a, code, ncode), magic = u3_magic(d + a);
++    free(code);
++    if (!same) { x->ev_diff++; return; }
++    if (magic) x->ev_magic++;
++    int64_t dist = dir ? (int64_t)c - (int64_t)(a + ncode) : (int64_t)a - (int64_t)(c + nctl);
++    uint32_t between = dir ? u3_count_magic(d, a + 1, c - ncode + 4) : u3_count_magic(d, c + nctl, a);   // the code areas the pass-2 search would meet first
++    if (dir) x->ev_bwd++; else x->ev_fwd++;
++    u3_bin_add(x->dist[dir], (int32_t)dist); u3_bin_add(x->rank[dir], (int32_t)between);
++    if (x->ev_shown++ < 6) {
++        char hb[3 * 24 + 1] = "", ha[3 * 16 + 1] = "";
++        for (int i = 0; i < 24 && (size_t)i < c; i++) snprintf(hb + 3 * i, 4, "%02x ", d[c - (c < 24 ? c : 24) + i]);
++        for (int i = 0; i < 16 && a >= 16; i++) snprintf(ha + 3 * i, 4, "%02x ", d[a - 16 + i]);
++        LOG("DM_OODLE_UE3: learn: control section %#x bytes (own %#x), code %#x bytes %s it by %lld bytes, %u code areas between, %s; before the control section: %s; before the code: %s",
++            nctl, u3_rd(d + c + 0x20), ncode, dir ? "before" : "after", (long long)dist, between, magic ? "code starts with its magic" : "code WITHOUT its magic", hb, ha);
++    }
++}
++// Pass 2: the learnt layout for a control section no rule paired and not captured yet. Returns 0 when it has to wait for the next blocks.
++static int u3_apply(u3_ctx *x, const uint8_t *d, size_t len, size_t c, uint32_t nctl, uint32_t ncode, int final) {
++    size_t a = SIZE_MAX;
++    if (x->rule_kind == 1 && !x->rule_dir) a = c + nctl + (size_t)x->rule_v;
++    else if (x->rule_kind == 1) { if (c >= (size_t)x->rule_v + ncode) a = c - x->rule_v - ncode; }
++    else if (!x->rule_dir) {   // the (v+1)-th code area after the control section
++        size_t at = c + nctl, hi = len - c > U3_WIN ? c + U3_WIN : len; int32_t seen = -1;
++        while (at + 4 <= hi) {
++            const uint8_t *m = memmem(d + at + 1, hi - at - 1, U3_GFX + 1, 3); if (!m) break;
++            size_t q = (size_t)(m - d) - 1;
++            if (q + 4 > hi) break;
++            if (u3_magic(d + q) && ++seen == x->rule_v) { a = q; break; }
++            at = q + 1;
++        }
++        if (a == SIZE_MAX && hi == len && !final && len - c < U3_CARRY) return 0;
++    } else {   // the (v+1)-th code area before it, counted from the control section
++        size_t lo = c > U3_WIN ? c - U3_WIN : 0; int32_t seen = -1;   // backwards from the control section: as far as the code lies, not the whole window
++        if (c >= (size_t)ncode + 4) for (size_t q = c - ncode; q >= lo; q--) {
++            if (d[q + 1] == 0x56 && d[q + 2] == 0x34 && d[q + 3] == 0x12 && (d[q] == 0x78 || d[q] == 0x79) && ++seen == x->rule_v) { a = q; break; }
++            if (q == lo) break;
++        }
++    }
++    if (a == SIZE_MAX) { x->applied_short++; return 1; }
++    if (a + ncode > len) { if (!final && a + ncode - c < U3_CARRY) return 0; x->applied_short++; return 1; }
++    if (x->rule_magic && !u3_magic(d + a)) { x->applied_short++; return 1; }
++    uint32_t w = x->written; u3_save(x, d + c, d + a, ncode, 3); x->applied += x->written - w;
++    return 1;
++}
 +// Shader records in buf[from, len): returns where the next scan starts (a control section not yet whole waits for the next blocks unless final)
 +static size_t u3_scan(u3_ctx *x, int final) {
 +    const uint8_t *d = x->buf; size_t len = x->len, c = x->from;
@@ -90,7 +232,17 @@ index 6c34135..961b95d 100644
 +        }
 +        for (uint32_t g = 4; g <= 256 && !got; g += 4)
 +            if ((size_t)ncode + g <= c && (!memcmp(d + c - g - ncode, U3_GFX, 4) || !memcmp(d + c - g - ncode, U3_CS, 4))) { u3_save(x, d + c, d + c - g - ncode, ncode, 2); got = 1; }
-+        if (!got) x->lost++;
++        if (!got) {
++            x->lost++;
++            if (x->pass == 1) u3_learn(x, d, len, c, nctl, ncode);
++            else if (x->pass == 2 && x->rule_kind) {
++                uint64_t h = u3_fnv(d + c, nctl);
++                if (!u3_cap_find(x, h) && u3_seen_add(x, h, 0)) {
++                    if (!u3_apply(x, d, len, c, nctl, ncode, final)) { x->lost--; return c; }
++                    u3_seen_add(x, h, 1);
++                }
++            }
++        }
 +        c += 4;
 +    }
 +    return c < len ? c : len;
@@ -189,48 +341,83 @@ index 6c34135..961b95d 100644
 +    }
 +    closedir(dp);
 +}
-+static void dm_oodle_ue3_maybe(void) {
-+    const char *dir = getenv("DM_OODLE_UE3"), *rom = getenv("DM_ROMFS");
-+    if (!dir || !*dir) return;
-+    if (!rom) { LOG("[RED] DM_OODLE_UE3: DM_ROMFS is not set"); return; }
-+    char mark[1200]; snprintf(mark, sizeof mark, "%s/ue3_scan2.txt", dir);   // 2: with the layouts after / beside the control section (a scan by an older shell runs again)
-+    if (!access(mark, F_OK)) return;
-+    mkdir(dir, 0777);
-+    u3_ctx x = {.dir = dir, .scratch_n = 16u << 20};
-+    x.buf = malloc(U3_BUF); x.scratch = malloc(x.scratch_n);
-+    if (!x.buf || !x.scratch) { LOG("[RED] DM_OODLE_UE3: no memory"); free(x.buf); free(x.scratch); return; }
-+    struct timeval t0, t1; gettimeofday(&t0, NULL);
-+    LOG("DM_OODLE_UE3: looking for compressed Unreal packages in %s (once; the shaders go to %s)", rom, dir);
++static int u3_run(u3_ctx *x, const char *rom) {   // every package of the RomFS and the overlay folders; 0 when the RomFS cannot be opened
 +    struct stat st;
-+    if (!stat(rom, &st) && S_ISDIR(st.st_mode)) u3_folder(&x, rom, 0);
++    if (!stat(rom, &st) && S_ISDIR(st.st_mode)) u3_folder(x, rom, 0);
 +    else {
 +        romfs_img *m = romfs_image_open(rom);
-+        if (!m) { LOG("[RED] DM_OODLE_UE3: %s is neither a folder nor a RomFS image", rom); free(x.buf); free(x.scratch); return; }
++        if (!m) return 0;
 +        for (uint64_t k = 1; k < m->n; k++) {
 +            const img_ent *e = &m->e[k]; uint8_t tag[4];
-+            if (x.nodec) break;
++            if (x->nodec) break;
 +            if (!e->type || e->b < 64 || !romfs_image_read(m->fd, tag, 4, (off_t)e->a) || memcmp(tag, U3_TAG, 4)) continue;
 +            char name[0x301]; memcpy(name, m->names + e->name, e->nlen); name[e->nlen] = 0;
-+            u3_package(&x, m->fd, e->a, e->b, name);
++            u3_package(x, m->fd, e->a, e->b, name);
 +        }
 +        romfs_image_close(m);
 +    }
 +    const char *ov = getenv("DM_ROMFS_OVERLAY");   // update / mod folders in front of the RomFS (a shader already saved keeps its file)
 +    if (ov && *ov) {
 +        char *list = strdup(ov), *save = NULL;
-+        for (char *p = list ? strtok_r(list, ":", &save) : NULL; p; p = strtok_r(NULL, ":", &save)) if (!stat(p, &st) && S_ISDIR(st.st_mode)) u3_folder(&x, p, 0);
++        for (char *p = list ? strtok_r(list, ":", &save) : NULL; p; p = strtok_r(NULL, ":", &save)) if (!stat(p, &st) && S_ISDIR(st.st_mode)) u3_folder(x, p, 0);
 +        free(list);
 +    }
-+    if (x.nodec) { LOG("[RED] DM_OODLE_UE3: stopped, the game's packages are not decoded (the game starts as usual; it tries again at the next start)"); free(x.buf); free(x.scratch); free(x.comp); return; }
++    return 1;
++}
++static void u3_free(u3_ctx *x) { free(x->buf); free(x->scratch); free(x->comp); free(x->cap); free(x->seen); }
++static void dm_oodle_ue3_maybe(void) {
++    const char *dir = getenv("DM_OODLE_UE3"), *rom = getenv("DM_ROMFS");
++    if (!dir || !*dir) return;
++    if (!rom) { LOG("[RED] DM_OODLE_UE3: DM_ROMFS is not set"); return; }
++    char mark[1200]; snprintf(mark, sizeof mark, "%s/ue3_scan3.txt", dir);   // 3: learns the layout from the captured shaders (a scan by an older shell runs again)
++    if (!access(mark, F_OK)) return;
++    mkdir(dir, 0777);
++    u3_ctx x = {.dir = dir, .scratch_n = 16u << 20, .pass = 1};
++    x.buf = malloc(U3_BUF); x.scratch = malloc(x.scratch_n); x.seen = calloc(1u << 20, sizeof *x.seen);
++    if (!x.buf || !x.scratch || !x.seen) { LOG("[RED] DM_OODLE_UE3: no memory"); u3_free(&x); return; }
++    u3_cap_load(&x);
++    struct timeval t0, t1; gettimeofday(&t0, NULL);
++    LOG("DM_OODLE_UE3: looking for compressed Unreal packages in %s (once; the shaders go to %s; %zu shaders saved so far to learn the layout from)", rom, dir, x.ncap);
++    if (!u3_run(&x, rom)) { LOG("[RED] DM_OODLE_UE3: %s is neither a folder nor a RomFS image", rom); u3_free(&x); return; }
++    if (x.nodec) { LOG("[RED] DM_OODLE_UE3: stopped, the game's packages are not decoded (the game starts as usual; it tries again at the next start)"); u3_free(&x); return; }
 +    gettimeofday(&t1, NULL);
 +    double s = (t1.tv_sec - t0.tv_sec) + (t1.tv_usec - t0.tv_usec) / 1e6;
 +    LOG("DM_OODLE_UE3: %u packages decoded with the game's decoder and %u LZ4 packages by the shell (%.0f MB) in %.1f s: %u shader records, %u new saved to %s (%u without their code area, %u blocks failed, %u zlib blocks among them left out)",
 +        x.pk_oodle, x.pk_lz4, x.raw / 1048576.0, s, x.found, x.written, dir, x.lost, x.failed, x.zlib_mixed);
 +    LOG("DM_OODLE_UE3: code area right before the control section %u (%u already captured), after it %u (%u), a few bytes before it %u (%u)",
 +        x.rule_found[0], x.rule_known[0], x.rule_found[1], x.rule_known[1], x.rule_found[2], x.rule_known[2]);
++    uint32_t ev = x.ev_fwd + x.ev_bwd;
++    LOG("DM_OODLE_UE3: learn: %u different control sections without a code area by these rules; %u of them were captured while playing: their code lies after the control section %u times, "
++        "before it %u times, not within 1 MB %u, differs %u, code file missing %u; %u of %u start with the code magic",
++        x.lost_u, x.ev_match, x.ev_fwd, x.ev_bwd, x.ev_miss, x.ev_diff, x.ev_nofile, x.ev_magic, ev);
++    u3_bin_log("learn: code after the control section, bytes between×times", x.dist[0]);
++    u3_bin_log("learn: code after the control section, code areas between×times", x.rank[0]);
++    u3_bin_log("learn: code before the control section, bytes between×times", x.dist[1]);
++    u3_bin_log("learn: code before the control section, code areas between×times", x.rank[1]);
++    int best = 0;
++    for (int dir2 = 0; dir2 < 2; dir2++) for (int kind = 1; kind <= 2; kind++) {
++        int32_t v; int n = u3_bin_top(kind == 1 ? (void *)x.dist[dir2] : (void *)x.rank[dir2], &v);
++        if (n > best) { best = n; x.rule_dir = dir2; x.rule_kind = kind; x.rule_v = v; }
++    }
++    uint32_t saved1 = x.written, applied = 0, short2 = 0; double s2 = 0;
++    if (best >= 8 && (uint64_t)best * 10 >= (uint64_t)ev * 6) {
++        x.rule_magic = (uint64_t)x.ev_magic * 10 >= (uint64_t)ev * 9;
++        LOG("DM_OODLE_UE3: learnt layout: the code area %s the control section, %s %d (%d of %u captured shaders)%s; pairing the other control sections that way",
++            x.rule_dir ? "before" : "after", x.rule_kind == 1 ? "bytes between" : "code areas between", x.rule_v, best, ev, x.rule_magic ? ", starting with its magic" : "");
++        u3_ctx y = x;   // pass 2: the same packages again, the learnt layout for every control section neither paired nor captured
++        y.pass = 2; y.found = y.written = y.lost = y.failed = y.zlib_mixed = y.pk = y.pk_oodle = y.pk_lz4 = 0; y.raw = 0; y.seen_n = 0;
++        memset(y.rule_found, 0, sizeof y.rule_found); memset(y.rule_known, 0, sizeof y.rule_known); memset(y.seen, 0, (1u << 20) * sizeof *y.seen);
++        u3_run(&y, rom);
++        gettimeofday(&t0, NULL); s2 = (t0.tv_sec - t1.tv_sec) + (t0.tv_usec - t1.tv_usec) / 1e6;
++        applied = y.applied; short2 = y.applied_short;
++        LOG("DM_OODLE_UE3: learnt layout: %u new shaders saved (%u paired, %u already there; %u control sections it did not fit) in %.1f s",
++            y.applied, y.rule_found[3], y.rule_known[3], y.applied_short, s2);
++        x.buf = y.buf; x.comp = y.comp; x.comp_cap = y.comp_cap;   // y may have grown the block memory
++    } else if (ev) LOG("DM_OODLE_UE3: learn: no single layout (best %d of %u): the shaders not captured yet stay to be captured while playing", best, ev);
++    else LOG("DM_OODLE_UE3: learn: none of the control sections without a code area was captured while playing, nothing to learn from");
 +    FILE *f = fopen(mark, "w");
-+    if (f) { fprintf(f, "lz4 %u\npackages %u\nmegabytes %.0f\nseconds %.1f\nrecords %u\nsaved %u\nlost %u\nfailed %u\n", x.pk_lz4, x.pk_oodle, x.raw / 1048576.0, s, x.found, x.written, x.lost, x.failed); fclose(f); }
-+    free(x.buf); free(x.scratch); free(x.comp);
++    if (f) { fprintf(f, "lz4 %u\npackages %u\nmegabytes %.0f\nseconds %.1f\nrecords %u\nsaved %u\nlost %u\nfailed %u\nlearnt_saved %u\nlearnt_misfit %u\nlearnt_seconds %.1f\n", x.pk_lz4, x.pk_oodle, x.raw / 1048576.0, s, x.found, saved1, x.lost, x.failed, applied, short2, s2); fclose(f); }
++    u3_free(&x);
 +}
 +
  void dm_oodle_job_maybe(void) {
