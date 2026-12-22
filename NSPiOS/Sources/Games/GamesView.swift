@@ -914,16 +914,17 @@ struct GameLogSheet: View {
     @State private var text = ""
     @State private var chunks: [String] = []
     @State private var loading = false
+    @State private var copied = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
+                // Kein Markieren im Text: es reichte nur über ein Stück (60 Zeilen), kopierte Logs hörten mittendrin auf
                 // In Stücken: ein einziger Text mit über 100.000 Zeichen ließ das Blatt beim Öffnen und Scrollen stocken
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
                         Text(chunk)
                             .font(.caption.monospaced())
-                            .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -942,6 +943,20 @@ struct GameLogSheet: View {
                 .padding(.horizontal)
                 .padding(.vertical, 6)
             }
+            .safeAreaInset(edge: .bottom) {
+                Button { Task { await copyAll() } } label: {
+                    Label(copied ? L("Copied", "Kopiert")
+                            : kind == 2 ? L("Copy shader log", "Shader-Log kopieren")
+                            : L("Copy whole log (game + build)", "Ganzes Log kopieren (Spiel + Build)"),
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(loading || text.isEmpty)
+                .padding(.horizontal)
+                .padding(.bottom, 6)
+            }
             .navigationTitle(game.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -958,24 +973,45 @@ struct GameLogSheet: View {
         }
     }
 
+    /// Spiel- und Build-Log zusammen, vollständig: das eine erklärt das andere, und beide werden immer gebraucht
+    private func copyAll() async {
+        let game = game, shown = text, kind = kind
+        var all = shown
+        if kind != 2 {
+            let other = await Self.read(game, kind: kind == 0 ? 1 : 0)
+            let parts = kind == 0 ? [shown, other] : [other, shown]
+            all = "===== GAME LOG =====\n" + parts[0] + "\n\n===== BUILD LOG =====\n" + parts[1] + "\n===== END =====\n"
+        }
+        UIPasteboard.general.string = all
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation { copied = true }
+        try? await Task.sleep(for: .seconds(2))
+        withAnimation { copied = false }
+    }
+
     /// Lesen, Kürzen und Zerlegen abseits des Hauptthreads (das Spiel-Log hat oft mehrere MB)
     private func load() async {
         text = ""; chunks = []; loading = true
-        let game = game, kind = kind
+        let full = await Self.read(game, kind: kind)
+        let parts = await Task.detached(priority: .userInitiated) { () -> [String] in
+            if full.isEmpty { return [L("No log yet.", "Noch kein Log.")] }
+            let lines = full.split(separator: "\n", omittingEmptySubsequences: false)
+            return stride(from: 0, to: lines.count, by: 60).map {
+                lines[$0..<min($0 + 60, lines.count)].joined(separator: "\n")
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        text = full; chunks = parts; loading = false
+    }
+
+    private static func read(_ game: GameEntry, kind: Int) async -> String {
         let library = GameLibrary.shared
         let header = kind != 0 ? "" : "state: \(game.state.rawValue) · shaders captured: \(library.capturedCount(game))/\(game.expectedShaders)"
             + " · prepared by LiveContainer: \(library.isPreparedByLiveContainer(game) ? "yes" : "no")\n"
         let docs = kind == 0 ? library.documents(game) : nil
-        let result = await Task.detached(priority: .userInitiated) { () -> (String, [String]) in
-            let full = kind == 0 ? Self.gameLog(header, docs: docs) : kind == 1 ? Self.latestLog(game) : Self.shaderLog(game)
-            if full.isEmpty { return (full, [L("No log yet.", "Noch kein Log.")]) }
-            let lines = full.split(separator: "\n", omittingEmptySubsequences: false)
-            return (full, stride(from: 0, to: lines.count, by: 60).map {
-                lines[$0..<min($0 + 60, lines.count)].joined(separator: "\n")
-            })
+        return await Task.detached(priority: .userInitiated) {
+            kind == 0 ? gameLog(header, docs: docs) : kind == 1 ? latestLog(game) : shaderLog(game)
         }.value
-        guard !Task.isCancelled else { return }
-        text = result.0; chunks = result.1; loading = false
     }
 
     /// log.txt der Spiel-Shell (Documents des Spiels in LiveContainer) plus Shader-Status.
