@@ -22,7 +22,8 @@ struct OpenCaseView<MenuContent: View>: View {
     @State private var closing = false
     /// 0 = Karte liegt im Fach, 1 = angehoben, 2 = eingerastet (Spiel startet)
     @State private var lift = 0
-    @State private var drag: CGFloat = 0
+    /// Geht auch zurück, wenn das System die Geste abbricht (z. B. Kontextmenü)
+    @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.35, bounce: 0.25))) private var drag: CGFloat = 0
     @State private var askCancel = false
 
     var body: some View {
@@ -67,17 +68,14 @@ struct OpenCaseView<MenuContent: View>: View {
     /// Hülle nach unten (oder oben) wegwischen = schließen. Nur rechts vom Buchrücken: links scrollt der Finger das Info-Blatt.
     private func swipe(from middle: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 14)
-            .onChanged { value in
+            .updating($drag) { value, drag, _ in
                 guard settled, !closing, value.startLocation.x > middle, abs(value.translation.height) > abs(value.translation.width) else { return }
                 drag = value.translation.height * 0.7
             }
             .onEnded { value in
-                guard !closing else { return }
                 if settled, value.startLocation.x > middle, abs(value.translation.height) > abs(value.translation.width),
                    abs(value.predictedEndTranslation.height) > 170 {
                     close()
-                } else {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.25)) { drag = 0 }
                 }
             }
     }
@@ -101,7 +99,6 @@ struct OpenCaseView<MenuContent: View>: View {
         settled = false
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.5, bounce: 0)) {
             open = 0
-            drag = 0
         } completion: {
             closed()
         }

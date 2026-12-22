@@ -757,7 +757,7 @@ struct GameSettingsSheet: View {
         NavigationStack {
             List {
                 fps60Section
-                if game.program.isExperimental { asyncSection }
+                smoothSection
                 Section {
                     ForEach(presets) { preset in
                         Button {
@@ -858,18 +858,32 @@ struct GameSettingsSheet: View {
         }
     }
 
-    /// Schalter für die eigene Spiel-Shell (ShellPatches/0006): Szenen-Objekte warten nicht auf ihren Shader
-    private var asyncSection: some View {
+    /// DM_PSO_ASYNC gibt es nur in der eigenen Spiel-Shell (ShellPatches/0006): Szenen-Objekte warten nicht auf ihren Shader.
+    /// DM_PRESENT_DRAIN: nach einem Ruckler bleibt sonst dauerhaft ein Bild in der Warteschlange stehen (33 ms bei 30 fps);
+    /// nxnative hat es auf dem Mac an, auf iOS mangels Messung aus – daher hier ein Schalter.
+    private var smoothSection: some View {
         Section {
-            Toggle(isOn: Binding(get: { values["DM_PSO_ASYNC"] == "1" }, set: { values["DM_PSO_ASYNC"] = $0 ? "1" : "" })) {
-                SettingLabel(L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind", color: Theme.accent)
+            if game.program.isExperimental {
+                toggle("DM_PSO_ASYNC", L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind")
             }
-            .tint(Theme.accent)
-            .listRowBackground(Theme.rowBackground)
+            toggle("DM_PRESENT_DRAIN", L("More direct controls", "Direktere Steuerung"), icon: "bolt.fill")
+        } header: {
+            Text(L("Smoother (new, for this game only)", "Flüssiger (neu, nur für dieses Spiel)"))
         } footer: {
-            Text(L("Fewer stutters: the game keeps running while a new shader is built. The object it belongs to can appear a moment later. New and only for this game – needs the current game shell (long-press the game › Update game shell).",
-                   "Weniger Ruckler: das Spiel läuft weiter, während ein neuer Shader gebaut wird. Das Objekt dazu kann einen Moment später erscheinen. Neu und nur für dieses Spiel – braucht die aktuelle Spiel-Shell (Spiel gedrückt halten › Spiel-Shell aktualisieren)."))
+            Text((game.program.isExperimental
+                  ? L("Don't wait for new shaders: fewer stutters, an object can appear a moment later. Needs the current game shell (hold the game › Update game shell).\n",
+                      "Nicht auf neue Shader warten: weniger Ruckler, ein Objekt kann einen Moment später erscheinen. Braucht die aktuelle Spiel-Shell (Spiel halten › Spiel-Shell aktualisieren).\n") : "")
+                 + L("More direct controls: clears the picture that stays queued after a stutter – up to 33 ms less delay at 30 fps.",
+                     "Direktere Steuerung: räumt das Bild weg, das nach einem Ruckler in der Warteschlange stehen bleibt – bis zu 33 ms weniger Verzögerung bei 30 fps."))
         }
+    }
+
+    private func toggle(_ key: String, _ title: String, icon: String) -> some View {
+        Toggle(isOn: Binding(get: { values[key] == "1" }, set: { values[key] = $0 ? "1" : "" })) {
+            SettingLabel(title, icon: icon, color: Theme.accent)
+        }
+        .tint(Theme.accent)
+        .listRowBackground(Theme.rowBackground)
     }
 
     private func saveFPS60() {

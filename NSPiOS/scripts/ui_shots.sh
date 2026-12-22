@@ -61,12 +61,29 @@ shot() {   # shot <Name> <Wartezeit> <Startargumente …>
   xcrun simctl spawn "$DEVICE" launchctl list 2>/dev/null | grep "$ID" >/dev/null || echo "::warning::$name: App läuft nicht mehr"
 }
 shot 00-warmup 12 -demoTab games
+# Startzeit: vom Aufruf bis zum ersten richtigen Bild (der leere Startbildschirm ist als PNG winzig); dazu ein Profil des Hauptthreads
+for i in 1 2 3 4 5; do
+  xcrun simctl terminate "$DEVICE" $ID 2>/dev/null || true
+  sleep 1
+  if [ $i -le 2 ]; then (sample NSPiOS 3 -wait -mayDie -file "$OUT/start-$i.sample.txt" >/dev/null 2>&1 || true) & fi
+  T0=$(python3 -c 'import time; print(time.time())')
+  xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO -demoTab games -gamesLayout cases >/dev/null
+  TL=$(python3 -c 'import time; print(time.time())')
+  for n in $(seq 1 40); do
+    xcrun simctl io "$DEVICE" screenshot "$OUT/start.png" >/dev/null 2>&1 || true
+    [ "$(stat -f %z "$OUT/start.png")" -gt 2000000 ] && break
+    sleep 0.1
+  done
+  python3 -c "import time; t=time.time(); print('Startzeit $i: Aufruf %.2f s, erstes Bild nach %.2f s ($n Fotos)' % ($TL-$T0, t-$T0))"
+  sleep 3
+done
+rm -f "$OUT/start.png"
 shot 01-cases 7 -demoTab games -gamesLayout cases
 xcrun simctl terminate "$DEVICE" $ID || true
 xcrun simctl io "$DEVICE" recordVideo --codec h264 --force "$OUT/open.mp4" & REC=$!
 sleep 2
-xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO -demoTab games -gamesLayout cases -demoOpen YES >/dev/null
-sleep 10
+xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO $PLAYED -demoTab games -gamesLayout cases -demoOpen YES >/dev/null
+sleep 12
 kill -INT $REC; wait $REC || true
 xcrun simctl io "$DEVICE" screenshot "$OUT/02-open.png" >/dev/null 2>&1
 shot 03-cards 7 -demoTab games -gamesLayout cards

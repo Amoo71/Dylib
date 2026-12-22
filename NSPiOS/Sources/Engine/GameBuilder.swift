@@ -143,7 +143,7 @@ final class GameBuilder: ObservableObject {
         return index
     }()
 
-    private nonisolated static let buildIDCache = NSCache<NSString, NSString>()
+    private nonisolated(unsafe) static let buildIDCache = NSCache<NSString, NSString>()   // NSCache ist selbst threadsicher
 
     /// Build-ID des Hauptprogramms (NSO-Header 0x40, 16 Bytes, wie der Packer sie liest).
     nonisolated static func mainBuildID(exefs: URL) -> String? {

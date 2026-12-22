@@ -1637,8 +1637,47 @@ def _cap_stage(code, ctl=b''):
     return _STAGES.get((w >> 10) & 0xf)
 
 
+def _cap_record(key, ctl_path, code_path):
+    """Eine Aufnahme → (Grund, Text) = weglassen, oder (Paket, Zeile für shader_map, Zeile für shader_facts, Datensatz)."""
+    import struct
+    if not code_path.is_file(): return 'no code area saved', key
+    ctl, code = ctl_path.read_bytes(), code_path.read_bytes()
+    if ctl[:4] != _CTL_MAGIC: return 'no control section', key
+    if _CTL_MAGIC in code or b'BTCDBTCD' in code + ctl: return 'code area runs into another shader', key
+    st = _cap_stage(code, ctl)
+    if st is None: return 'unknown stage', '%s (code %s, header %s)' % (key, code[:4].hex(), code[0x30:0x34].hex())
+    fact = ''
+    if st[0] == 'cs':
+        if len(ctl) < 0x758: return 'compute, control section too short', key
+        x, y, z = struct.unpack_from('<3I', ctl, 0x748); sh = struct.unpack_from('<I', ctl, 0x754)[0]
+        if not x * y * z: return 'compute, no thread group', key
+        fact = '%s\t{"local": [%d, %d, %d], "shared": %d}\n' % (key, x, y, z, (sh + 15) // 16 * 16)
+    name = '%s_nvncap.bin' % st[0]
+    rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
+    # Index-Spalte fest 0: der Übersetzer (rec_of) und die Shell finden einen Datensatz über seinen Schlüssel. Mit der
+    # laufenden Nummer verschob jeder neu aufgenommene Shader die Zeilen aller folgenden – deren Cache-Schlüssel
+    # (dmsh_build shader_key nimmt die Zeile mit) änderte sich und ALLE wurden neu übersetzt (Outlast 2: 6 min für +13)
+    return name, '%s\t0\t%s\t%s\t%s%s\n' % (name, st[1], key, _CAP_SRC, key), fact, bytes(rec) + code + ctl
+
+
+_CAP_VERSION = 'nvncap-v3'   # hochzählen, wenn _cap_record / _cap_stage anders entscheiden: alte Ergebnisse gelten dann nicht mehr
+
+
+def _cap_known(cdir):
+    """Ergebnisse je Aufnahme aus dem letzten Bau: Schlüssel → [Stand der Dateien, Ergebnis von _cap_record mit (Anfang, Länge)
+    im Paket statt des Datensatzes], dazu die Pakete. Bei neuen Shadern sind so nur die neuen Dateien zu lesen."""
+    try:
+        idx = json.loads((cdir / 'index.json').read_text())
+        if idx.get('version') != _CAP_VERSION: return {}, {}
+        bins = {n: (cdir / n).read_bytes() for n in idx['sizes']}
+        if any(len(bins[n]) != size for n, size in idx['sizes'].items()): return {}, {}
+        return idx['known'], bins
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, {}
+
+
 def add_nvn_capture(pkg, tb, cap):
-    import re, shutil, struct
+    import re, shutil
     smap, facts = tb / 'shader_map.tsv', tb / 'shader_facts.tsv'
     for f in pkg.glob('*_nvncap.bin'): f.unlink()
     if smap.is_file():
@@ -1660,12 +1699,12 @@ def add_nvn_capture(pkg, tb, cap):
     # Zehntausende kleine Dateien sind auf dem Telefon das Langsame (Outlast: ~19000 Paare, ~90 s): das Ergebnis bleibt im
     # Aufnahme-Ordner liegen und gilt, solange dieselben Dateien (Name, Größe, Zeit) und dieselben Tabellen-Schlüssel da sind
     import hashlib
-    ent = []
+    ent, stand = [], {}
     with os.scandir(cap) as it:
         for e in it:
             if e.name.endswith(('.ctl', '.code')) and e.is_file():
-                stt = e.stat(); ent.append('%s %d %d' % (e.name, stt.st_size, stt.st_mtime_ns))
-    sig = hashlib.sha256(('nvncap-v3\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
+                stt = e.stat(); stand[e.name] = '%d %d' % (stt.st_size, stt.st_mtime_ns); ent.append('%s %s' % (e.name, stand[e.name]))
+    sig = hashlib.sha256((_CAP_VERSION + '\n' + '\n'.join(sorted(ent)) + '\n--\n' + '\n'.join(sorted(have))).encode()).hexdigest()
     cdir = cap / '.nvncap_cache'
     if (cdir / 'sig.txt').is_file() and (cdir / 'sig.txt').read_text().strip() == sig:
         try:
@@ -1683,29 +1722,27 @@ def add_nvn_capture(pkg, tb, cap):
         except OSError:
             pass
     recs, rows, fact_rows = {}, [], []
-    for ctl_path in sorted(cap.glob('*.ctl')):
-        key = ctl_path.stem.lower()
-        code_path = ctl_path.with_suffix('.code')
+    known, bins = _cap_known(cdir)
+    index, sizes = {}, {}
+    for ctl_name in sorted(n for n in stand if n.endswith('.ctl')):
+        key = ctl_name[:-4].lower()
+        code_name = ctl_name[:-4] + '.code'
         if not re.fullmatch('[0-9a-f]{16}', key) or key in have: continue
-        if not code_path.is_file(): drop('no code area saved', key); continue
-        ctl, code = ctl_path.read_bytes(), code_path.read_bytes()
-        if ctl[:4] != _CTL_MAGIC: drop('no control section', key); continue
-        if _CTL_MAGIC in code or b'BTCDBTCD' in code + ctl: drop('code area runs into another shader', key); continue
-        st = _cap_stage(code, ctl)
-        if st is None: drop('unknown stage', '%s (code %s, header %s)' % (key, code[:4].hex(), code[0x30:0x34].hex())); continue
-        if st[0] == 'cs':
-            if len(ctl) < 0x758: drop('compute, control section too short', key); continue
-            x, y, z = struct.unpack_from('<3I', ctl, 0x748); sh = struct.unpack_from('<I', ctl, 0x754)[0]
-            if not x * y * z: drop('compute, no thread group', key); continue
-            fact_rows.append('%s\t{"local": [%d, %d, %d], "shared": %d}\n' % (key, x, y, z, (sh + 15) // 16 * 16))
-        name = '%s_nvncap.bin' % st[0]
-        rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
-        lst = recs.setdefault(name, [])
-        # Index-Spalte fest 0: der Übersetzer (rec_of) und die Shell finden einen Datensatz über seinen Schlüssel. Mit der
-        # laufenden Nummer verschob jeder neu aufgenommene Shader die Zeilen aller folgenden – deren Cache-Schlüssel
-        # (dmsh_build shader_key nimmt die Zeile mit) änderte sich und ALLE wurden neu übersetzt (Outlast 2: 6 min für +13)
-        rows.append('%s\t0\t%s\t%s\t%s%s\n' % (name, st[1], key, _CAP_SRC, key))
-        lst.append(bytes(rec) + code + ctl)
+        state = '%s|%s' % (stand[ctl_name], stand.get(code_name))
+        old = known.get(key)
+        if old and old[0] == state:
+            res = old[1]
+            if len(res) == 4: res = (res[0], res[1], res[2], bins[res[0]][res[3][0]:res[3][0] + res[3][1]])
+        else:
+            res = _cap_record(key, cap / ctl_name, cap / code_name)
+        if len(res) == 2:
+            drop(*res); index[key] = [state, res]; continue
+        name, row, fact, rec = res
+        rows.append(row)
+        if fact: fact_rows.append(fact)
+        recs.setdefault(name, []).append(rec)
+        at = sizes.get(name, 0); sizes[name] = at + len(rec)
+        index[key] = [state, (name, row, fact, (at, len(rec)))]
         have.add(key)
     for name, lst in recs.items():
         (pkg / name).write_bytes(b''.join(lst))
@@ -1721,6 +1758,7 @@ def add_nvn_capture(pkg, tb, cap):
         (cdir / 'rows.tsv').write_text(''.join(rows), encoding='utf-8')
         (cdir / 'facts.tsv').write_text(''.join(fact_rows), encoding='utf-8')
         (cdir / 'dropped.json').write_text(json.dumps(_CAP_DROPPED))
+        (cdir / 'index.json').write_text(json.dumps({'version': _CAP_VERSION, 'sizes': sizes, 'known': index}))
         (cdir / 'sig.txt').write_text(sig + '\n')
     except OSError:
         shutil.rmtree(cdir, ignore_errors=True)
