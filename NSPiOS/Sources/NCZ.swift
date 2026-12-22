@@ -193,38 +193,82 @@ enum NCZ {
                                      cancel: CancelFlag, progress: (_ done: UInt64, _ total: UInt64) -> Void) throws -> UInt64 {
         guard let ctx = api.create() else { throw Failure.unavailable }
         defer { _ = api.free(ctx) }
-        let inSize = 4 << 20, outSize = 4 << 20
+        // Entpacken geht nur der Reihe nach, Verschlüsseln und Schreiben nicht: ein Kern füllt Puffer, die übrigen geben sie
+        // aus (jeder an seine Stelle in der Datei). Früher machte ein Kern alles nacheinander.
+        let inSize = 4 << 20, outSize = 4 << 20, slots = 5
         let input = UnsafeMutableRawPointer.allocate(byteCount: inSize, alignment: 64)
-        let output = UnsafeMutableRawPointer.allocate(byteCount: outSize, alignment: 64)
-        let scratch = UnsafeMutableRawPointer.allocate(byteCount: outSize + 32, alignment: 64)
-        let scratchOut = UnsafeMutableRawPointer.allocate(byteCount: outSize + 32, alignment: 64)
-        defer { input.deallocate(); output.deallocate(); scratch.deallocate(); scratchOut.deallocate() }
+        let buffers = (0..<slots).map { _ in UnsafeMutableRawPointer.allocate(byteCount: outSize, alignment: 64) }
+        let scratches = (0..<slots).map { _ in UnsafeMutableRawPointer.allocate(byteCount: 2 * (outSize + 64), alignment: 64) }
+        let queue = DispatchQueue(label: "nspios.ncz", qos: .userInitiated, attributes: .concurrent)
+        let writing = DispatchGroup()
+        let available = DispatchSemaphore(value: slots)
+        let lock = NSLock()
+        var unused = Array(0..<slots)
+        var failure: Error?
+        defer {
+            writing.wait()   // erst freigeben, wenn niemand mehr daraus schreibt
+            input.deallocate(); buffers.forEach { $0.deallocate() }; scratches.forEach { $0.deallocate() }
+            for _ in unused.count..<slots { available.signal() }   // eine Semaphore unter ihrem Startwert freizugeben, stürzt ab
+        }
+        func take() -> Int {
+            available.wait()
+            lock.lock(); defer { lock.unlock() }
+            return unused.removeLast()
+        }
+        func write(_ slot: Int, _ count: Int, at position: UInt64) {
+            queue.async(group: writing) {
+                do {
+                    try emit(buffers[slot], count, at: position, sections: sections, scratch: scratches[slot],
+                             scratchOut: scratches[slot] + outSize + 64, to: out)
+                } catch {
+                    lock.lock(); if failure == nil { failure = error }; lock.unlock()
+                }
+                lock.lock(); unused.append(slot); lock.unlock()
+                available.signal()
+            }
+        }
+        func check() throws {
+            lock.lock(); defer { lock.unlock() }
+            if let failure { throw failure }
+        }
 
         var readPos = dataStart
         var ncaPos: UInt64 = 0x4000
         var lastResult = 0
+        var slot = take(), filled = 0
         let compressedTotal = end - dataStart
         while readPos < end {
             if cancel.isCancelled { throw PackageError.cancelled }
+            try check()
             let n = Int(min(UInt64(inSize), end - readPos))
             try readExactly(fd, input, n, readPos)
             readPos += UInt64(n)
             var zin = ZIn(src: UnsafeRawPointer(input), size: n, pos: 0)
-            repeat {
-                var zout = ZOut(dst: output, size: outSize, pos: 0)
+            while true {
+                var zout = ZOut(dst: buffers[slot], size: outSize, pos: filled)
                 lastResult = withUnsafeMutablePointer(to: &zout) { o in
                     withUnsafeMutablePointer(to: &zin) { i in api.stream(ctx, UnsafeMutableRawPointer(o), UnsafeMutableRawPointer(i)) }
                 }
                 if api.isError(lastResult) != 0 { throw zstdError(api, lastResult) }
-                if zout.pos > 0 {
-                    try emit(output, zout.pos, at: ncaPos, sections: sections, scratch: scratch, scratchOut: scratchOut, to: out)
-                    ncaPos += UInt64(zout.pos)
+                filled = zout.pos
+                let full = filled == outSize
+                if full {
+                    write(slot, filled, at: ncaPos)
+                    ncaPos += UInt64(filled)
+                    slot = take(); filled = 0
                 }
-                // weiter, solange Eingabe übrig ist oder der Ausgabepuffer voll war (dann kann noch mehr kommen)
-                if zin.pos >= zin.size && zout.pos < outSize { break }
-            } while true
+                // weiter, solange Eingabe übrig ist oder der Ausgabepuffer voll war (dann kann noch mehr kommen). Ist der Strom
+                // schon zu Ende (0), nicht noch einmal fragen: zstd erwartete dann einen neuen und meldete „nicht fertig“
+                if zin.pos >= zin.size && (!full || lastResult == 0) { break }
+            }
             progress(readPos - dataStart, compressedTotal)
         }
+        if filled > 0 {
+            write(slot, filled, at: ncaPos)
+            ncaPos += UInt64(filled)
+        }
+        writing.wait()
+        try check()
         guard lastResult == 0 else { throw Failure.corrupt(L("zstd stream ends early", "zstd-Strom endet zu früh")) }
         return ncaPos
     }

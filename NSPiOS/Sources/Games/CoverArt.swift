@@ -7,6 +7,8 @@ struct GameArt: @unchecked Sendable {
     let front: UIImage
     let spine: UIImage
     let card: UIImage
+    /// Leitfarbe des Titelbilds für das Licht hinter der Hülle
+    let tint: Color
 }
 
 /// Lädt und zeichnet die Bilder einmal im Hintergrund. Die Ansichten zeigen danach nur noch fertige Bitmaps –
@@ -129,7 +131,31 @@ enum CoverArt {
             try? FileManager.default.copyItem(at: found.url, to: saved)
         }
         let icon = found?.image ?? own
-        return (stamp, GameArt(icon: icon, front: front(icon, cover: own, title: game.name), spine: spine(title: game.name), card: card(icon, title: game.name)))
+        return (stamp, GameArt(icon: icon, front: front(icon, cover: own, title: game.name), spine: spine(title: game.name), card: card(icon, title: game.name), tint: tint(own ?? icon)))
+    }
+
+    /// Leitfarbe: Mittel aus 12 × 12 Bildpunkten, kräftige Farben zählen mehr als graue, schwarze und weiße.
+    static func tint(_ image: UIImage?) -> Color {
+        let n = 12
+        var pixels = [UInt8](repeating: 0, count: n * n * 4)
+        guard let source = image?.cgImage,
+              let ctx = CGContext(data: &pixels, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return Color(red: 0.34, green: 0.40, blue: 0.85) }
+        ctx.interpolationQuality = .medium
+        ctx.draw(source, in: CGRect(x: 0, y: 0, width: n, height: n))
+        guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return .gray }
+        var sum = (r: 0.0, g: 0.0, b: 0.0), weight = 0.0
+        for i in 0..<n * n {
+            let r = Double(data[i * 4]) / 255, g = Double(data[i * 4 + 1]) / 255, b = Double(data[i * 4 + 2]) / 255
+            let high = max(r, g, b), w = 0.02 + (high - min(r, g, b)) * high
+            sum = (sum.r + r * w, sum.g + g * w, sum.b + b * w)
+            weight += w
+        }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0
+        UIColor(red: sum.r / weight, green: sum.g / weight, blue: sum.b / weight, alpha: 1)
+            .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
+        // fast graue Titelbilder bleiben grau, alle anderen leuchten
+        return Color(hue: hue, saturation: saturation < 0.12 ? saturation : max(saturation, 0.55), brightness: max(brightness, 0.70))
     }
 
     // MARK: Zeichnen

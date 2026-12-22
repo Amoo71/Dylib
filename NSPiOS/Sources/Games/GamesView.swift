@@ -78,7 +78,11 @@ struct GamesView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .background { AmbientBackground() }
+            .background {
+                AmbientBackground().overlay {
+                    if layout == .cases, let game = centeredGame { CoverGlow(tint: artStore.art[game.titleID]?.tint) }
+                }
+            }
             .overlay {
                 if library.games.isEmpty {
                     EmptyState(icon: "gamecontroller", title: L("No games yet", "Noch keine Spiele")) {
@@ -223,6 +227,11 @@ struct GamesView: View {
                 .contentTransition(.opacity)
             GameStatusView(game: game, captured: captured(game), progress: progress(game), prepared: facts(game).prepared)
                 .frame(maxWidth: 260)
+            if let played = PlayTime.line(last: facts(game).lastPlayed, total: facts(game).playTime) {
+                Label(played, systemImage: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if !hints.isEmpty {
                 Label(L("\(hints.count) note(s) – tap to open", "\(hints.count) Hinweis\(hints.count == 1 ? "" : "e") – antippen zum Öffnen"), systemImage: "info.circle")
                     .font(.caption)
@@ -276,7 +285,7 @@ struct GamesView: View {
                              play: { library.launch(library.game(id) ?? game) },
                              showLog: { sheet = .log(game) },
                              cancelBuild: { library.cancelBuild(game) },
-                             closed: { opened = nil; opening = nil })
+                             closed: { opened = nil; opening = nil }) { menu(for: game) }
                     .id(id)
             } else {
                 Color.clear.onAppear { opened = nil; opening = nil }   // inzwischen gelöscht
@@ -296,6 +305,10 @@ struct GamesView: View {
             Dictionary(games.map { ($0.titleID, GameFacts.collect($0)) }, uniquingKeysWith: { first, _ in first })
         }.value
         if fresh != facts { facts = fresh }
+        // Beim ersten Mal liegt das zuletzt gespielte Spiel vorn
+        if centered == nil, let last = fresh.filter({ $0.value.lastPlayed != nil }).max(by: { $0.value.lastPlayed! < $1.value.lastPlayed! }) {
+            centered = last.key
+        }
         await artStore.load(games)
     }
 
@@ -352,7 +365,7 @@ struct GamesView: View {
         }
         guard UserDefaults.standard.bool(forKey: "demoOpen") else { return }
         try? await Task.sleep(for: .seconds(4))
-        if let game = library.games.first { open(game) }
+        if let game = UserDefaults.standard.string(forKey: "demoGame").flatMap({ library.game($0) }) ?? centeredGame { open(game) }
     }
     #endif
 }

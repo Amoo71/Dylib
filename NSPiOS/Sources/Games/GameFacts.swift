@@ -14,6 +14,8 @@ struct GameFacts: Equatable, Sendable {
     var alias: String?
     var versionMatches = true
     var wantedVersion = ""
+    var lastPlayed: Date?
+    var playTime: TimeInterval = 0
 
     nonisolated static func collect(_ game: GameEntry) -> GameFacts {
         var facts = GameFacts()
@@ -21,10 +23,15 @@ struct GameFacts: Equatable, Sendable {
         let profile = program.profile
         facts.dlc = GameBuilder.dlcIDs(game.titleID).count
         facts.prepared = false
+        var container = game.dataUUID
         if let app = LiveContainer.applicationsDir?.appendingPathComponent(game.bundleName, isDirectory: true),
            let info = GameLibrary.readPlist(app.appendingPathComponent("LCAppInfo.plist")) {
             facts.prepared = info["LCPatchRevision"] != nil
+            if let assigned = info["LCDataUUID"] as? String, !assigned.isEmpty { container = assigned }
         }
+        facts.lastPlayed = PlayTime.lastPlayed(game.titleID)
+        facts.playTime = PlayTime.total(game.titleID, documents: LiveContainer.dataRoot?.appendingPathComponent(container, isDirectory: true)
+            .appendingPathComponent("Documents", isDirectory: true))
         facts.experimental = program.isExperimental
         facts.shellOutdated = game.state == .ready && facts.experimental && GameBuilder.ownShell.map { $0.file != game.builtShell } == true
         facts.newNxnative = !facts.shellOutdated && game.state == .ready && game.packerTag != GameBuilder.shellTag

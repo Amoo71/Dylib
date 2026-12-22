@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Aufgeklappte Hülle: links das Blatt mit den Infos, rechts die Spielkarte mit Play.
-struct OpenCaseView: View {
+struct OpenCaseView<MenuContent: View>: View {
     let game: GameEntry
     let art: GameArt?
     let facts: GameFacts
@@ -14,12 +14,16 @@ struct OpenCaseView: View {
     let showLog: () -> Void
     let cancelBuild: () -> Void
     let closed: () -> Void
+    @ViewBuilder let menu: () -> MenuContent
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var open: Double = 0
     @State private var settled = false
     @State private var closing = false
-    @State private var launching = false
+    /// 0 = Karte liegt im Fach, 1 = angehoben, 2 = eingerastet (Spiel startet)
+    @State private var lift = 0
+    @State private var drag: CGFloat = 0
+    @State private var askCancel = false
 
     var body: some View {
         GeometryReader { geo in
@@ -29,6 +33,7 @@ struct OpenCaseView: View {
                 Rectangle()
                     .fill(.ultraThinMaterial)
                     .overlay(Color.black.opacity(0.25))
+                    .overlay { CoverGlow(tint: art?.tint, center: .center) }
                     .opacity(open)
                     .ignoresSafeArea()
                     .contentShape(.rect)
@@ -40,6 +45,8 @@ struct OpenCaseView: View {
                     .modifier(CaseFlight(progress: reduceMotion ? 1 : open, page: page, middle: middle,
                                          start: startRect(in: geo, page: page, middle: middle)))
                     .opacity(reduceMotion ? open : 1)
+                    .offset(y: drag)
+                    .simultaneousGesture(swipe(from: middle.x))
             }
         }
         .onAppear {
@@ -50,7 +57,29 @@ struct OpenCaseView: View {
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: settled)
-        .sensoryFeedback(.impact(weight: .heavy), trigger: launching) { _, now in now }
+        .sensoryFeedback(.impact(weight: .heavy), trigger: lift) { _, now in now == 2 }
+        .confirmationDialog(L("Cancel this build?", "Bau abbrechen?"), isPresented: $askCancel, titleVisibility: .visible) {
+            Button(L("Cancel build", "Bau abbrechen"), role: .destructive, action: cancelBuild)
+            Button(L("Keep building", "Weiter bauen"), role: .cancel) {}
+        }
+    }
+
+    /// Hülle nach unten (oder oben) wegwischen = schließen. Nur rechts vom Buchrücken: links scrollt der Finger das Info-Blatt.
+    private func swipe(from middle: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { value in
+                guard settled, !closing, value.startLocation.x > middle, abs(value.translation.height) > abs(value.translation.width) else { return }
+                drag = value.translation.height * 0.7
+            }
+            .onEnded { value in
+                guard !closing else { return }
+                if settled, value.startLocation.x > middle, abs(value.translation.height) > abs(value.translation.width),
+                   abs(value.predictedEndTranslation.height) > 170 {
+                    close()
+                } else {
+                    withAnimation(.spring(duration: 0.35, bounce: 0.25)) { drag = 0 }
+                }
+            }
     }
 
     static func pageSize(in size: CGSize) -> CGSize {
@@ -72,18 +101,25 @@ struct OpenCaseView: View {
         settled = false
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.5, bounce: 0)) {
             open = 0
+            drag = 0
         } completion: {
             closed()
         }
     }
 
+    /// Karte anheben, einrasten lassen, dann startet das Spiel.
     private func launch() {
-        guard !launching else { return }
-        withAnimation(.spring(duration: 0.28, bounce: 0.2)) { launching = true }
+        guard lift == 0 else { return }
         Task {
-            try? await Task.sleep(for: .milliseconds(260))
+            if !reduceMotion {
+                withAnimation(.spring(duration: 0.24, bounce: 0.1)) { lift = 1 }
+                try? await Task.sleep(for: .milliseconds(210))
+            }
+            withAnimation(.spring(duration: 0.18, bounce: 0.35)) { lift = 2 }
+            try? await Task.sleep(for: .milliseconds(170))
             play()
-            withAnimation(.spring(duration: 0.4)) { launching = false }
+            try? await Task.sleep(for: .milliseconds(500))
+            withAnimation(.spring(duration: 0.4)) { lift = 0 }
         }
     }
 
@@ -139,8 +175,11 @@ struct OpenCaseView: View {
                 GameHintList(hints: hints)
                 Divider()
                 VStack(alignment: .leading, spacing: 3) {
+                    if let played = PlayTime.line(last: facts.lastPlayed, total: facts.playTime) {
+                        Text(L("Played ", "Gespielt ") + played)
+                    }
                     if let built = game.builtAt {
-                        Text(L("Built \(built.formatted(date: .abbreviated, time: .shortened))", "Gebaut \(built.formatted(date: .abbreviated, time: .shortened))"))
+                        Text(L("Built ", "Gebaut ") + built.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: PlayTime.locale)))
                     }
                     if let shaders = game.builtShaders, shaders > 0 {
                         Text("\(shaders) \(L("shaders", "Shader"))")
@@ -160,59 +199,108 @@ struct OpenCaseView: View {
         .clipShape(CasePlastic.shape(spineOnRight: true))
     }
 
+    /// Rechte Seite: das Fach mit der Spielkarte. Die ganze Karte ist der Knopf (Spielen, Bau abbrechen oder Logs).
     private func cardPage(_ page: CGSize) -> some View {
-        let cardWidth = page.width * 0.56
-        return VStack(spacing: page.height * 0.045) {
+        let cardWidth = page.width * 0.72
+        return VStack(spacing: page.height * 0.03) {
             ZStack {
                 Image(uiImage: CoverArt.slot)
                     .resizable()
                     .frame(width: cardWidth * 340 / 284, height: cardWidth * 340 / 284 * 480 / 340)
-                if let art {
-                    Image(uiImage: art.card)
-                        .resizable()
-                        .frame(width: cardWidth, height: cardWidth * CoverArt.cardAspect)
-                        .offset(x: cardWidth * 0.022)
-                        .shadow(color: .black.opacity(0.45), radius: launching ? 12 : 3, y: launching ? 10 : 2)
-                        .scaleEffect(launching ? 1.12 : 1)
-                        .offset(y: launching ? -page.height * 0.06 : 0)
-                }
+                Button(action: act) { cartridge(cardWidth) }
+                    .buttonStyle(CartridgePress())
+                    .disabled(busy && !building)
+                    .contentShape(.contextMenuPreview, .rect(cornerRadius: 14))
+                    .contextMenu { menu() }
+                    .accessibilityLabel(actionTitle)
+                    .offset(x: cardWidth * 0.022)
             }
-            action
+            Text(actionTitle)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(game.state == .failed ? Theme.danger : .secondary)
+                .lineLimit(1)
+                .accessibilityHidden(true)
         }
         .frame(width: page.width, height: page.height)
         .background { CasePlastic(spineOnRight: false) }
     }
 
-    @ViewBuilder
-    private var action: some View {
-        switch game.state {
-        case .building, .buildingFinal:
-            VStack(spacing: 8) {
-                ProgressView()
-                Button(L("Cancel build", "Bau abbrechen"), role: .destructive, action: cancelBuild)
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.glass)
+    private func cartridge(_ width: CGFloat) -> some View {
+        ZStack {
+            if let art {
+                Image(uiImage: art.card).resizable()
+            } else {
+                RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.15))
             }
-        case .ready, .needsCapture:
-            Button(action: launch) {
-                Label(L("Play", "Spielen"), systemImage: "play.fill")
-                    .font(.headline)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.accent)
-            .disabled(busy)
-        case .failed:
-            Button(action: showLog) {
-                Label("Logs", systemImage: "doc.text.magnifyingglass")
-                    .font(.headline)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.danger)
+            // Mitte des Aufklebers (Maße wie in CoverArt.card)
+            actionMark(width * 0.36)
+                .offset(y: width * 0.055)
+                .scaleEffect(lift == 1 ? 1.12 : 1)
+                .opacity(lift == 2 ? 0 : 1)
         }
+        .frame(width: width, height: width * CoverArt.cardAspect)
+        .contentShape(.rect)
+        .shadow(color: .black.opacity(0.45), radius: lift == 1 ? 14 : 3, y: lift == 1 ? 12 : 2)
+        .scaleEffect(lift == 1 ? 1.08 : lift == 2 ? 0.965 : 1)
+        .offset(y: lift == 1 ? -width * 0.09 : 0)
+        .brightness(lift == 2 ? 0.10 : 0)
+    }
+
+    @ViewBuilder
+    private func actionMark(_ size: CGFloat) -> some View {
+        if building {
+            ZStack {
+                Circle().fill(.black.opacity(0.55))
+                ProgressView().controlSize(.large).tint(.white)
+                Image(systemName: "xmark").font(.system(size: size * 0.20, weight: .bold)).foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+        } else {
+            Image(systemName: game.state == .failed ? "doc.text.magnifyingglass" : "play.fill")
+                .font(.system(size: size * 0.42, weight: .bold))
+                .foregroundStyle(.white)
+                .offset(x: game.state == .failed ? 0 : size * 0.035)   // ein Dreieck wirkt sonst nach links verschoben
+                .frame(width: size, height: size)
+                .glassEffect(.regular.tint((game.state == .failed ? Theme.danger : Theme.accent).opacity(0.75)), in: .circle)
+        }
+    }
+
+    private var building: Bool { game.state == .building || game.state == .buildingFinal }
+
+    private var actionTitle: String {
+        if building { return L("Cancel build", "Bau abbrechen") }
+        return game.state == .failed ? L("Show logs", "Logs ansehen") : L("Play", "Spielen")
+    }
+
+    private func act() {
+        if building { askCancel = true } else if game.state == .failed { showLog() } else { launch() }
+    }
+}
+
+/// Karte gibt beim Drücken leicht nach.
+private struct CartridgePress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(duration: 0.2, bounce: 0.3), value: configuration.isPressed)
+    }
+}
+
+/// Weiches Licht in der Leitfarbe des Titelbilds; wechselt sanft mit dem Spiel.
+struct CoverGlow: View {
+    let tint: Color?
+    var center = UnitPoint(x: 0.5, y: 0.45)
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let color = tint ?? .clear
+        GeometryReader { geo in
+            RadialGradient(colors: [color.opacity(scheme == .light ? 0.42 : 0.50), color.opacity(0.14), color.opacity(0)],
+                           center: center, startRadius: 0, endRadius: max(geo.size.width, geo.size.height) * 0.62)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .animation(.smooth(duration: 0.6), value: tint)
     }
 }
 

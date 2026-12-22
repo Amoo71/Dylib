@@ -50,10 +50,12 @@ for i, (name, _, a, b) in enumerate(games[:4]):
     open(f"{docs}/NSP/{name} [0100%012X][v0].nsp" % (0xABC0000 + i * 0x2000), "wb").write(b"\0" * 5000)
     c = f"{docs}/Entpackt/{name}/control"; os.makedirs(c, exist_ok=True); png(f"{c}/icon_AmericanEnglish.dat", a, b, 128)
 PY
+# Blue Harbor: vor zwei Stunden gespielt, zusammen 3 Std. 20 Min. (PlayTime.swift)
+PLAYED="-playStart-010000000ABC2000 $(($(date +%s) - 978307200 - 7200)) -playTotal-010000000ABC2000 12000"
 shot() {   # shot <Name> <Wartezeit> <Startargumente …>
   local name=$1 wait=$2; shift 2
   xcrun simctl terminate "$DEVICE" $ID 2>/dev/null || true
-  xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO "$@" >/dev/null
+  xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO $PLAYED "$@" >/dev/null
   sleep "$wait"
   xcrun simctl io "$DEVICE" screenshot "$OUT/$name.png" >/dev/null 2>&1 || true
   xcrun simctl spawn "$DEVICE" launchctl list 2>/dev/null | grep "$ID" >/dev/null || echo "::warning::$name: App läuft nicht mehr"
@@ -75,6 +77,7 @@ shot 07-settings 6 -demoTab settings
 for p in appearance storage keys games updates system; do shot "08-panel-$p" 7 -demoTab settings -demoPanel $p; done
 for t in light frost sand gold rain graphite sakura; do shot "09-theme-$t" 7 -demoTab games -appTheme $t; done
 shot 10-open-frost 9 -demoTab games -appTheme frost -demoOpen YES
+shot 14-open-failed 9 -demoTab games -demoOpen YES -demoGame 010000000ABC6000
 shot 11-cards-open 9 -demoTab games -gamesLayout cards -demoOpen YES
 shot 12-game-settings 8 -demoTab games -demoSheet settings
 shot 13-game-log 8 -demoTab games -demoSheet log

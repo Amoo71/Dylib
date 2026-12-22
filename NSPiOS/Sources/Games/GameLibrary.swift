@@ -1072,6 +1072,7 @@ final class GameLibrary: ObservableObject {
             return
         }
         guard let url = LiveContainer.launchURL(bundleName: entry.bundleName) else { return }
+        PlayTime.begin(entry.titleID, documents: documents(entry))
         UIApplication.shared.open(url) { [weak self] ok in
             guard !ok else { return }
             Task { @MainActor in
@@ -1087,6 +1088,7 @@ final class GameLibrary: ObservableObject {
             return
         }
         let fm = FileManager.default
+        if !keepSaves { PlayTime.forget(entry.titleID) }
         if !keepSaves, let docs = documents(entry) {
             try? fm.removeItem(at: docs.deletingLastPathComponent())
         }
