@@ -95,7 +95,10 @@ struct GameHintList: View {
 
     var body: some View {
         ForEach(hints) { hint in
-            Label(hint.text, systemImage: hint.icon)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: hint.icon).frame(width: 18)   // gleiche Breite: alle Texte beginnen bündig
+                Text(hint.text)
+            }
                 .font(.caption2)
                 .foregroundStyle(hint.color)
                 .fixedSize(horizontal: false, vertical: true)

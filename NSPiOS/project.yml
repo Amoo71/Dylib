@@ -173,7 +173,8 @@ targets:
         CFBundleDisplayName: NSPiOS
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         NSPiOSUpdateRepo: $(NSPIOS_UPDATE_REPO)
         # Sideload-Apps, an die Updates übergeben werden können
         LSApplicationQueriesSchemes:

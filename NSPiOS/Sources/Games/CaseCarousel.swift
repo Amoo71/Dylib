@@ -68,8 +68,12 @@ final class CaseBoxView: UIView {
         spine.transform = CATransform3DRotate(CATransform3DMakeTranslation(-w / 2, 0, 0), -.pi / 2, 0, 1, 0)
         edge.bounds = spine.bounds
         edge.transform = CATransform3DRotate(CATransform3DMakeTranslation(w / 2, 0, 0), .pi / 2, 0, 1, 0)
-        shadow.bounds = CGRect(x: 0, y: 0, width: w * 1.25, height: h * 0.10)
-        shadow.position = CGPoint(x: bounds.midX, y: bounds.maxY + h * 0.02)
+        // Hinter der Hülle: sonst schneidet die gedrehte Vorderseite durch den Schatten (Kante unten rechts). Größe und Lage
+        // gleichen aus, dass Entferntes kleiner erscheint
+        let back = w * 0.75, far = 1 + back / (h * 3.2)
+        shadow.zPosition = -back
+        shadow.bounds = CGRect(x: 0, y: 0, width: w * 1.25 * far, height: h * 0.10 * far)
+        shadow.position = CGPoint(x: bounds.midX, y: bounds.midY + h * 0.52 * far)
         CATransaction.commit()
         updatePose()
     }

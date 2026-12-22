@@ -126,7 +126,7 @@ struct OpenCaseView: View {
                     Image(uiImage: icon)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: page.width * 0.36)
+                        .frame(width: page.width * 0.32)
                         .clipShape(.rect(cornerRadius: 10))
                 }
                 Text(game.name)

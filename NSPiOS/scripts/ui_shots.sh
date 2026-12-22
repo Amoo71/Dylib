@@ -56,7 +56,7 @@ shot() {   # shot <Name> <Wartezeit> <Startargumente …>
   xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO "$@" >/dev/null
   sleep "$wait"
   xcrun simctl io "$DEVICE" screenshot "$OUT/$name.png" >/dev/null 2>&1 || true
-  xcrun simctl spawn "$DEVICE" launchctl list 2>/dev/null | grep -q "$ID" || echo "::warning::$name: App läuft nicht mehr"
+  xcrun simctl spawn "$DEVICE" launchctl list 2>/dev/null | grep "$ID" >/dev/null || echo "::warning::$name: App läuft nicht mehr"
 }
 shot 00-warmup 12 -demoTab games
 shot 01-cases 7 -demoTab games -gamesLayout cases
@@ -76,5 +76,7 @@ for p in appearance storage keys games updates system; do shot "08-panel-$p" 7 -
 for t in light frost sand gold rain graphite sakura; do shot "09-theme-$t" 7 -demoTab games -appTheme $t; done
 shot 10-open-frost 9 -demoTab games -appTheme frost -demoOpen YES
 shot 11-cards-open 9 -demoTab games -gamesLayout cards -demoOpen YES
+shot 12-game-settings 8 -demoTab games -demoSheet settings
+shot 13-game-log 8 -demoTab games -demoSheet log
 mkdir -p "$OUT/crash"; cp ~/Library/Logs/DiagnosticReports/*NSPiOS* "$OUT/crash/" 2>/dev/null || true
 ls -la "$OUT"

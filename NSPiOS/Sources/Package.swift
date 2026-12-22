@@ -544,10 +544,14 @@ enum PackageReader {
             try fm.createDirectory(at: destination.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
         }
 
-        // Dateien vorab anlegen (volle Größe), dann parallel füllen: kleine Dateien je ein Stück, große in 32-MB-Stücken.
+        // Große Dateien vorab anlegen (volle Größe), dann parallel füllen: kleine Dateien je ein Stück, große in 32-MB-Stücken.
         // Alle Leser sind zustandslos bzw. gesperrt (AES-CTR pro Stück, LZ4-Cache mit Lock) – so arbeiten alle Kerne.
-        for job in jobs {
-            let outPath = destination.appendingPathComponent(job.path, isDirectory: false).path
+        // Dateien aus nur einem Stück legt der Kern an, der sie füllt: Spiele mit zehntausenden kleinen Dateien öffneten
+        // sonst jede zweimal, das erste Mal nacheinander auf einem Kern
+        let pieceSize: UInt64 = 32 << 20
+        let folder = destination.path + "/"
+        for job in jobs where job.size == 0 || job.size > pieceSize {
+            let outPath = folder + job.path
             let fd = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
             guard fd >= 0 else { throw posixError() }
             if job.size > 0, ftruncate(fd, off_t(job.size)) != 0 { let e = posixError(); close(fd); throw e }
@@ -555,7 +559,6 @@ enum PackageReader {
         }
 
         struct Piece { let job: Int; let offset: UInt64; let count: UInt64 }
-        let pieceSize: UInt64 = 32 << 20
         var pieces: [Piece] = []
         pieces.reserveCapacity(jobs.count)
         for (i, job) in jobs.enumerated() {
@@ -593,7 +596,7 @@ enum PackageReader {
                 next += 1
                 state.unlock()
                 do {
-                    try copyPiece(jobs[piece.job], from: piece.offset, count: piece.count, fds: fds, destination: destination,
+                    try copyPiece(jobs[piece.job], from: piece.offset, count: piece.count, fds: fds, folder: folder,
                                   buffer: buffer, plain: plain, chunkSize: chunkSize, cancel: cancel) { n in
                         state.lock()
                         done += n
@@ -617,11 +620,13 @@ enum PackageReader {
     }
 
     /// Ein Stück einer Datei: `count` Bytes ab `start` (innerhalb der Datei) lesen, ggf. entschlüsseln, an die Stelle schreiben.
-    private static func copyPiece(_ job: CopyJob, from start: UInt64, count: UInt64, fds: [Int32], destination: URL,
+    private static func copyPiece(_ job: CopyJob, from start: UInt64, count: UInt64, fds: [Int32], folder: String,
                                   buffer: UnsafeMutableRawPointer, plain: UnsafeMutableRawPointer, chunkSize: Int,
                                   cancel: CancelFlag, advanced: (UInt64) -> Void) throws {
         guard count > 0 else { return }
-        let outFD = open(destination.appendingPathComponent(job.path, isDirectory: false).path, O_WRONLY)
+        // Ganze Datei in einem Stück: hier erst anlegen (siehe run)
+        let whole = start == 0 && count == job.size
+        let outFD = open(folder + job.path, whole ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY, 0o644)
         guard outFD >= 0 else { throw posixError() }
         defer { close(outFD) }
         let inFD = fds[job.file]

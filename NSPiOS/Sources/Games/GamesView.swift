@@ -345,6 +345,11 @@ struct GamesView: View {
     #if targetEnvironment(simulator)
     /// Nur für Bildschirmfotos im Simulator (scripts/ui_shots.sh): `-demoOpen YES` klappt die erste Hülle auf.
     private func demoOpen() async {
+        if let name = UserDefaults.standard.string(forKey: "demoSheet") {
+            try? await Task.sleep(for: .seconds(2))
+            if let game = library.games.first { sheet = name == "log" ? .log(game) : .settings(game) }
+            return
+        }
         guard UserDefaults.standard.bool(forKey: "demoOpen") else { return }
         try? await Task.sleep(for: .seconds(4))
         if let game = library.games.first { open(game) }
@@ -739,6 +744,7 @@ struct GameSettingsSheet: View {
         NavigationStack {
             List {
                 fps60Section
+                if game.program.isExperimental { asyncSection }
                 Section {
                     ForEach(presets) { preset in
                         Button {
@@ -839,6 +845,20 @@ struct GameSettingsSheet: View {
         }
     }
 
+    /// Schalter für die eigene Spiel-Shell (ShellPatches/0006): Szenen-Objekte warten nicht auf ihren Shader
+    private var asyncSection: some View {
+        Section {
+            Toggle(isOn: Binding(get: { values["DM_PSO_ASYNC"] == "1" }, set: { values["DM_PSO_ASYNC"] = $0 ? "1" : "" })) {
+                SettingLabel(L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind", color: Theme.accent)
+            }
+            .tint(Theme.accent)
+            .listRowBackground(Theme.rowBackground)
+        } footer: {
+            Text(L("Fewer stutters: the game keeps running while a new shader is built. The object it belongs to can appear a moment later. New and only for this game – needs the current game shell (long-press the game › Update game shell).",
+                   "Weniger Ruckler: das Spiel läuft weiter, während ein neuer Shader gebaut wird. Das Objekt dazu kann einen Moment später erscheinen. Neu und nur für dieses Spiel – braucht die aktuelle Spiel-Shell (Spiel gedrückt halten › Spiel-Shell aktualisieren)."))
+        }
+    }
+
     private func saveFPS60() {
         guard fps60 != fps60Before, let buildID, let ownCheats else { return }
         do {
@@ -865,15 +885,25 @@ struct GameLogSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var kind = 0          // 0 = Spiel-Log (log.txt), 1 = Build-Log
     @State private var text = ""
+    @State private var chunks: [String] = []
+    @State private var loading = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(text.isEmpty ? L("No log yet.", "Noch kein Log.") : text)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+                // In Stücken: ein einziger Text mit über 100.000 Zeichen ließ das Blatt beim Öffnen und Scrollen stocken
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
+                        Text(chunk)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding()
+            }
+            .overlay {
+                if loading { ProgressView() }
             }
             .safeAreaInset(edge: .top) {
                 Picker("", selection: $kind) {
@@ -897,17 +927,34 @@ struct GameLogSheet: View {
                     }
                 }
             }
-            .task(id: kind) { text = kind == 0 ? Self.gameLog(game) : kind == 1 ? Self.latestLog(game) : Self.shaderLog(game) }
+            .task(id: kind) { await load() }
         }
     }
 
-    /// log.txt der Spiel-Shell (Documents des Spiels in LiveContainer) plus Shader-Status.
-    @MainActor
-    static func gameLog(_ game: GameEntry) -> String {
+    /// Lesen, Kürzen und Zerlegen abseits des Hauptthreads (das Spiel-Log hat oft mehrere MB)
+    private func load() async {
+        text = ""; chunks = []; loading = true
+        let game = game, kind = kind
         let library = GameLibrary.shared
-        var header = "state: \(game.state.rawValue) · shaders captured: \(library.capturedCount(game))/\(game.expectedShaders)"
-        header += " · prepared by LiveContainer: \(library.isPreparedByLiveContainer(game) ? "yes" : "no")\n"
-        guard let docs = library.documents(game) else { return header + "(no LiveContainer data folder)" }
+        let header = kind != 0 ? "" : "state: \(game.state.rawValue) · shaders captured: \(library.capturedCount(game))/\(game.expectedShaders)"
+            + " · prepared by LiveContainer: \(library.isPreparedByLiveContainer(game) ? "yes" : "no")\n"
+        let docs = kind == 0 ? library.documents(game) : nil
+        let result = await Task.detached(priority: .userInitiated) { () -> (String, [String]) in
+            let full = kind == 0 ? Self.gameLog(header, docs: docs) : kind == 1 ? Self.latestLog(game) : Self.shaderLog(game)
+            if full.isEmpty { return (full, [L("No log yet.", "Noch kein Log.")]) }
+            let lines = full.split(separator: "\n", omittingEmptySubsequences: false)
+            return (full, stride(from: 0, to: lines.count, by: 60).map {
+                lines[$0..<min($0 + 60, lines.count)].joined(separator: "\n")
+            })
+        }.value
+        guard !Task.isCancelled else { return }
+        text = result.0; chunks = result.1; loading = false
+    }
+
+    /// log.txt der Spiel-Shell (Documents des Spiels in LiveContainer) plus Shader-Status.
+    nonisolated static func gameLog(_ start: String, docs: URL?) -> String {
+        var header = start
+        guard let docs else { return header + "(no LiveContainer data folder)" }
         header += "data: \(docs.path)\n"
         if let env = try? String(contentsOf: docs.appendingPathComponent("env.txt"), encoding: .utf8) {
             header += "env.txt:\n\(env)\n"
@@ -944,7 +991,7 @@ struct GameLogSheet: View {
         // früher nur das Ende, und genau die Fehler vom Start fehlten
         let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
         let marks = ["[RED]", "【红】", "RED_", "FATAL", "rror", "cannot", "refused", "no vertex shader", "not translated",
-                     "no uniform buffer", "missing", "unsupported", "mismatch", "fallback", "invalid", "failed", "編不過", "编不过"]
+                     "no uniform buffer", "missing", "unsupported", "DM_PSO_ASYNC", "mismatch", "fallback", "invalid", "failed", "編不過", "编不过"]
         var seen: [String: Int] = [:], order: [String] = []
         for line in lines.dropFirst(400) where marks.contains(where: { line.contains($0) }) {
             // Zahlen weg, damit gleiche Meldungen mit anderen Adressen zusammenfallen
@@ -963,7 +1010,7 @@ struct GameLogSheet: View {
     }
 
     /// Shader-Split des letzten Baus (<Spiel>/<Ordner>/<ID>_pack/logs/shader_split.log) und das Log des Oodle-Decoders.
-    static func shaderLog(_ game: GameEntry) -> String {
+    nonisolated static func shaderLog(_ game: GameEntry) -> String {
         let fm = FileManager.default
         let root = GameBuilder.gamesRoot.appendingPathComponent(game.titleID)
         var text = ""
@@ -994,7 +1041,7 @@ struct GameLogSheet: View {
         return text.isEmpty ? L("No shader log yet (build the game first).", "Noch kein Shader-Log (erst das Spiel bauen).") : text
     }
 
-    static func latestLog(_ game: GameEntry) -> String {
+    nonisolated static func latestLog(_ game: GameEntry) -> String {
         let logs = GameBuilder.gamesRoot.appendingPathComponent(game.titleID).appendingPathComponent("logs")
         let files = ((try? FileManager.default.contentsOfDirectory(at: logs, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "log" }

@@ -135,6 +135,62 @@ def _clone(src, dst):
         return False
 
 
+def _is_romfs(src, dst):
+    return any(os.path.basename(os.path.normpath(os.fspath(p))) == 'romfs' or os.sep + 'romfs' + os.sep in os.fspath(p)
+               for p in (src, dst))
+
+
+def _link_tree(src, dst, symlinks, dirs_exist_ok, copy_one):
+    """shutil.copytree für eine RomFS: jede Datei als harter Link, mehrere Threads.
+
+    copytree ging Datei für Datei durch realpath, lexists, isdir und link (rund zehn Systemaufrufe je Datei, nacheinander):
+    13 s allein für Outlast 2. Hier sagt scandir schon, was eine echte Datei ist; übrig bleibt je Datei ein link()."""
+    from concurrent.futures import ThreadPoolExecutor
+    pairs, dirs, stack = [], [], [(src, dst)]
+    while stack:
+        a, b = stack.pop()
+        os.makedirs(b, exist_ok=dirs_exist_ok or b != dst)
+        dirs.append((a, b))
+        with os.scandir(a) as it:
+            for e in it:
+                t = os.path.join(b, e.name)
+                if e.is_symlink():
+                    if symlinks:
+                        if os.path.lexists(t):
+                            os.remove(t)
+                        os.symlink(os.readlink(e.path), t)
+                        continue
+                    if e.is_dir():
+                        stack.append((os.path.realpath(e.path), t))
+                        continue
+                    pairs.append((os.path.realpath(e.path), t))
+                elif e.is_dir():
+                    stack.append((e.path, t))
+                else:
+                    pairs.append((e.path, t))
+
+    def link(part):
+        for a, t in part:
+            try:
+                os.link(a, t)
+            except OSError:         # schon da, anderes Volume …: der gründliche Weg
+                copy_one(a, t)
+    parts = [pairs[i:i + 256] for i in range(0, len(pairs), 256)]
+    if len(parts) > 1:
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(link, parts))
+    else:
+        for part in parts:
+            link(part)
+    import shutil
+    for a, b in reversed(dirs):
+        try:
+            shutil.copystat(a, b)
+        except OSError:
+            pass
+    return dst
+
+
 def _make_spirv_stub():
     """Platzhalterdatei für spirv-cross: Werkzeug-Prüfungen (which, Fingerabdruck per Datei-Hash) brauchen eine echte
     Datei. Ausgeführt wird sie nie – Aufrufe dieses Pfads leitet _run in NSPiOSNative.framework um."""
@@ -256,6 +312,8 @@ def _install():
                  ignore_dangling_symlinks=False, dirs_exist_ok=False):
         if copy_function is None or copy_function is real_copy2:
             copy_function = link_or_copy2
+            if ignore is None and _is_romfs(src, dst):
+                return _link_tree(os.fspath(src), os.fspath(dst), symlinks, dirs_exist_ok, link_or_copy2)
         return real_copytree(src, dst, symlinks, ignore, copy_function, ignore_dangling_symlinks, dirs_exist_ok)
     shutil.copytree = copytree
 
