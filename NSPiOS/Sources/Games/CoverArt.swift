@@ -192,7 +192,25 @@ enum CoverArt {
 
     /// Das NSPiOS-Zeichen auf Hüllen und Karten: ein quer liegendes Handy
     private static func logo(_ size: CGFloat, _ color: UIColor) -> UIImage? {
-        symbol("iphone.gen3.landscape", size, color) ?? symbol("iphone.landscape", size, color)
+        // Selbst gezeichnet: Apples Symbol sieht so klein eher nach Batterie aus
+        let box = CGSize(width: size * 1.9, height: size * 0.98)
+        return canvas(box) { _, bounds in
+            let line = size * 0.12
+            let body = UIBezierPath(roundedRect: bounds.insetBy(dx: line / 2, dy: line / 2), cornerRadius: size * 0.24)
+            color.setStroke()
+            body.lineWidth = line
+            body.stroke()
+            color.setFill()
+            // Kamera-Insel links, Play-Dreieck in der Mitte
+            let island = CGRect(x: line + size * 0.09, y: bounds.midY - size * 0.15, width: size * 0.10, height: size * 0.30)
+            UIBezierPath(roundedRect: island, cornerRadius: island.width / 2).fill()
+            let play = UIBezierPath()
+            play.move(to: CGPoint(x: bounds.midX - size * 0.13, y: bounds.midY - size * 0.20))
+            play.addLine(to: CGPoint(x: bounds.midX + size * 0.22, y: bounds.midY))
+            play.addLine(to: CGPoint(x: bounds.midX - size * 0.13, y: bounds.midY + size * 0.20))
+            play.close()
+            play.fill()
+        }
     }
 
     private static func draw(_ text: String, in rect: CGRect, size: CGFloat, color: UIColor = .white, shadow: Bool = false, lines: Int = 1) {

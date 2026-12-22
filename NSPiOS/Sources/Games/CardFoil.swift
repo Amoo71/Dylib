@@ -34,7 +34,7 @@ final class PhoneTilt: ObservableObject {
 }
 
 /// Glitzerfolie auf der Spielkarte: Regenbogenstreifen, ein Lichtstreif und Funken, die mit der Neigung des Handys wandern.
-/// Schwarz heißt „kein Licht“: der Aufrufer legt sie mit .plusLighter über die Karte.
+/// Wo kein Licht ist, ist sie durchsichtig – sie darf die Karte nie abdunkeln, egal wie sie überblendet wird.
 struct CardFoil: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -43,9 +43,9 @@ struct CardFoil: View {
     var body: some View {
         let t = tilt.value
         ZStack {
-            rainbow(t).opacity(0.25).blendMode(.plusLighter)
-            sheen(t).opacity(0.32).blendMode(.plusLighter)
-            sparkles(t).blendMode(.plusLighter)
+            rainbow(t).opacity(0.30)
+            sheen(t).opacity(0.34)
+            sparkles(t)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -63,7 +63,7 @@ struct CardFoil: View {
         let hues: [Double?] = [nil, 0.92, 0.08, 0.16, nil, 0.40, 0.52, 0.62, nil, 0.76]
         let count = hues.count * 2
         return (0...count).map { i in
-            let color = hues[i % hues.count].map { Color(hue: $0, saturation: 0.75, brightness: 1) } ?? .black
+            let color = hues[i % hues.count].map { Color(hue: $0, saturation: 0.75, brightness: 1) } ?? .white.opacity(0)
             return Gradient.Stop(color: color, location: Double(i) / Double(count))
         }
     }()
@@ -78,7 +78,7 @@ struct CardFoil: View {
 
     private func sheen(_ t: CGPoint) -> some View {
         let at = Self.fraction(t.x * 0.9 + t.y * 0.7 + 0.2) * 2.6 - 0.8
-        return LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .white, location: 0.5), .init(color: .black, location: 1)],
+        return LinearGradient(colors: [.white.opacity(0), .white, .white.opacity(0)],
                               startPoint: UnitPoint(x: at - 0.22, y: at - 0.12), endPoint: UnitPoint(x: at + 0.22, y: at + 0.12))
     }
 

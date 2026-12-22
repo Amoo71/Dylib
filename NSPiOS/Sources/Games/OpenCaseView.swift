@@ -231,7 +231,6 @@ struct OpenCaseView<MenuContent: View>: View {
             }
             CardFoil()
                 .mask { if let art { Image(uiImage: art.card).resizable() } else { RoundedRectangle(cornerRadius: 12) } }
-                .blendMode(.plusLighter)
             // Mitte des Titelbilds (45 % von oben, Maße wie in CoverArt.card) = fast genau die Kartenmitte
             actionMark(width * 0.36)
                 .offset(y: width * 0.005)
