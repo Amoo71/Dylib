@@ -1013,7 +1013,20 @@ struct GameLogSheet: View {
         }
         if !FileManager.default.fileExists(atPath: logURL.path) { header += "(log.txt missing – showing log.prev.txt)\n" }
         let log = String(decoding: data, as: UTF8.self)
-        guard log.count > 80_000 else { return header + "\n" + log }
+        func when(_ url: URL) -> String {
+            ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date).map { "\($0)" } ?? "?"
+        }
+        header += "NSPiOS build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") · now \(Date()) · log written \(when(logURL)) · \(formatBytes(FS.freeSpace())) free\n"
+        var out = header + "\n" + condensed(log)
+        // Kurzes Log: das Spiel kam nicht weit oder wurde gerade erst gestartet – was davor war, steht im Log der Runde davor
+        if log.utf8.count < 30_000, FileManager.default.fileExists(atPath: logURL.path), let old = try? Data(contentsOf: prevURL), !old.isEmpty {
+            out += "\n\n== previous run (log.prev.txt, \(when(prevURL))) ==\n" + condensed(String(decoding: old, as: UTF8.self))
+        }
+        return out
+    }
+
+    nonisolated private static func condensed(_ log: String) -> String {
+        guard log.count > 80_000 else { return log }
         // Lang: Anfang (Start, Shader-Vorbereitung), dann jede Fehler-/Warnzeile (je Text einmal, mit Anzahl), dann das Ende –
         // früher nur das Ende, und genau die Fehler vom Start fehlten
         let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1026,7 +1039,7 @@ struct GameLogSheet: View {
             if seen[key] == nil { order.append(String(line.prefix(600))); seen[key] = 0 }
             seen[key]! += 1
         }
-        var out = header + "\n" + lines.prefix(400).joined(separator: "\n") + "\n…\n"
+        var out = lines.prefix(400).joined(separator: "\n") + "\n…\n"
         out += "-- \(order.count) different error/warning line(s) after the start:\n"
         for line in order.prefix(400) {
             let key = String(line.prefix(160)).replacingOccurrences(of: "[0-9a-fx]+", with: "#", options: .regularExpression)
