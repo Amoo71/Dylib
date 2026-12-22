@@ -1,16 +1,18 @@
 diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
-index 89f41fe..5c6ee28 100644
+index 89f41fe..309392f 100644
 --- a/dm/ios/Sources/dm_shader_prep.m
 +++ b/dm/ios/Sources/dm_shader_prep.m
-@@ -30,6 +30,7 @@
+@@ -30,6 +30,9 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
 +#include <unistd.h>
++#include <errno.h>
++#include <sys/clonefile.h>
  #include "dm_shader_learn.h"
  #include "msl_image.h"   // romfs_image.h: the shader library as one image, read in place (dm/tools/shader_lib.py)
  
-@@ -129,6 +130,89 @@ static NSString *text_of(DmSrc *s) {
+@@ -129,6 +132,89 @@ static NSString *text_of(DmSrc *s) {
      if (got != (ssize_t)s.size) return nil;
      return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
  }
@@ -100,7 +102,7 @@ index 89f41fe..5c6ee28 100644
  static NSString *marker(NSArray<DmSrc *> *src) {
      // The key has to name this package's shaders, not just the source tree: the chain version (b-<V>) follows the source tree and
      // is the same for every game, so a marker keyed by it alone says "done" for a different game's package, or for a repack whose
-@@ -153,17 +237,38 @@ static NSString *marker(NSArray<DmSrc *> *src) {
+@@ -153,17 +239,98 @@ static NSString *marker(NSArray<DmSrc *> *src) {
      if (n) tag = [tag stringByAppendingFormat:@"-%llux%llu", n, bytes];
      NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
      long v = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion * 100 + NSProcessInfo.processInfo.operatingSystemVersion.minorVersion;
@@ -130,6 +132,66 @@ index 89f41fe..5c6ee28 100644
 +    NSDictionary *fsa = [fm attributesOfFileSystemForPath:NSHomeDirectory() error:nil];
 +    pl([NSString stringWithFormat:@"NSPiOS: %d Metal cache folder(s) found, %.1f GB of storage free", found, [fsa[NSFileSystemFreeSize] doubleValue] / 1073741824.0]);
 +}
++// NSPiOS: every shader is waited for once ("load everything once, then it stays"). Library/Application Support/nspios-metal remembers that ("full-<system version>") and keeps a copy of
++// the system's Metal cache: files cloned by APFS, so they share their storage with the original. NSPiOS's "reload shaders" deletes the folder
++static NSString *keep_dir(void) { return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"nspios-metal"]; }
++static NSString *full_mark(void) {
++    NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
++    return [keep_dir() stringByAppendingPathComponent:[NSString stringWithFormat:@"full-%ld", (long)(v.majorVersion * 100 + v.minorVersion)]];
++}
++static unsigned long long tree_bytes(NSString *dir) {
++    unsigned long long n = 0; NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:dir];
++    while ([en nextObject]) if ([en.fileAttributes.fileType isEqual:NSFileTypeRegular]) n += en.fileAttributes.fileSize;
++    return n;
++}
++static int clone_tree(NSString *from, NSString *to) {   // 1 = all of it; never a real copy, the phone may not have the room
++    NSFileManager *fm = NSFileManager.defaultManager;
++    if (![fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil]) return 0;
++    NSDirectoryEnumerator *en = [fm enumeratorAtPath:from]; NSString *f;
++    while ((f = [en nextObject])) {
++        NSString *t = [to stringByAppendingPathComponent:f], *ty = en.fileAttributes.fileType;
++        if ([ty isEqual:NSFileTypeDirectory]) { if (![fm createDirectoryAtPath:t withIntermediateDirectories:YES attributes:nil error:nil]) return 0; }
++        else if ([ty isEqual:NSFileTypeRegular] && clonefile([from stringByAppendingPathComponent:f].fileSystemRepresentation, t.fileSystemRepresentation, 0)) {
++            pl([NSString stringWithFormat:@"NSPiOS: Metal cache: cloning %@ failed: %s", f.lastPathComponent, strerror(errno)]); return 0; }
++    }
++    return 1;
++}
++// Called from main() before anything uses Metal, so no file of the cache is being written: saves the cache of a complete preparation, or puts it back when the system threw it away
++void dm_metal_cache_keep(void) { @autoreleasepool {
++    const char *e = getenv("DM_METAL_CACHE_KEEP"); if (e && !strcmp(e, "0")) return;
++    NSFileManager *fm = NSFileManager.defaultManager;
++    if (![fm fileExistsAtPath:full_mark()]) return;
++    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
++    NSString *kept = [keep_dir() stringByAppendingPathComponent:@"cache"], *fresh = [keep_dir() stringByAppendingPathComponent:@"cache.new"], *flag = [keep_dir() stringByAppendingPathComponent:@"restored"];
++    NSMutableSet<NSString *> *subs = [NSMutableSet set];   // the cache's folders relative to Caches: com.apple.metal*, <bundle id>/com.apple.metal
++    for (NSString *root in @[caches, kept]) for (NSString *n in [fm contentsOfDirectoryAtPath:root error:nil] ?: @[]) {
++        NSString *d = [n hasPrefix:@"com.apple.metal"] ? n : [n stringByAppendingPathComponent:@"com.apple.metal"]; BOOL dir = NO;
++        if ([fm fileExistsAtPath:[root stringByAppendingPathComponent:d] isDirectory:&dir] && dir) [subs addObject:d];
++    }
++    unsigned long long now = 0, was = tree_bytes(kept);
++    for (NSString *d in subs) now += tree_bytes([caches stringByAppendingPathComponent:d]);
++    if (now < was / 2) {
++        // Put back once: if it is gone again at the next start, the system does not take this copy, and it only costs storage
++        if ([fm fileExistsAtPath:flag]) { [fm removeItemAtPath:kept error:nil]; pl(@"NSPiOS: Metal cache: the copy put back last time was not kept by the system, dropped"); return; }
++        [@"1" writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        int all = 1;
++        for (NSString *d in subs) {
++            NSString *from = [kept stringByAppendingPathComponent:d], *to = [caches stringByAppendingPathComponent:d];
++            if (![fm fileExistsAtPath:from]) continue;
++            [fm removeItemAtPath:to error:nil];
++            if (!clone_tree(from, to)) { [fm removeItemAtPath:to error:nil]; all = 0; }
++        }
++        pl([NSString stringWithFormat:@"NSPiOS: Metal cache: only %.0f MB of %.0f MB were left, the saved copy %@", now / 1048576.0, was / 1048576.0, all ? @"is back in place" : @"could not be put back"]);
++        return;
++    }
++    if (now < was || !now) return;   // a little smaller: keep the fuller copy
++    [fm removeItemAtPath:flag error:nil]; [fm removeItemAtPath:fresh error:nil];
++    int ok = 1;
++    for (NSString *d in subs) if ([fm fileExistsAtPath:[caches stringByAppendingPathComponent:d]]) ok = ok && clone_tree([caches stringByAppendingPathComponent:d], [fresh stringByAppendingPathComponent:d]);
++    if (!ok) { [fm removeItemAtPath:fresh error:nil]; return; }
++    [fm removeItemAtPath:kept error:nil];
++    if ([fm moveItemAtPath:fresh toPath:kept error:nil]) pl([NSString stringWithFormat:@"NSPiOS: Metal cache: %.0f MB saved as a copy (it shares its storage with the original)", now / 1048576.0]);
++} }
  int dm_shader_prep_begin(void (^done)(void)) {
      { const char *e = getenv("DM_SHADER_PREP");
        if (e && (!strcmp(e, "0") || !strcasecmp(e, "no") || !strcasecmp(e, "off"))) {
@@ -140,36 +202,48 @@ index 89f41fe..5c6ee28 100644
      NSMutableArray<DmSrc *> *src = [shader_sources() mutableCopy];
      // 每一步都要留一行：这个页面以前的三条「跳过」都是静默的，结果整包在边玩边编而没人知道（2026-11-08 查了两轮）
      // Every skip says why in one line: all three used to be silent, which is how a whole package came to compile on demand
-@@ -174,6 +279,15 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -174,6 +341,16 @@ int dm_shader_prep_begin(void (^done)(void)) {
      if (!src.count) { pl(@"着色器准备：这个包里没有以源码形式放的着色器，跳过（库已是编好的库，或路径不对）"); return 0; }
      NSString *mk = marker(src);
      if ([NSFileManager.defaultManager fileExistsAtPath:mk]) { pl([NSString stringWithFormat:@"着色器准备：上次已经编完，跳过（%@）", mk.lastPathComponent]); return 0; }
-+    // NSPiOS: once the game has a list of shaders it draws with, only those are waited for; the others follow while it runs
-+    NSSet<NSString *> *used = used_keys(); int first = 0;
++    // NSPiOS: the shaders this game has drawn with go first, all others after them. The first time the page waits for all of them, however long it takes (the button starts the game at any
++    // time, the next start goes on). Once that has happened, everything answers from the system's cache in seconds; should the cache be lost, nobody waits longer than the cap below
++    NSSet<NSString *> *used = used_keys(); int first = 0, full = [NSFileManager.defaultManager fileExistsAtPath:full_mark()];
 +    if (used.count) {
 +        NSMutableArray<DmSrc *> *a = [NSMutableArray array], *b = [NSMutableArray array];
 +        for (DmSrc *s in src) [s.name.length > 16 && [used containsObject:[s.name substringToIndex:16]] ? a : b addObject:s];
 +        first = (int)a.count; [a addObjectsFromArray:b]; src = a;
 +    }
-+    if (first < 100) first = (int)src.count;   // a first start, or hardly played: everything, as before (the button starts the game at any time)
-+    else pl([NSString stringWithFormat:@"NSPiOS: %d of %d shaders were used on this device: the game starts after those, the others are prepared while it runs", first, (int)src.count]);
++    pl([NSString stringWithFormat:@"NSPiOS: %d of %d shaders were used on this device and go first; %@", first, (int)src.count,
++        full ? @"all were prepared once before, the page waits only briefly" : @"the page waits for all of them this once"]);
      UIWindow *win = nil;
      for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (!win || w.isKeyWindow) win = w;
      UIView *host = win.rootViewController.view ?: win; if (!host) { pl(@"【红】着色器准备：没有窗口可放进度页，跳过（进游戏后会边玩边编，第一次进新场景会顿）"); return 0; }
-@@ -217,38 +331,34 @@ int dm_shader_prep_begin(void (^done)(void)) {
-         [hint.centerXAnchor constraintEqualToAnchor:v.centerXAnchor], [hint.topAnchor constraintEqualToAnchor:play.bottomAnchor constant:14], [hint.widthAnchor constraintLessThanOrEqualToAnchor:v.widthAnchor multiplier:0.78]]];
-     [host addSubview:v];
-     UIApplication.sharedApplication.idleTimerDisabled = YES;   // 这几分钟别自动锁屏 | do not auto-lock the screen during these few minutes
--    int total = (int)src.count, threads = (int)MAX(2, MIN(6, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount - 2));
-+    int total = first, threads = (int)MAX(2, MIN(6, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount - 2));
+@@ -202,6 +379,14 @@ int dm_shader_prep_begin(void (^done)(void)) {
+                    @"Either way, what is compiled is remembered: play or leave whenever you like.",
+                    @"En cualquier caso, lo compilado se recuerda: puedes jugar o salir cuando quieras.");
+     [play setTitle:L3(@"现在进游戏（边玩边编）", @"Play now (compile while playing)", @"Jugar ahora (compilar al jugar)") forState:UIControlStateNormal];
++    BOOL de = [NSLocale.preferredLanguages.firstObject hasPrefix:@"de"];   // NSPiOS
++    if (de) {
++        title.text = full ? @"Shader werden geprüft" : @"Einmalig: alle Shader werden vorbereitet";
++        why.text = full ? @"Was schon fertig ist, geht in Sekunden. Länger als 3 Minuten wartet diese Seite nicht." : @"Danach ruckelt das Spiel nicht mehr, wenn ein Shader zum ersten Mal gebraucht wird.\nAm besten das Gerät ans Ladekabel hängen und die App offen lassen.";
++        modes.text = @"Du kannst jederzeit losspielen. Beim nächsten Start geht es hier weiter.";
++        hint.text = @"Was fertig ist, bleibt gespeichert.";
++        [play setTitle:@"Jetzt spielen (Rest später)" forState:UIControlStateNormal];
++    }
+     __block _Atomic int stop = 0;
+     [play addAction:[UIAction actionWithHandler:^(UIAction *a) {
+         (void)a; atomic_store(&stop, 1);
+@@ -221,34 +406,30 @@ int dm_shader_prep_begin(void (^done)(void)) {
      const char *te = getenv("DM_SHADER_PREP_THREADS"); if (te && atoi(te) > 0) threads = atoi(te);   // 测试开关：指定并行数 | test switch: set the degree of parallelism
      pl([NSString stringWithFormat:@"着色器准备：开始，共 %d 个，%d 线程，库 %@", total, threads, g_imgpath ? g_imgpath.lastPathComponent : msldir()]);
      CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); __block _Atomic int fin = 0, bad = 0;
-+    // NSPiOS: nobody waits longer than this for the page (DM_SHADER_PREP_MAX_S); compiling thousands of shaders took up to 26 minutes, for a game that had drawn with 474 of them
-+    const char *ce = getenv("DM_SHADER_PREP_MAX_S"); double cap = ce && atof(ce) > 0 ? atof(ce) : 180;
++    // NSPiOS: after the one complete pass nobody waits longer than 180 s for the page. DM_SHADER_PREP_MAX_S sets the longest wait for every start
++    const char *ce = getenv("DM_SHADER_PREP_MAX_S"); double cap = ce && atof(ce) > 0 ? atof(ce) : full ? 180 : 1e9;
      void (^tick)(void) = ^{ int n = atomic_load(&fin); double el = CFAbsoluteTimeGetCurrent() - t0, left = n > 20 ? el / n * (total - n) : -1;
          bar.progress = (float)n / total;
-         NSString *eta = left < 0 ? L3(@"正在估算剩余时间", @"estimating time left", @"calculando el tiempo restante") : left >= 90 ? [NSString stringWithFormat:L3(@"预计还要 %.0f 分钟", @"about %.0f min left", @"faltan unos %.0f min"), ceil(left / 60)] : [NSString stringWithFormat:L3(@"预计还要 %.0f 秒", @"about %.0f s left", @"faltan unos %.0f s"), ceil(left / 5) * 5];
+-        NSString *eta = left < 0 ? L3(@"正在估算剩余时间", @"estimating time left", @"calculando el tiempo restante") : left >= 90 ? [NSString stringWithFormat:L3(@"预计还要 %.0f 分钟", @"about %.0f min left", @"faltan unos %.0f min"), ceil(left / 60)] : [NSString stringWithFormat:L3(@"预计还要 %.0f 秒", @"about %.0f s left", @"faltan unos %.0f s"), ceil(left / 5) * 5];
++        NSString *eta = left < 0 ? de ? @"Restzeit wird berechnet" : L3(@"正在估算剩余时间", @"estimating time left", @"calculando el tiempo restante") : left >= 90 ? [NSString stringWithFormat:de ? @"noch etwa %.0f min" : L3(@"预计还要 %.0f 分钟", @"about %.0f min left", @"faltan unos %.0f min"), ceil(left / 60)] : [NSString stringWithFormat:de ? @"noch etwa %.0f s" : L3(@"预计还要 %.0f 秒", @"about %.0f s left", @"faltan unos %.0f s"), ceil(left / 5) * 5];
          sub.text = [NSString stringWithFormat:@"%d / %d · %@", n, total, eta]; };
      tick();
 -    NSTimer *tm = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { tick(); }];
@@ -209,13 +283,37 @@ index 89f41fe..5c6ee28 100644
                  int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
                  dispatch_semaphore_signal(sem); } });
          }
-@@ -260,7 +370,8 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -260,7 +441,13 @@ int dm_shader_prep_begin(void (^done)(void)) {
          // 有编不过的、或玩家中途进了游戏，都不记完成：下次启动再过一遍（已编的很快）
          // Neither a failure nor a player who chose to play now records completion: the next launch runs it again (the already
          // compiled ones are fast).
 -        if (!nb && !cancelled) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil];
-+        if (cancelled || total < (int)src.count) rest_in_background(src, ready, mk, nb);
++        if (!cancelled) {   // NSPiOS: the one complete pass is done (a shader that does not compile will not at the next start either)
++            if (!full) for (NSString *n in @[@"cache", @"restored"]) [NSFileManager.defaultManager removeItemAtPath:[keep_dir() stringByAppendingPathComponent:n] error:nil];   // of an older system version
++            [NSFileManager.defaultManager createDirectoryAtPath:keep_dir() withIntermediateDirectories:YES attributes:nil error:nil];
++            [@"ok" writeToFile:full_mark() atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        }
++        if (cancelled) rest_in_background(src, ready, mk, nb);
 +        else if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil];
          dispatch_async(dispatch_get_main_queue(), ^{ [tm invalidate]; [v removeFromSuperview]; UIApplication.sharedApplication.idleTimerDisabled = NO; done(); });
      });
      return 1;
+diff --git a/dm/ios/Sources/main.m b/dm/ios/Sources/main.m
+index 393ab1d..aaf61c4 100644
+--- a/dm/ios/Sources/main.m
++++ b/dm/ios/Sources/main.m
+@@ -30,6 +30,7 @@ extern char **environ;
+ int dm_main(int argc, char **argv);   // dm/host/main.c compiled in with -Dmain=dm_main
+ #ifdef DM_SHELL
+ int dm_shell_modules(const char **out, int max);   // loader.c: the module names found in the Guest library's sections
++__attribute__((weak)) void dm_metal_cache_keep(void) {}   // dm_shader_prep.m (shell): keeps a copy of the system's Metal cache
+ int dm_shader_prep_begin(void (^done)(void));      // dm_shader_prep.m: compile source-form shaders once, before the host starts
+ #endif
+ UIViewController *front_ios_root(void);
+@@ -674,5 +675,6 @@ int front_ios_boot_ok(void) { return g_boot_ok; }
+ 
+ int main(int argc, char **argv) {
+     @autoreleasepool { g_boot_ok = boot_env(); }
++    dm_metal_cache_keep();   // NSPiOS: before anything uses Metal
+     @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(App.class)); }
+ }

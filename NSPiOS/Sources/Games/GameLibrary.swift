@@ -604,6 +604,9 @@ final class GameLibrary: ObservableObject {
                 let metal = caches.appendingPathComponent(sub, isDirectory: true).appendingPathComponent("com.apple.metal")
                 if fm.fileExists(atPath: metal.path), (try? fm.removeItem(at: metal)) != nil { removed += 1 }
             }
+            // Sicherung des Caches und der Merker „alles einmal vorbereitet“ (dm_shader_prep.m, keep_dir)
+            let kept = caches.deletingLastPathComponent().appendingPathComponent("Application Support/nspios-metal", isDirectory: true)
+            if fm.fileExists(atPath: kept.path), (try? fm.removeItem(at: kept)) != nil { removed += 1 }
         }
         return removed
     }

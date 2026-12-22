@@ -3,6 +3,8 @@ Sie gelten nur für die selbst gebaute Shell, also für Spiele ohne Profil.
 
 0005-shader-prep-same-options-used-first.patch
   Die Vorbereitungsseite kompiliert mit denselben Optionen wie das Spiel (preserveInvariance, mathMode relaxed). Ohne sie
-  passte der System-Cache nicht, und das Spiel kompilierte beim Laden alles ein zweites Mal. Kennt das Gerät schon benutzte
-  Shader (pso_user.tsv), wartet die Seite nur auf diese, und nie länger als 3 min (DM_SHADER_PREP_MAX_S); der Rest folgt
-  einzeln im Hintergrund, während das Spiel läuft (Pause, sobald das Gerät heiß wird).
+  passte der System-Cache nicht, und das Spiel kompilierte beim Laden alles ein zweites Mal. Beim ersten Mal wartet
+  die Seite auf alle Shader (schon benutzte zuerst, Knopf „Jetzt spielen“ jederzeit, der nächste Start macht weiter).
+  Danach steht der Merker Library/Application Support/nspios-metal/full-<iOS>: Fertiges kommt in Sekunden aus dem Cache,
+  und die Seite wartet nie länger als 3 min (DM_SHADER_PREP_MAX_S). Im selben Ordner liegt eine per clonefile gemachte
+  Kopie von Metals Cache, die vor dem Start zurückkommt, wenn das System ihn verworfen hat (DM_METAL_CACHE_KEEP=0: aus).

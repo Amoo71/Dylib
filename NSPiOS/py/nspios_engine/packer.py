@@ -1634,7 +1634,7 @@ def add_nvn_capture(pkg, tb, cap):
         if ctl[:4] != _CTL_MAGIC: drop('no control section', key); continue
         if _CTL_MAGIC in code or b'BTCDBTCD' in code + ctl: drop('code area runs into another shader', key); continue
         st = _cap_stage(code, ctl)
-        if st is None: drop('unknown stage', '%s (code %s)' % (key, code[:4].hex())); continue
+        if st is None: drop('unknown stage', '%s (code %s, header %s)' % (key, code[:4].hex(), code[0x30:0x34].hex())); continue
         if st[0] == 'cs':
             if len(ctl) < 0x758: drop('compute, control section too short', key); continue
             x, y, z = struct.unpack_from('<3I', ctl, 0x748); sh = struct.unpack_from('<I', ctl, 0x754)[0]
