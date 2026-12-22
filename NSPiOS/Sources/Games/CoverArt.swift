@@ -96,11 +96,30 @@ enum CoverArt {
         return nil
     }
 
+    /// Eigenes Cover (halten › Eigenes Cover): in den Spieldateien steckt nur das quadratische Titelbild, kein Hüllen-Cover.
+    static func coverURL(_ tid: String) -> URL {
+        GameBuilder.gamesRoot.appendingPathComponent(tid).appendingPathComponent("cover.jpg")
+    }
+
+    /// Gewähltes Bild als Cover speichern (verkleinert); nil = wieder das Titelbild des Spiels.
+    static func saveCover(_ data: Data?, for tid: String) -> Bool {
+        let url = coverURL(tid)
+        guard let data else { try? FileManager.default.removeItem(at: url); return true }
+        guard let image = UIImage(data: data), image.size.width > 1 else { return false }
+        let factor = min(1, 1400 / max(image.size.width * image.scale, image.size.height * image.scale))
+        let size = CGSize(width: image.size.width * image.scale * factor, height: image.size.height * image.scale * factor)
+        let small = canvas(size, opaque: true) { ctx, r in ctx.interpolationQuality = .high; image.draw(in: r) }
+        guard let jpeg = small.jpegData(compressionQuality: 0.9) else { return false }
+        return (try? jpeg.write(to: url, options: .atomic)) != nil
+    }
+
     /// Alle Bilder eines Spiels; nil, wenn sich seit `unless` nichts geändert hat.
     static func render(_ game: GameEntry, unless old: String?) -> (String, GameArt)? {
         let found = locate(game)
         let attributes = found.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.url.path) }
-        let stamp = "\(game.name)|\(found?.url.path ?? "-")|\(attributes?[.size] ?? 0)|\(attributes?[.modificationDate] ?? 0)"
+        let own = image(coverURL(game.titleID))
+        let ownDate = (try? FileManager.default.attributesOfItem(atPath: coverURL(game.titleID).path))?[.modificationDate]
+        let stamp = "\(ownDate ?? 0)|\(game.name)|\(found?.url.path ?? "-")|\(attributes?[.size] ?? 0)|\(attributes?[.modificationDate] ?? 0)"
         guard stamp != old else { return nil }
         // Für später sichern: der entpackte Ordner wird nach dem Bau oft gelöscht
         let saved = GameLibrary.iconURL(game.titleID)
@@ -109,8 +128,8 @@ enum CoverArt {
             try? FileManager.default.removeItem(at: saved)
             try? FileManager.default.copyItem(at: found.url, to: saved)
         }
-        let icon = found?.image
-        return (stamp, GameArt(icon: icon, front: front(icon, title: game.name), spine: spine(title: game.name), card: card(icon, title: game.name)))
+        let icon = found?.image ?? own
+        return (stamp, GameArt(icon: icon, front: front(icon, cover: own, title: game.name), spine: spine(title: game.name), card: card(icon, title: game.name)))
     }
 
     // MARK: Zeichnen
@@ -173,7 +192,10 @@ enum CoverArt {
     }
 
     /// Vorderseite: transparente Hülle, darin das Cover – das ganze Titelbild, nach oben und unten weich verlängert.
-    static func front(_ icon: UIImage?, title: String) -> UIImage {
+    static func front(_ titleIcon: UIImage?, cover: UIImage?, title: String) -> UIImage {
+        // hochkantes eigenes Bild = fertiges Cover (füllt alles, ohne Ecke und Schrift); quadratisch wie ein Titelbild
+        let full = cover.flatMap { $0.size.height > $0.size.width * 1.2 ? $0 : nil }
+        let icon = cover ?? titleIcon
         let size = CGSize(width: 480, height: (480 * aspect).rounded())
         return canvas(size) { ctx, bounds in
             let shell = UIBezierPath(roundedRect: bounds, cornerRadius: 17)
@@ -183,7 +205,10 @@ enum CoverArt {
             let sheet = CGRect(x: 3, y: 10, width: size.width - 13, height: size.height - 20)
             ctx.saveGState()
             UIBezierPath(roundedRect: sheet, cornerRadius: 5).addClip()
-            if let icon {
+            if let full {
+                ctx.interpolationQuality = .high
+                full.draw(in: fill(full.size, in: sheet))
+            } else if let icon {
                 let back = soft(icon)
                 ctx.interpolationQuality = .high
                 back.draw(in: fill(back.size, in: sheet))
@@ -204,15 +229,17 @@ enum CoverArt {
                     pad.draw(at: CGPoint(x: sheet.midX - pad.size.width / 2, y: sheet.midY - pad.size.height / 2 - 20))
                 }
             }
-            draw(title, in: CGRect(x: sheet.minX + 24, y: sheet.maxY - 146, width: sheet.width - 48, height: 122), size: 38, shadow: true, lines: 2)
+            if full == nil {
+                draw(title, in: CGRect(x: sheet.minX + 24, y: sheet.maxY - 146, width: sheet.width - 48, height: 122), size: 38, shadow: true, lines: 2)
 
-            // rote Ecke oben links
-            red.setFill()
-            ctx.fill(CGRect(x: sheet.minX, y: sheet.minY, width: 118, height: 112))
-            if let pad = symbol("gamecontroller.fill", 44, .white) {
-                pad.draw(at: CGPoint(x: sheet.minX + 59 - pad.size.width / 2, y: sheet.minY + 45 - pad.size.height / 2))
+                // rote Ecke oben links
+                red.setFill()
+                ctx.fill(CGRect(x: sheet.minX, y: sheet.minY, width: 118, height: 112))
+                if let pad = symbol("gamecontroller.fill", 44, .white) {
+                    pad.draw(at: CGPoint(x: sheet.minX + 59 - pad.size.width / 2, y: sheet.minY + 45 - pad.size.height / 2))
+                }
+                draw("NSPiOS", in: CGRect(x: sheet.minX + 8, y: sheet.minY + 74, width: 102, height: 26), size: 20)
             }
-            draw("NSPiOS", in: CGRect(x: sheet.minX + 8, y: sheet.minY + 74, width: 102, height: 26), size: 20)
             ctx.restoreGState()
 
             // Kunststoff: Lichtkante oben, Kante rechts, Glanz

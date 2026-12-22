@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 /// Drei Ansichten derselben Spiele
 enum GamesLayout: String, CaseIterable, Identifiable {
@@ -53,6 +54,9 @@ struct GamesView: View {
     @State private var facts: [String: GameFacts] = [:]
     @State private var sheet: GameSheet?
     @State private var deleteFor: GameEntry?
+    @State private var coverFor: GameEntry?
+    @State private var pickingCover = false
+    @State private var pickedCover: PhotosPickerItem?
     @State private var centered: String?
     /// Hülle, die gerade aufgeht (dreht sich nach vorn) bzw. offen ist
     @State private var opening: String?
@@ -136,6 +140,20 @@ struct GamesView: View {
             }
             Button(L("Delete everything", "Alles löschen"), role: .destructive) {
                 library.delete(game, keepSaves: false)
+            }
+        }
+        .photosPicker(isPresented: $pickingCover, selection: $pickedCover, matching: .images)
+        .onChange(of: pickedCover) { _, item in
+            guard let item, let game = coverFor else { return }
+            coverFor = nil
+            pickedCover = nil
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                if let data, CoverArt.saveCover(data, for: game.titleID) {
+                    await artStore.load(library.games)
+                } else {
+                    library.errorMessage = L("This picture could not be read.", "Dieses Bild konnte nicht gelesen werden.")
+                }
             }
         }
         .alert(L("Error", "Fehler"),
@@ -294,7 +312,10 @@ struct GamesView: View {
     }
 
     private func menu(for game: GameEntry) -> some View {
-        GameMenu(game: game, building: isBuilding(game), sheet: $sheet, deleteFor: $deleteFor)
+        GameMenu(game: game, building: isBuilding(game), sheet: $sheet, deleteFor: $deleteFor) {
+            coverFor = game
+            pickingCover = true
+        }
     }
 
     @ViewBuilder
@@ -339,6 +360,7 @@ private struct GameMenu: View {
     let building: Bool
     @Binding var sheet: GameSheet?
     @Binding var deleteFor: GameEntry?
+    let pickCover: () -> Void
 
     var body: some View {
         let library = GameLibrary.shared
@@ -396,6 +418,15 @@ private struct GameMenu: View {
             Label(L("Other files", "Andere Dateien"), systemImage: "square.and.arrow.down.on.square")
         }
         .disabled(running)
+        Button(action: pickCover) { Label(L("Own cover…", "Eigenes Cover …"), systemImage: "photo.on.rectangle") }
+        if FileManager.default.fileExists(atPath: CoverArt.coverURL(game.titleID).path) {
+            Button {
+                _ = CoverArt.saveCover(nil, for: game.titleID)
+                Task { await ArtStore.shared.load(library.games) }
+            } label: {
+                Label(L("Original cover", "Original-Cover"), systemImage: "arrow.uturn.backward")
+            }
+        }
         Button { sheet = .log(game) } label: { Label(L("Logs", "Logs"), systemImage: "doc.text.magnifyingglass") }
         Divider()
         if building {

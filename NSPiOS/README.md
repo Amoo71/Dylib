@@ -2,7 +2,8 @@
 
 Schlanke iOS-App zum **Entpacken und Verwalten eigener NSP/NSZ- und XCI/XCZ-Dateien** – im Liquid-Glass-Design.
 
-- **Themes:** Dunkel, Hell, eigene Farbe, Regen (animiert, mit einstellbarem Wind)
+- **Themes:** 19 Stück – Dunkel, Hell, eigene Farbe, Regen (animiert, mit einstellbarem Wind), Aurora, Ozean, Neon, Frost …
+- **Spiele in drei Ansichten:** 3D-Hüllen im Karussell (antippen klappt auf: links Infos, rechts Spielkarte mit Play), Karten-Etui, Liste – gedrückt halten zeigt alle Optionen, auch „Eigenes Cover“
 - **Sprache:** Englisch (Standard) oder Deutsch – in den Einstellungen
 - **Live-Sync:** Löschen/Verschieben (auch über die Dateien-App) ist sofort in allen Tabs sichtbar
 Die IPA wird automatisch per GitHub Actions gebaut, ganz ohne Mac.
@@ -55,7 +56,10 @@ NSPiOS/
     ├── NSPiOSApp.swift      # App + Tab-Struktur, globale Sheets/Alerts
     ├── LibraryView.swift    # Tab „NSP“
     ├── ExtractedView.swift  # Tab „Entpackt“, Ordner-Browser, NSP-Inhalt
-    ├── SettingsView.swift   # Einstellungen: Speicher, Darstellung, Sprache, RomFS, Updates
+    ├── SettingsView.swift   # Einstellungen: Übersicht mit Kacheln
+    ├── SettingsPanels.swift # die kleinen Fenster dazu
+    ├── Games/CoverArt.swift # Titelbild finden, Hülle und Spielkarte zeichnen
+    ├── Games/CaseCarousel.swift, OpenCaseView.swift, CardTray.swift  # 3D-Hüllen, offene Hülle, Karten-Etui
     ├── UpdateManager.swift  # GitHub-Releases prüfen, Download, Übergabe an TrollStore/SideStore/AltStore
     ├── UpdateViews.swift    # Update-Sheet
     ├── Components.swift     # Zeilen, Aktionen, Fortschrittskarte, Statusanzeige
