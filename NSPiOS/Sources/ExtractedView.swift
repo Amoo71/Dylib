@@ -16,12 +16,13 @@ struct ExtractedView: View {
                     NavigationLink {
                         FolderView(url: item.url)
                     } label: {
-                        FileRow(item: item)
+                        FileRow(item: item, showsCover: true)
                     }
-                    .listRowBackground(Theme.rowBackground)
+                    .floatingRow()
                     .itemActions(item)
                 }
             }
+            .listRowSpacing(10)
             .ambientList()
             .overlay {
                 if store.extracted.isEmpty {

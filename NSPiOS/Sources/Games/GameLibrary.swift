@@ -112,7 +112,7 @@ final class GameLibrary: ObservableObject {
         let decoder = JSONDecoder()
         let heartbeat = buildActive ? nil : BuildHeartbeat.read()
         if !buildActive { BuildHeartbeat.clear() }
-        games = dirs.compactMap { dir in
+        let loaded: [GameEntry] = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
             guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
             if !buildActive { recoverInstall(entry) }
@@ -132,6 +132,7 @@ final class GameLibrary: ObservableObject {
             return entry
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        if loaded != games { games = loaded }   // unverändert: nichts neu zeichnen
     }
 
     /// Unterbrochener oder abgebrochener Bau: zurück in einen Zustand, aus dem man weitermachen kann.
@@ -459,7 +460,8 @@ final class GameLibrary: ObservableObject {
             entry.builtShell = entry.program.isExperimental ? (GameBuilder.ownShell?.file ?? GameBuilder.shellFile) : GameBuilder.shellFile
             entry.builtAt = Date()
             save(entry)
-            captured[entry.titleID] = await capturedNames(entry, live: true).count
+            let count = await capturedNames(entry, live: true).count
+            if captured[entry.titleID] != count { captured[entry.titleID] = count }
             try writeEnvironment(entry)
             message = final
                 ? L("\(entry.name) is ready", "\(entry.name) ist bereit")
@@ -697,13 +699,9 @@ final class GameLibrary: ObservableObject {
 
     /// App-Icon aus den Control-Daten (icon_*.dat = JPEG) – der Packer kann es auf iOS nicht selbst schreiben.
     private static func writeIcon(for entry: GameEntry, into app: URL, plist: inout [String: Any]) {
-        let control = URL(fileURLWithPath: entry.exefsPath).deletingLastPathComponent().appendingPathComponent("control")
-        let files = (try? FileManager.default.contentsOfDirectory(at: control, includingPropertiesForKeys: nil)) ?? []
-        let icons = files.filter { $0.lastPathComponent.lowercased().contains("icon_") }
-            .sorted { $0.lastPathComponent.contains("AmericanEnglish") && !$1.lastPathComponent.contains("AmericanEnglish") }
         // Entpackter Ordner nach dem Bau gelöscht: das gemerkte Symbol nehmen, sonst hätte die neu gebaute App keins
+        guard let (source, image) = CoverArt.locate(entry) else { return }
         let saved = iconURL(entry.titleID)
-        guard let source = icons.first ?? (FileManager.default.fileExists(atPath: saved.path) ? saved : nil), let image = UIImage(contentsOfFile: source.path) else { return }
         for (suffix, px) in [("@2x", 120.0), ("@3x", 180.0)] {
             let format = UIGraphicsImageRendererFormat.default()
             format.scale = 1
@@ -714,7 +712,7 @@ final class GameLibrary: ObservableObject {
         }
         plist["CFBundleIcons"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["AppIcon60x60"]]]
         try? FileManager.default.createDirectory(at: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID), withIntermediateDirectories: true)
-        guard source != saved else { return }
+        guard source != saved, source.pathExtension != "png" else { return }
         try? FileManager.default.removeItem(at: saved)
         try? FileManager.default.copyItem(at: source, to: saved)
     }
@@ -1003,7 +1001,7 @@ final class GameLibrary: ObservableObject {
         }
         for entry in games where entry.state == .needsCapture {
             let count = await capturedNames(entry, live: true).count
-            captured[entry.titleID] = count
+            if captured[entry.titleID] != count { captured[entry.titleID] = count }
             // Aufnahme vollständig → automatisch fertig bauen
             if entry.expectedShaders > 0, count >= Self.autoFinishThreshold(entry.expectedShaders),
                game(entry.titleID)?.state == .needsCapture, !buildActive,

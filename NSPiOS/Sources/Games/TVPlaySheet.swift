@@ -139,7 +139,8 @@ struct TVPlaySheet: View {
                 connection = TVConnection.current()
             }
             .onReceive(timer) { _ in
-                withAnimation(.smooth) { connection = TVConnection.current() }
+                let now = TVConnection.current()
+                if now != connection { withAnimation(.smooth) { connection = now } }
             }
         }
     }

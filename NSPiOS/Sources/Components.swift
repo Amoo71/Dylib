@@ -5,14 +5,15 @@ import UIKit
 
 struct FileRow: View {
     let item: FileItem
+    /// Titelbild des Spiels suchen (Ordner mit control/, Pakete mit Titel-ID im Namen)
+    var showsCover = false
+    @State private var cover: UIImage?
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: item.isDirectory ? "folder.fill" : Self.symbol(forExtension: item.url.pathExtension))
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 40, height: 40)
-                .background(tint.opacity(0.16), in: .rect(cornerRadius: 12))
+            symbolOrCover
+                .frame(width: 44, height: 44)
+                .task(id: item) { if showsCover { cover = await CoverThumb.load(item) } }
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name)
                     .font(.body.weight(.medium))
@@ -23,6 +24,23 @@ struct FileRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var symbolOrCover: some View {
+        if let image = cover ?? (showsCover ? CoverThumb.cached(item) : nil) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 44, height: 44)
+                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        } else {
+            Image(systemName: item.isDirectory ? "folder.fill" : Self.symbol(forExtension: item.url.pathExtension))
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .background(tint.opacity(0.16), in: .rect(cornerRadius: 12))
+        }
     }
 
     private var tint: Color {

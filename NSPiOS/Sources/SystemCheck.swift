@@ -52,8 +52,8 @@ enum SystemCheck {
     }
 }
 
-/// Anzeige in den Einstellungen: Arbeitsspeicher und Adressraum für die Spiele.
-struct SystemCheckSection: View {
+/// Fenster „System“ in den Einstellungen: Arbeitsspeicher und Adressraum für die Spiele.
+struct SystemPanel: View {
     @State private var memory = false
     @State private var limit = 0
     @State private var extended = false
@@ -61,17 +61,14 @@ struct SystemCheckSection: View {
     @State private var reserve64 = false
 
     var body: some View {
-        Section {
+        PanelGroup(title: L("System for games", "System für Spiele"),
+                   footer: L("Games run inside LiveContainer, so its signing decides. Large games (e.g. with virtual address memory) need the large address space; without it they may not start. Fix: re-sign LiveContainer with both entitlements (e.g. SideStore with your own certificate).",
+                             "Spiele laufen in LiveContainer, also entscheidet dessen Signatur. Große Spiele (z. B. mit virtuellem Adressspeicher) brauchen den großen Adressraum; ohne starten sie evtl. nicht. Abhilfe: LiveContainer mit beiden Entitlements signieren (z. B. SideStore mit eigenem Zertifikat).")) {
             row(L("More memory", "Mehr Arbeitsspeicher"), ok: memory,
                 detail: L("Limit \(limit) MB", "Grenze \(limit) MB") + (memory ? "" : L(" · entitlement missing", " · Entitlement fehlt")))
             row(L("Large address space", "Großer Adressraum"), ok: extended || reserve64,
                 detail: (extended ? L("entitlement active", "Entitlement aktiv") : L("entitlement missing", "Entitlement fehlt"))
                     + " · 16 GB " + (reserve16 ? "✓" : "✗") + " · 64 GB " + (reserve64 ? "✓" : "✗"))
-        } header: {
-            Text(L("System for games", "System für Spiele"))
-        } footer: {
-            Text(L("Games run inside LiveContainer, so its signing decides. Large games (e.g. with virtual address memory) need the large address space; without it they may not start. Fix: re-sign LiveContainer with both entitlements (e.g. SideStore with your own certificate).",
-                   "Spiele laufen in LiveContainer, also entscheidet dessen Signatur. Große Spiele (z. B. mit virtuellem Adressspeicher) brauchen den großen Adressraum; ohne starten sie evtl. nicht. Abhilfe: LiveContainer mit beiden Entitlements signieren (z. B. SideStore mit eigenem Zertifikat)."))
         }
         .task {
             memory = SystemCheck.hasEntitlement(SystemCheck.increasedMemory)
@@ -92,6 +89,5 @@ struct SystemCheckSection: View {
                 Text(detail).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
         }
-        .listRowBackground(Theme.rowBackground)
     }
 }

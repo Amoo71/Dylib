@@ -1,50 +1,84 @@
 import SwiftUI
 
+/// Drei Ansichten derselben Spiele
+enum GamesLayout: String, CaseIterable, Identifiable {
+    case cases, cards, list
+    static let key = "gamesLayout"
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cases: return L("3D cases", "3D-Hüllen")
+        case .cards: return L("Card case", "Karten-Etui")
+        case .list: return L("List", "Liste")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .cases: return "square.stack.3d.down.right.fill"
+        case .cards: return "square.grid.3x3.fill"
+        case .list: return "list.bullet"
+        }
+    }
+}
+
+/// Alles, was im Spiele-Tab als Blatt aufgeht
+private enum GameSheet: Identifiable {
+    case add
+    case mods(GameEntry), otherFiles(GameEntry), settings(GameEntry), log(GameEntry), installUpdate(GameEntry), tv(GameEntry)
+
+    var id: String {
+        switch self {
+        case .add: return "add"
+        case .mods(let g): return "mods-\(g.titleID)"
+        case .otherFiles(let g): return "files-\(g.titleID)"
+        case .settings(let g): return "settings-\(g.titleID)"
+        case .log(let g): return "log-\(g.titleID)"
+        case .installUpdate(let g): return "update-\(g.titleID)"
+        case .tv(let g): return "tv-\(g.titleID)"
+        }
+    }
+}
+
 /// Tab „Games“: gebaute Spiele starten, verwalten, Einstellungen pro Spiel.
 struct GamesView: View {
     @EnvironmentObject private var store: FileStore
     @ObservedObject private var library = GameLibrary.shared
     @ObservedObject private var builder = GameBuilder.shared
+    @ObservedObject private var artStore = ArtStore.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(GamesLayout.key) private var layoutRaw = GamesLayout.cases.rawValue
 
-    @State private var showAdd = false
-    @State private var settingsFor: GameEntry?
-    @State private var updateFor: GameEntry?
+    @State private var facts: [String: GameFacts] = [:]
+    @State private var sheet: GameSheet?
     @State private var deleteFor: GameEntry?
-    @State private var logFor: GameEntry?
-    @State private var tvFor: GameEntry?
-    @State private var installUpdateFor: GameEntry?
-    @State private var modsFor: GameEntry?
+    @State private var centered: String?
+    /// Hülle, die gerade aufgeht (dreht sich nach vorn) bzw. offen ist
+    @State private var opening: String?
+    @State private var opened: String?
+    @State private var openFrom: CGRect?
+    @State private var carouselFrame: CGRect = .zero
+
+    private var layout: GamesLayout { GamesLayout(rawValue: layoutRaw) ?? .cases }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 14) {
-                    if !LiveContainer.isAvailable {
-                        Label(L("Games run inside LiveContainer – install NSPiOS there.",
-                                "Spiele laufen in LiveContainer – installiere NSPiOS dort."),
-                              systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .glassCard(radius: 20)
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 14) {
+                        if !LiveContainer.isAvailable { liveContainerNotice }
+                        if !library.games.isEmpty { content(geo.size) }
                     }
-                    ForEach(library.games) { game in
-                        GameCard(game: game,
-                                 captured: library.captured[game.titleID] ?? 0,
-                                 prepared: library.isPreparedByLiveContainer(game),
-                                 progress: builder.running && isBuilding(game) ? builder.progress : nil)
-                            .onTapGesture { tap(game) }
-                            .contextMenu { menu(for: game) }
-                    }
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(16)
             }
             .background { AmbientBackground() }
             .overlay {
                 if library.games.isEmpty {
                     EmptyState(icon: "gamecontroller", title: L("No games yet", "Noch keine Spiele")) {
-                        Button { showAdd = true } label: {
+                        Button { sheet = .add } label: {
                             Label(L("Add game", "Spiel hinzufügen"), systemImage: "plus")
                                 .padding(.horizontal, 8)
                         }
@@ -63,66 +97,188 @@ struct GamesView: View {
                     }
                     .accessibilityLabel(L("Game profiles", "Spielprofile"))
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker(L("View", "Ansicht"), selection: $layoutRaw.animation(.smooth)) {
+                            ForEach(GamesLayout.allCases) { Label($0.title, systemImage: $0.icon).tag($0.rawValue) }
+                        }
+                    } label: {
+                        Image(systemName: layout.icon)
+                    }
+                    .accessibilityLabel(L("View", "Ansicht"))
+                }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showAdd = true } label: { Image(systemName: "plus") }
+                    Button { sheet = .add } label: { Image(systemName: "plus") }
                         .disabled(builder.running)
                 }
             }
-            .refreshable { await library.refresh() }
+            .refreshable {
+                await library.refresh()
+                await reloadFacts()
+            }
             .task { await library.refresh() }
-            .sheet(isPresented: $showAdd) {
-                AddGameSheet(programs: GameLibrary.availablePrograms(in: store.extractedDir)) { program in
-                    Task { await library.add(program) }
-                }
-                .presentationDetents([.medium, .large])
-            }
-            .sheet(item: $modsFor) { game in
-                ModsSheet(game: game)
-                    .presentationDetents([.medium, .large])
-            }
-            .sheet(item: $updateFor) { game in
-                AddGameSheet(programs: GameLibrary.availablePrograms(in: store.extractedDir).filter { $0.titleID == game.titleID },
-                             title: L("Use other files", "Andere Dateien verwenden")) { program in
-                    Task { await library.update(game, with: program) }
-                }
-                .presentationDetents([.medium])
-            }
-            .sheet(item: $settingsFor) { game in
-                GameSettingsSheet(game: game)
-                    .presentationDetents([.large])
-            }
-            .sheet(item: $logFor) { game in
-                GameLogSheet(game: game)
-            }
-            .sheet(item: $installUpdateFor) { game in
-                InstallUpdateSheet(game: game)
-                    .presentationDetents([.medium, .large])
-            }
-            .sheet(item: $tvFor) { game in
-                TVPlaySheet(game: game)
-                    .presentationDetents([.large])
-            }
-            .confirmationDialog(L("Delete game?", "Spiel löschen?"),
-                                isPresented: Binding(get: { deleteFor != nil }, set: { if !$0 { deleteFor = nil } }),
-                                titleVisibility: .visible, presenting: deleteFor) { game in
-                Button(L("Delete, keep saves", "Löschen, Spielstände behalten"), role: .destructive) {
-                    library.delete(game, keepSaves: true)
-                }
-                Button(L("Delete everything", "Alles löschen"), role: .destructive) {
-                    library.delete(game, keepSaves: false)
-                }
-            }
-            .alert(L("Error", "Fehler"),
-                   isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(library.errorMessage ?? "")
+            .task(id: library.games) { await reloadFacts() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await reloadFacts() } }   // zurück aus LiveContainer: Spiel jetzt signiert?
             }
             .onChange(of: library.message) { _, text in
                 if let text { store.toast = text; library.message = nil }
             }
             .jobInset()
         }
+        .overlay { openCase }
+        .sheet(item: $sheet) { sheetContent($0) }
+        .confirmationDialog(L("Delete game?", "Spiel löschen?"),
+                            isPresented: Binding(get: { deleteFor != nil }, set: { if !$0 { deleteFor = nil } }),
+                            titleVisibility: .visible, presenting: deleteFor) { game in
+            Button(L("Delete, keep saves", "Löschen, Spielstände behalten"), role: .destructive) {
+                library.delete(game, keepSaves: true)
+            }
+            Button(L("Delete everything", "Alles löschen"), role: .destructive) {
+                library.delete(game, keepSaves: false)
+            }
+        }
+        .alert(L("Error", "Fehler"),
+               isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(library.errorMessage ?? "")
+        }
+        #if targetEnvironment(simulator)
+        .task { await demoOpen() }
+        #endif
+    }
+
+    // MARK: Inhalt
+
+    private var liveContainerNotice: some View {
+        Label(L("Games run inside LiveContainer – install NSPiOS there.",
+                "Spiele laufen in LiveContainer – installiere NSPiOS dort."),
+              systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard(radius: 20)
+            .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func content(_ size: CGSize) -> some View {
+        switch layout {
+        case .cases:
+            let height = max(150, min(size.height * 0.66, size.width * 0.60 * CoverArt.aspect, 620))
+            VStack(spacing: 24) {
+                CaseCarousel(games: library.games, art: artStore.art,
+                             caseSize: CGSize(width: height / CoverArt.aspect, height: height), width: size.width,
+                             centered: $centered, opened: opened, opening: opening, tap: open) { menu(for: $0) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { carouselFrame = $0 }
+                if let game = centeredGame { caption(game) }
+            }
+            .padding(.top, 10)
+        case .cards:
+            CardTray(games: library.games, art: artStore.art, facts: facts, captured: library.captured, width: size.width,
+                     opened: opened, tap: open) { menu(for: $0) }
+        case .list:
+            LazyVStack(spacing: 12) {
+                ForEach(library.games) { game in
+                    GameRow(game: game, icon: artStore.art[game.titleID]?.icon, facts: facts(game),
+                            captured: captured(game), progress: progress(game))
+                        .onTapGesture { tap(game) }
+                        .contextMenu { menu(for: game) }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var centeredGame: GameEntry? { centered.flatMap { library.game($0) } ?? library.games.first }
+
+    /// Name und Zustand der Hülle in der Mitte
+    private func caption(_ game: GameEntry) -> some View {
+        let hints = GameHint.all(game, facts(game), captured: captured(game))
+        return VStack(spacing: 8) {
+            Text(game.name)
+                .font(.title2.weight(.bold))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .contentTransition(.opacity)
+            GameStatusView(game: game, captured: captured(game), progress: progress(game), prepared: facts(game).prepared)
+                .frame(maxWidth: 260)
+            if !hints.isEmpty {
+                Label(L("\(hints.count) note(s) – tap to open", "\(hints.count) Hinweis\(hints.count == 1 ? "" : "e") – antippen zum Öffnen"), systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if library.games.count > 1, library.games.count <= 14 {
+                HStack(spacing: 6) {
+                    ForEach(library.games) { item in
+                        Capsule()
+                            .fill(item.id == game.id ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.primary.opacity(0.2)))
+                            .frame(width: item.id == game.id ? 18 : 6, height: 6)
+                    }
+                }
+                .padding(.top, 4)
+                .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 24)
+        .animation(.smooth(duration: 0.25), value: game.id)
+    }
+
+    // MARK: Hülle öffnen
+
+    private func open(_ game: GameEntry) {
+        guard opened == nil, opening == nil else { return }
+        opening = game.titleID
+        Task {
+            if layout == .cases {
+                if centeredGame?.titleID != game.titleID {
+                    withAnimation(.smooth(duration: 0.35)) { centered = game.titleID }
+                    try? await Task.sleep(for: .milliseconds(360))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(200))   // dreht sich flach nach vorn
+                }
+                let width = carouselFrame.height / CoverArt.aspect
+                openFrom = carouselFrame.height > 10
+                    ? CGRect(x: carouselFrame.midX - width / 2, y: carouselFrame.minY, width: width, height: carouselFrame.height) : nil
+            } else {
+                openFrom = nil
+            }
+            opened = game.titleID
+        }
+    }
+
+    @ViewBuilder
+    private var openCase: some View {
+        if let id = opened {
+            if let game = library.game(id) {
+                OpenCaseView(game: game, art: artStore.art[id], facts: facts(game), captured: captured(game),
+                             progress: progress(game), busy: isBuilding(game), start: openFrom,
+                             play: { library.launch(library.game(id) ?? game) },
+                             showLog: { sheet = .log(game) },
+                             cancelBuild: { library.cancelBuild(game) },
+                             closed: { opened = nil; opening = nil })
+                    .id(id)
+            } else {
+                Color.clear.onAppear { opened = nil; opening = nil }   // inzwischen gelöscht
+            }
+        }
+    }
+
+    // MARK: Daten
+
+    private func facts(_ game: GameEntry) -> GameFacts { facts[game.titleID] ?? GameFacts() }
+    private func captured(_ game: GameEntry) -> Int { library.captured[game.titleID] ?? 0 }
+    private func progress(_ game: GameEntry) -> String? { builder.running && isBuilding(game) ? builder.progress : nil }
+
+    private func reloadFacts() async {
+        let games = library.games
+        let fresh = await Task.detached(priority: .userInitiated) {
+            Dictionary(games.map { ($0.titleID, GameFacts.collect($0)) }, uniquingKeysWith: { first, _ in first })
+        }.value
+        if fresh != facts { facts = fresh }
+        await artStore.load(games)
     }
 
     private func isBuilding(_ game: GameEntry) -> Bool {
@@ -132,153 +288,148 @@ struct GamesView: View {
     private func tap(_ game: GameEntry) {
         switch game.state {
         case .ready, .needsCapture: library.launch(game)
-        case .failed: logFor = game
+        case .failed: sheet = .log(game)
         case .building, .buildingFinal: break
         }
     }
 
-    @ViewBuilder
     private func menu(for game: GameEntry) -> some View {
-        nxnativeMenu(for: game)
+        GameMenu(game: game, building: isBuilding(game), sheet: $sheet, deleteFor: $deleteFor)
     }
 
     @ViewBuilder
-    private func nxnativeMenu(for game: GameEntry) -> some View {
+    private func sheetContent(_ item: GameSheet) -> some View {
+        switch item {
+        case .add:
+            GamePicker(folder: store.extractedDir) { program in Task { await library.add(program) } }
+                .presentationDetents([.medium, .large])
+        case .mods(let game):
+            ModsSheet(game: game).presentationDetents([.medium, .large])
+        case .otherFiles(let game):
+            GamePicker(folder: store.extractedDir, only: game.titleID, title: L("Use other files", "Andere Dateien verwenden")) { program in
+                Task { await library.update(game, with: program) }
+            }
+            .presentationDetents([.medium])
+        case .settings(let game):
+            GameSettingsSheet(game: game).presentationDetents([.large])
+        case .log(let game):
+            GameLogSheet(game: game)
+        case .installUpdate(let game):
+            InstallUpdateSheet(game: game).presentationDetents([.medium, .large])
+        case .tv(let game):
+            TVPlaySheet(game: game).presentationDetents([.large])
+        }
+    }
+
+    #if targetEnvironment(simulator)
+    /// Nur für Bildschirmfotos im Simulator (scripts/ui_shots.sh): `-demoOpen YES` klappt die erste Hülle auf.
+    private func demoOpen() async {
+        guard UserDefaults.standard.bool(forKey: "demoOpen") else { return }
+        try? await Task.sleep(for: .seconds(4))
+        if let game = library.games.first { open(game) }
+    }
+    #endif
+}
+
+// MARK: - Alle Optionen (Hülle, Karte oder Zeile gedrückt halten)
+
+/// Eigene View: ihr Inhalt entsteht erst beim Öffnen des Menüs, nicht bei jedem Neuzeichnen der Spielansicht.
+private struct GameMenu: View {
+    let game: GameEntry
+    let building: Bool
+    @Binding var sheet: GameSheet?
+    @Binding var deleteFor: GameEntry?
+
+    var body: some View {
+        let library = GameLibrary.shared
+        let running = GameBuilder.shared.running
+        let fresh = library.newShaders(game)
         Button { library.launch(game) } label: { Label(L("Play", "Spielen"), systemImage: "play.fill") }
-            .disabled(isBuilding(game))
-        Button { tvFor = game } label: { Label(L("Play on TV (AirPlay)", "Auf TV spielen (AirPlay)"), systemImage: "airplayvideo") }
-            .disabled(isBuilding(game))
-        Button { settingsFor = game } label: { Label(L("Settings", "Einstellungen"), systemImage: "slider.horizontal.3") }
-        Button { modsFor = game } label: { Label("Mods", systemImage: "puzzlepiece.extension") }
+            .disabled(building)
+        Button { sheet = .tv(game) } label: { Label(L("Play on TV (AirPlay)", "Auf TV spielen (AirPlay)"), systemImage: "airplayvideo") }
+            .disabled(building)
+        Button { sheet = .settings(game) } label: { Label(L("Settings", "Einstellungen"), systemImage: "slider.horizontal.3") }
+        Button { sheet = .mods(game) } label: { Label("Mods", systemImage: "puzzlepiece.extension") }
         Divider()
         if game.state == .needsCapture {
             Button { Task { await library.buildAndInstall(game, final: true) } } label: {
                 Label(L("Finish with captured shaders", "Mit aufgenommenen Shadern fertigstellen"), systemImage: "checkmark.seal")
             }
-            .disabled(builder.running || library.capturedCount(game) == 0)
+            .disabled(running || (library.captured[game.titleID] ?? 0) == 0)
         }
-        if game.state == .ready, library.newShaders(game) > 0 || library.shellOutdated(game) {
+        if game.state == .ready, fresh > 0 || library.shellOutdated(game) {
             Button { Task { await library.buildAndInstall(game, final: true) } } label: {
-                if library.newShaders(game) > 0 {
-                    Label(L("Update shaders (+\(library.newShaders(game)))", "Shader aktualisieren (+\(library.newShaders(game)))"),
+                if fresh > 0 {
+                    Label(L("Update shaders (+\(fresh))", "Shader aktualisieren (+\(fresh))"),
                           systemImage: "sparkles")
                 } else {
                     Label(L("Update game shell", "Spiel-Shell aktualisieren"), systemImage: "sparkles")
                 }
             }
-            .disabled(builder.running)
+            .disabled(running)
         }
         Button { library.reloadShaders(game) } label: {
             Label(L("Reload shaders", "Shader neu laden"), systemImage: "arrow.clockwise.circle")
         }
-        .disabled(isBuilding(game))
+        .disabled(building)
         Button { Task { await library.rebuild(game, recapture: false) } } label: {
             Label(L("Rebuild", "Neu bauen"), systemImage: "arrow.triangle.2.circlepath")
         }
-        .disabled(builder.running)
+        .disabled(running)
         if JIT.gameNeedsJIT(game), !JIT.enabled {
             Button { JIT.request(rebuild: game.titleID) } label: {
                 Label(L("Enable JIT (StikDebug) & rebuild", "JIT aktivieren (StikDebug) & neu bauen"), systemImage: "bolt.fill")
             }
-            .disabled(builder.running)
+            .disabled(running)
         }
         if game.program.needsCapture {
             Button { Task { await library.rebuild(game, recapture: true) } } label: {
                 Label(L("Capture shaders again", "Shader neu aufnehmen"), systemImage: "camera.metering.center.weighted")
             }
-            .disabled(builder.running)
+            .disabled(running)
         }
-        Button { installUpdateFor = game } label: {
+        Button { sheet = .installUpdate(game) } label: {
             Label(L("Install update…", "Update installieren …"), systemImage: "arrow.down.app")
         }
-        .disabled(builder.running)
-        Button { updateFor = game } label: {
+        .disabled(running)
+        Button { sheet = .otherFiles(game) } label: {
             Label(L("Other files", "Andere Dateien"), systemImage: "square.and.arrow.down.on.square")
         }
-        .disabled(builder.running)
-        Button { logFor = game } label: { Label(L("Logs", "Logs"), systemImage: "doc.text.magnifyingglass") }
+        .disabled(running)
+        Button { sheet = .log(game) } label: { Label(L("Logs", "Logs"), systemImage: "doc.text.magnifyingglass") }
         Divider()
-        if isBuilding(game) {
+        if building {
             Button(role: .destructive) { library.cancelBuild(game) } label: {
                 Label(L("Cancel build", "Bau abbrechen"), systemImage: "xmark.circle")
             }
         }
         Button(role: .destructive) { deleteFor = game } label: { Label(L("Delete", "Löschen"), systemImage: "trash") }
-            .disabled(isBuilding(game))
+            .disabled(building)
     }
 }
 
-// MARK: - Karte
+// MARK: - Ansicht „Liste“
 
-private struct GameCard: View {
+private struct GameRow: View {
     let game: GameEntry
+    let icon: UIImage?
+    let facts: GameFacts
     let captured: Int
-    let prepared: Bool
     let progress: String?
 
     var body: some View {
         HStack(spacing: 14) {
-            icon
+            cover
                 .frame(width: 64, height: 64)
                 .clipShape(.rect(cornerRadius: 15, style: .continuous))
             VStack(alignment: .leading, spacing: 4) {
                 Text(game.name).font(.headline).lineLimit(2)
-                let dlc = GameBuilder.dlcIDs(game.titleID).count
-                if (game.version ?? 0) > 0 || dlc > 0 {
-                    Text([(game.version ?? 0) > 0 ? "v\(game.version ?? 0)" : nil, dlc > 0 ? "\(dlc) DLC" : nil]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                let line = game.versionLine(dlc: facts.dlc)
+                if !line.isEmpty {
+                    Text(line).font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
-                status
-                if GameLibrary.shared.shellOutdated(game) {
-                    Label(L("New game shell – hold › Update game shell", "Neue Spiel-Shell – halten › Spiel-Shell aktualisieren"),
-                          systemImage: "arrow.up.circle")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.accent)
-                } else if game.state == .ready, game.packerTag != GameBuilder.shellTag {
-                    Label(L("New nxnative \(GameBuilder.shellTag) – hold › Rebuild", "Neues nxnative \(GameBuilder.shellTag) – halten › Neu bauen"),
-                          systemImage: "arrow.up.circle")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.accent)
-                }
-                if !game.program.extraVersions.isEmpty, game.state != .building, game.state != .buildingFinal {
-                    let missing = GameLibrary.missingVersions(for: game.program)
-                    if !missing.isEmpty {
-                        Label(L("Profile also needs: ", "Profil braucht zusätzlich: ")
-                              + missing.map { $0 == 0 ? L("base game", "Basisspiel") : "Update v\($0)" }.joined(separator: ", "),
-                              systemImage: "square.stack.3d.up.badge.automatic")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .lineLimit(2)
-                    }
-                }
-                if game.program.isExperimental {
-                    Label(L("Experimental (no profile)", "Experimentell (ohne Profil)"), systemImage: "flask.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                    if game.program.profile?.guessedMemory == true {
-                        Label(L("Memory layout guessed (nxnative checks it on a Mac) – black screen possible",
-                                "Speicher-Layout geraten (nxnative prüft es auf einem Mac) – schwarzer Bildschirm möglich"),
-                              systemImage: "memorychip")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .lineLimit(2)
-                    }
-                } else if let alias = game.program.profileTitleID, alias != game.program.titleID {
-                    Label(L("Profile \(alias) (same game build, other region)", "Profil \(alias) (gleicher Spiel-Build, andere Region)"),
-                          systemImage: "globe")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if !game.program.versionMatches, game.state != .building, game.state != .buildingFinal {
-                    Label(L("Needs update \(game.program.profile?.versionName ?? "") – graphics may break",
-                            "Braucht Update \(game.program.profile?.versionName ?? "") – Grafik kann kaputt sein"),
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .lineLimit(2)
-                }
+                GameStatusView(game: game, captured: captured, progress: progress, prepared: facts.prepared)
+                GameHintList(hints: GameHint.all(game, facts, captured: captured))
             }
             Spacer(minLength: 0)
             trailing
@@ -289,75 +440,15 @@ private struct GameCard: View {
     }
 
     @ViewBuilder
-    private var icon: some View {
-        if let image = UIImage(contentsOfFile: GameLibrary.iconURL(game.titleID).path) {
-            Image(uiImage: image).resizable().scaledToFill()
+    private var cover: some View {
+        if let icon {
+            Image(uiImage: icon).resizable().scaledToFill()
         } else {
             ZStack {
                 LinearGradient(colors: [Theme.violet, Theme.accent], startPoint: .topLeading, endPoint: .bottomTrailing)
                 Image(systemName: "gamecontroller.fill").font(.title).foregroundStyle(.white)
             }
         }
-    }
-
-    @ViewBuilder
-    private var status: some View {
-        switch game.state {
-        case .building, .buildingFinal:
-            Text(progress ?? (game.state == .building ? L("Building …", "Baue …") : L("Finishing …", "Stelle fertig …")))
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        case .needsCapture:
-            VStack(alignment: .leading, spacing: 4) {
-                if !prepared { firstStartHint }
-                Text(L("Start once – captures shaders (~1 min)", "Einmal starten – nimmt Shader auf (~1 Min.)"))
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                if game.expectedShaders > 0 {
-                    ProgressView(value: Double(min(captured, game.expectedShaders)), total: Double(game.expectedShaders))
-                        .tint(Theme.accent)
-                    Text("\(captured) / \(game.expectedShaders)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-        case .ready:
-            VStack(alignment: .leading, spacing: 4) {
-                if prepared {
-                    Label(L("Ready", "Bereit"), systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                } else {
-                    firstStartHint
-                }
-                if let built = game.builtShaders, captured > built {
-                    Label(L("+\(captured - built) new shaders – hold › Update shaders", "+\(captured - built) neue Shader – halten › Shader aktualisieren"),
-                          systemImage: "sparkles")
-                        .font(.caption)
-                        .foregroundStyle(Theme.accent)
-                }
-                if game.lastError != nil {   // letzter Neubau gescheitert, die installierte Version läuft weiter
-                    Label(L("Last rebuild failed – this is the previous build (see Logs)", "Letzter Neubau gescheitert – es läuft der vorige Stand (siehe Logs)"),
-                          systemImage: "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .lineLimit(2)
-                }
-            }
-        case .failed:
-            Text(game.lastError ?? L("Build failed", "Build fehlgeschlagen"))
-                .font(.caption)
-                .foregroundStyle(Theme.danger)
-                .lineLimit(2)
-        }
-    }
-
-    private var firstStartHint: some View {
-        Label(L("First start in LiveContainer's list (signs once)", "Erster Start in LiveContainers Liste (signiert einmalig)"),
-              systemImage: "signature")
-            .font(.caption)
-            .foregroundStyle(.orange)
     }
 
     @ViewBuilder
@@ -370,7 +461,7 @@ private struct GameCard: View {
                 .font(.title3)
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
-                .glassEffect(.regular.tint(Theme.accent.opacity(0.6)).interactive(), in: .circle)
+                .background(Theme.accent.gradient, in: .circle)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
         }
@@ -378,6 +469,31 @@ private struct GameCard: View {
 }
 
 // MARK: - Hinzufügen
+
+/// Sucht die entpackten Spiele im Hintergrund und zeigt sie zur Auswahl.
+private struct GamePicker: View {
+    let folder: URL
+    var only: String?
+    var title: String = L("Add game", "Spiel hinzufügen")
+    let onPick: (GameProgram) -> Void
+    @State private var programs: [GameProgram]?
+
+    var body: some View {
+        if let programs {
+            AddGameSheet(programs: programs, title: title, onPick: onPick)
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task {
+                    let folder = folder, only = only
+                    programs = await Task.detached(priority: .userInitiated) {
+                        GameLibrary.availablePrograms(in: folder).filter { only == nil || $0.titleID == only }
+                    }.value
+                }
+        }
+    }
+}
+
 
 struct AddGameSheet: View {
     let programs: [GameProgram]

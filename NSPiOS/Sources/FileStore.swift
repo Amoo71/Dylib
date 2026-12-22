@@ -108,6 +108,7 @@ final class FileStore: ObservableObject {
     /// Updates, deren Basisspiel vielleicht noch entpackt wird: sobald die Warteschlange leer ist, erneut einspielen.
     private var deferredUpdates: Set<URL> = []
 
+    private var lastProgress = Date.distantPast
     private var refreshing = false
     private var refreshAgain = false
 
@@ -175,8 +176,8 @@ final class FileStore: ObservableObject {
                 self.extracted = extracted
             }
         }
-        self.usedBytes = used
-        self.freeBytes = free
+        if usedBytes != used { usedBytes = used }
+        if freeBytes != free { freeBytes = free }
         self.revision += 1
         // Offene Ansichten auf gelöschte Dateien schließen
         if let inspected, !FileManager.default.fileExists(atPath: inspected.url.path) {
@@ -962,6 +963,10 @@ final class FileStore: ObservableObject {
 
     private func updateProgress(flag: CancelFlag, done: UInt64, total: UInt64, file: String) {
         guard var current = job, current.cancel === flag else { return }
+        // Höchstens fünfmal pro Sekunde anzeigen: jede Änderung zeichnet alle Tabs neu
+        let now = Date()
+        guard done >= total || now.timeIntervalSince(lastProgress) > 0.2 else { return }
+        lastProgress = now
         current.done = done
         current.total = total
         if !file.isEmpty { current.currentFile = file }

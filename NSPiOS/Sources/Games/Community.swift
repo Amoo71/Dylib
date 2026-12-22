@@ -436,11 +436,7 @@ struct CommunityModsView: View {
                         CommunityModFilesView(game: game, mod: mod, changed: changed)
                     } label: {
                         HStack(spacing: 12) {
-                            AsyncImage(url: mod.thumbnail) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Color.secondary.opacity(0.15)
-                            }
+                            RemoteImage(url: mod.thumbnail)
                             .frame(width: 64, height: 40)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             VStack(alignment: .leading, spacing: 2) {

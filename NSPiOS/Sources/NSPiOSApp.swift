@@ -9,6 +9,13 @@ struct NSPiOSApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                #if targetEnvironment(simulator)
+                .task {   // scripts/ui_shots.sh: -demoPanel appearance
+                    guard let name = UserDefaults.standard.string(forKey: "demoPanel") else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    SettingsRouter.shared.panel = SettingsPanel(rawValue: name)
+                }
+                #endif
                 .task { await EngineSelfTest.runFromLaunchArgumentIfRequested() }
                 .environmentObject(store)
                 .environmentObject(updater)
@@ -25,13 +32,29 @@ struct RootView: View {
     @EnvironmentObject private var store: FileStore
     @EnvironmentObject private var updater: UpdateManager
     @ObservedObject private var gameLibrary = GameLibrary.shared
+    @ObservedObject private var router = SettingsRouter.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var tab: AppTab = .library
+    @State private var tab: AppTab = Self.startTab
 
     // Theme/Sprache: Änderungen bauen die Oberfläche einmal neu auf
     @AppStorage(Prefs.theme) private var themeRaw = AppTheme.dark.rawValue
     @AppStorage(Prefs.language) private var language = AppLanguage.en.rawValue
     @AppStorage(Prefs.customColor) private var customHex = Theme.defaultCustomHex
+    /// Eigene Farbe, mit der die Tabs aufgebaut sind: folgt dem Farbwähler erst, wenn er kurz stillsteht
+    @State private var builtHex = Theme.customColor.hexString
+
+    private static var startTab: AppTab {
+        #if targetEnvironment(simulator)
+        switch UserDefaults.standard.string(forKey: "demoTab") {   // scripts/ui_shots.sh
+        case "games": return .games
+        case "settings": return .storage
+        case "extracted": return .extracted
+        default: return .library
+        }
+        #else
+        return .library
+        #endif
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -54,7 +77,12 @@ struct RootView: View {
             }
             .badge(updater.phase == .available ? 1 : 0)
         }
-        .id("\(themeRaw)-\(language)-\(customHex)")
+        .id("\(themeRaw)-\(language)-\(builtHex)")
+        .task(id: customHex) {
+            guard customHex != builtHex else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { builtHex = customHex }
+        }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(Theme.accent)
         .preferredColorScheme(Theme.colorScheme)
@@ -74,6 +102,20 @@ struct RootView: View {
         }
         .sheet(isPresented: $updater.showSheet) {
             UpdateSheet()
+        }
+        .sheet(item: $router.panel) { panel in
+            SettingsPanelSheet(panel: panel)
+        }
+        // Zwei Blätter gleichzeitig gehen nicht: offenes Einstellungsfenster zuerst schließen
+        .onChange(of: updater.showSheet) { _, show in
+            guard show, router.panel != nil else { return }
+            updater.showSheet = false
+            router.afterClosing { updater.showSheet = true }
+        }
+        .onChange(of: store.alert?.id) { _, id in
+            guard id != nil, router.panel != nil, let alert = store.alert else { return }
+            store.alert = nil
+            router.afterClosing { store.alert = alert }
         }
         .sheet(item: $store.inspected) { item in
             PackageContentsView(url: item.url)

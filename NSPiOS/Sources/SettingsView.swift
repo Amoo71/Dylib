@@ -1,364 +1,222 @@
 import SwiftUI
 
-/// Tab „Settings“: kompakt, wenig Text.
+/// Kleine Fenster der Einstellungen. Sie hängen an RootView: ein Themewechsel baut die Tabs neu auf, das Fenster bleibt offen.
+enum SettingsPanel: String, Identifiable, CaseIterable {
+    case appearance, storage, keys, extraction, games, updates, system, engine
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .appearance: return L("Appearance", "Darstellung")
+        case .storage: return L("Storage", "Speicher")
+        case .keys: return "Keys & RomFS"
+        case .extraction: return L("Extraction", "Entpacken")
+        case .games: return "Games"
+        case .updates: return "Updates"
+        case .system: return "System"
+        case .engine: return "Engine"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .appearance: return "paintpalette.fill"
+        case .storage: return "internaldrive.fill"
+        case .keys: return "key.fill"
+        case .extraction: return "archivebox.fill"
+        case .games: return "gamecontroller.fill"
+        case .updates: return "arrow.down.app.fill"
+        case .system: return "memorychip.fill"
+        case .engine: return "cpu.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .appearance: return .pink
+        case .storage: return .teal
+        case .keys: return .green
+        case .extraction: return .orange
+        case .games: return .blue
+        case .updates: return .indigo
+        case .system: return .purple
+        case .engine: return .gray
+        }
+    }
+}
+
+@MainActor
+final class SettingsRouter: ObservableObject {
+    static let shared = SettingsRouter()
+    @Published var panel: SettingsPanel?
+
+    /// Dateiauswahl, Update-Blatt und Meldungen gehören RootView und gehen nicht auf, solange ein Fenster offen ist:
+    /// erst schließen, dann ausführen.
+    func afterClosing(_ action: @escaping @MainActor () -> Void) {
+        guard panel != nil else { action(); return }
+        panel = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            action()
+        }
+    }
+}
+
+/// Tab „Settings“: Übersicht mit Kacheln, Details in kleinen Fenstern.
 struct SettingsView: View {
     @EnvironmentObject private var store: FileStore
     @EnvironmentObject private var updater: UpdateManager
-
-    @AppStorage(Prefs.theme) private var themeRaw = AppTheme.dark.rawValue
-    @AppStorage(Prefs.customColor) private var customHex = Theme.defaultCustomHex
-    @AppStorage(Prefs.wind) private var wind = 0.5
-    @AppStorage(Prefs.language) private var language = AppLanguage.en.rawValue
-
-    @AppStorage(FileStore.deleteAfterExtractKey) private var deleteAfterExtract = false
-    @AppStorage(FileStore.xciSecureOnlyKey) private var xciSecureOnly = false
     @AppStorage(FileStore.decryptKey) private var decrypt = true
-    @AppStorage(FileStore.keepNCAKey) private var keepNCA = false
-    @AppStorage(GameLibrary.cleanAfterBuildKey) private var cleanAfterBuild = true
+    @AppStorage(FileStore.deleteAfterExtractKey) private var deleteAfterExtract = false
     @AppStorage(GameLibrary.autoBuildKey) private var autoBuild = true
-    @AppStorage(GameLibrary.deleteSourceNCAKey) private var deleteSourceNCAs = false
 
-    @AppStorage(UpdateManager.autoCheckKey) private var autoCheck = true
-    @AppStorage(UpdateManager.autoInstallKey) private var autoInstall = false
-    @AppStorage(UpdateManager.methodKey) private var method = ""
-
-    @State private var confirmScope: DeleteScope?
-    @State private var confirmRemoveKeys = false
-    @State private var engineStatus: String?
-    @State private var engineRunning = false
-
-    private var theme: AppTheme { AppTheme(rawValue: themeRaw) ?? .dark }
-    private var hasKeys: Bool { store.keyCount > 0 }
+    private static let profileCount = GameBuilder.profileIndex.values.filter { $0.status == "ok" }.count
 
     var body: some View {
         NavigationStack {
-            List {
-                storageSection
-                appearanceSection
-                extractionSection
-                romfsSection
-                SystemCheckSection()
-                updateSection
-                engineSection
+            ScrollView {
+                VStack(spacing: 14) {
+                    Button { open(.storage) } label: { StorageCard() }
+                        .buttonStyle(TilePress())
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
+                        ForEach(SettingsPanel.allCases.filter { $0 != .storage }) { panel in
+                            Button { open(panel) } label: {
+                                SettingsTile(title: panel.title, value: value(panel), icon: panel.icon, color: panel.color,
+                                             badge: panel == .updates && updater.phase == .available)
+                            }
+                            .buttonStyle(TilePress())
+                        }
+                        NavigationLink {
+                            SupportedGamesView()
+                        } label: {
+                            SettingsTile(title: L("Game profiles", "Spielprofile"), value: L("\(Self.profileCount) native", "\(Self.profileCount) nativ"),
+                                         icon: "list.bullet.rectangle.fill", color: .cyan)
+                        }
+                        .buttonStyle(TilePress())
+                    }
+                    Text("NSPiOS \(updater.currentVersion) · Build \(updater.currentBuild)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                }
+                .padding(16)
             }
-            .ambientList()
+            .background { AmbientBackground() }
             .navigationTitle(L("Settings", "Einstellungen"))
             .refreshable { store.refresh() }
-            .confirmationDialog(
-                L("Delete?", "Löschen?"),
-                isPresented: Binding(get: { confirmScope != nil }, set: { if !$0 { confirmScope = nil } }),
-                titleVisibility: .visible,
-                presenting: confirmScope
-            ) { scope in
-                Button(L("Delete", "Löschen"), role: .destructive) { store.deleteAll(scope) }
-            }
-            .confirmationDialog(L("Remove keys?", "Keys entfernen?"), isPresented: $confirmRemoveKeys, titleVisibility: .visible) {
-                Button(L("Remove", "Entfernen"), role: .destructive) { store.removeKeys() }
-            }
             .jobInset()
         }
     }
 
-    // MARK: - Speicher
+    private func open(_ panel: SettingsPanel) { SettingsRouter.shared.panel = panel }
+
+    private func value(_ panel: SettingsPanel) -> String {
+        switch panel {
+        case .appearance: return "\(AppTheme.current.title) · \(AppLanguage.current.title)"
+        case .storage: return ""
+        case .keys: return store.keyCount > 0 ? L("\(store.keyCount) keys", "\(store.keyCount) Keys") + (decrypt ? " · RomFS" : "") : L("prod.keys missing", "prod.keys fehlt")
+        case .extraction: return deleteAfterExtract ? L("Deletes package after", "Löscht Paket danach") : L("Keeps package", "Behält Paket")
+        case .games: return autoBuild ? L("Builds automatically", "Baut automatisch") : L("Builds manually", "Baut von Hand")
+        case .updates:
+            switch updater.phase {
+            case .available: return L("\(updater.latest?.version ?? "") available", "\(updater.latest?.version ?? "") verfügbar")
+            case .installed: return L("Restart to update", "Neu starten")
+            case .checking: return L("Checking …", "Suche …")
+            case .installing: return L("Installing …", "Installiere …")
+            case .failed: return L("Check failed", "Suche fehlgeschlagen")
+            default: return updater.currentVersion
+            }
+        case .system: return L("Memory for games", "Speicher für Spiele")
+        case .engine: return L("Self-test", "Selbsttest")
+        }
+    }
+}
+
+// MARK: - Übersicht
+
+private struct StorageCard: View {
+    @EnvironmentObject private var store: FileStore
 
     private var usedFraction: Double {
         let total = Double(store.usedBytes + store.freeBytes)
         return total > 0 ? Double(store.usedBytes) / total : 0
     }
 
-    private var storageSection: some View {
-        Section {
-            HStack(spacing: 16) {
-                ZStack {
-                    Circle().stroke(Color.primary.opacity(0.1), lineWidth: 7)
-                    Circle()
-                        .trim(from: 0, to: max(usedFraction, 0.004))
-                        .stroke(
-                            AngularGradient(colors: [Theme.violet, Theme.accent, Theme.violet], center: .center),
-                            style: StrokeStyle(lineWidth: 7, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(-90))
-                        .animation(.smooth(duration: 0.6), value: usedFraction)
-                }
-                .frame(width: 46, height: 46)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(formatBytes(store.usedBytes))
-                        .font(.title3.weight(.semibold).monospacedDigit())
-                    Text(L("\(formatBytes(store.freeBytes)) free", "\(formatBytes(store.freeBytes)) frei"))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Label("\(store.packages.count)", systemImage: "shippingbox.fill")
-                    .foregroundStyle(Theme.violet)
-                Label("\(store.extracted.count)", systemImage: "folder.fill")
-                    .foregroundStyle(Theme.accent)
+    var body: some View {
+        HStack(spacing: 18) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.1), lineWidth: 9)
+                Circle()
+                    .trim(from: 0, to: max(usedFraction, 0.004))
+                    .stroke(
+                        AngularGradient(colors: [Theme.violet, Theme.accent, Theme.violet], center: .center),
+                        style: StrokeStyle(lineWidth: 9, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.smooth(duration: 0.6), value: usedFraction)
+                Image(systemName: "internaldrive.fill").foregroundStyle(.secondary)
             }
-            .font(.subheadline.monospacedDigit())
-            .labelStyle(CompactLabelStyle())
-            .padding(.vertical, 4)
-            .listRowBackground(Theme.rowBackground)
+            .frame(width: 68, height: 68)
 
-            Button {
-                store.cleanUp()
-                Task {
-                    let freed = await GameLibrary.shared.cleanUpAll()
-                    if freed > 1_000_000 { store.toast = L("Games: \(formatBytes(freed)) freed", "Spiele: \(formatBytes(freed)) frei") }
-                }
-            } label: {
-                SettingLabel(L("Clean up", "Bereinigen"), icon: "sparkles", color: .teal)
-            }
-            .listRowBackground(Theme.rowBackground)
-
-            Button { store.export(store.extracted.map(\.url), asCopy: false) } label: {
-                SettingLabel(L("Move all to Files", "Alles in Dateien"), icon: "folder.badge.plus", color: .blue)
-            }
-            .disabled(store.extracted.isEmpty)
-            .listRowBackground(Theme.rowBackground)
-
-            Menu {
-                Button(L("Packages", "Pakete"), role: .destructive) { confirmScope = .packages }
-                Button(L("Extracted folders", "Entpackte Ordner"), role: .destructive) { confirmScope = .extracted }
-                Divider()
-                Button(L("Everything", "Alles"), role: .destructive) { confirmScope = .everything }
-            } label: {
-                SettingLabel(L("Delete …", "Löschen …"), icon: "trash.fill", color: Theme.danger)
-            }
-            .listRowBackground(Theme.rowBackground)
-        }
-        .foregroundStyle(.primary)
-    }
-
-    // MARK: - Darstellung
-
-    private var appearanceSection: some View {
-        Section(L("Appearance", "Darstellung")) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 5), spacing: 14) {
-                ForEach(AppTheme.allCases) { option in
-                    ThemeSwatch(theme: option, customHex: customHex, selected: option == theme) {
-                        withAnimation(.smooth) { themeRaw = option.rawValue }
-                    }
-                }
-            }
-            .padding(.vertical, 6)
-            .listRowBackground(Theme.rowBackground)
-
-            if theme == .custom {
-                ColorPicker(selection: Binding(
-                    get: { Color(hex: customHex) ?? Theme.customColor },
-                    set: { customHex = $0.hexString }
-                ), supportsOpacity: false) {
-                    SettingLabel(L("Color", "Farbe"), icon: "paintpalette.fill", color: Color(hex: customHex) ?? .orange)
-                }
-                .listRowBackground(Theme.rowBackground)
-            }
-
-            if theme == .rain {
-                HStack(spacing: 12) {
-                    SettingIcon(icon: "wind", color: .cyan)
-                    Slider(value: $wind, in: 0...1)
-                }
-                .listRowBackground(Theme.rowBackground)
-            }
-
-            Picker(selection: $language) {
-                ForEach(AppLanguage.allCases) { lang in
-                    Text(lang.title).tag(lang.rawValue)
-                }
-            } label: {
-                SettingLabel(L("Language", "Sprache"), icon: "globe", color: .indigo)
-            }
-            .pickerStyle(.menu)
-            .listRowBackground(Theme.rowBackground)
-        }
-    }
-
-    // MARK: - Entpacken
-
-    @ViewBuilder
-    private var extractionSection: some View {
-        Section(L("Extraction", "Entpacken")) {
-            Toggle(isOn: $deleteAfterExtract) {
-                SettingLabel(L("Delete package after", "Paket danach löschen"), icon: "trash", color: .orange)
-            }
-            .listRowBackground(Theme.rowBackground)
-
-            Toggle(isOn: $xciSecureOnly) {
-                SettingLabel(L("XCI: game data only", "XCI: nur Spieldaten"), icon: "sdcard.fill", color: .purple)
-            }
-            .listRowBackground(Theme.rowBackground)
-        }
-        Section("Games") {
-            NavigationLink {
-                SupportedGamesView()
-            } label: {
-                HStack {
-                    SettingLabel(L("Game profiles", "Spielprofile"), icon: "list.bullet.rectangle", color: .blue)
-                    Spacer()
-                    Text("\(GameBuilder.profileIndex.values.filter { $0.status == "ok" }.count)")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-            }
-            .listRowBackground(Theme.rowBackground)
-            Toggle(isOn: $autoBuild) {
-                SettingLabel(L("Build native games automatically", "Native Spiele automatisch bauen"), icon: "wand.and.stars", color: .green)
-            }
-            .listRowBackground(Theme.rowBackground)
-            Toggle(isOn: $cleanAfterBuild) {
-                SettingLabel(L("Clean up after building", "Nach dem Bauen aufräumen"), icon: "sparkles", color: .teal)
-            }
-            .listRowBackground(Theme.rowBackground)
-            Toggle(isOn: $deleteSourceNCAs) {
-                SettingLabel(L("Then delete NCA files", "Danach NCA-Dateien löschen"), icon: "cube.fill", color: .gray)
-            }
-            .disabled(!cleanAfterBuild)
-            .listRowBackground(Theme.rowBackground)
-        }
-    }
-
-    // MARK: - RomFS
-
-    private var romfsSection: some View {
-        Section("RomFS") {
-            Button { store.requestImport(.keys) } label: {
-                HStack {
-                    SettingLabel("prod.keys", icon: hasKeys ? "key.fill" : "key", color: hasKeys ? .green : .gray)
-                    Spacer()
-                    Text(hasKeys ? "\(store.keyCount)" : L("Load", "Laden"))
-                        .foregroundStyle(hasKeys ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.accent))
-                        .monospacedDigit()
-                }
-            }
-            .foregroundStyle(.primary)
-            .listRowBackground(Theme.rowBackground)
-            .swipeActions {
-                if hasKeys {
-                    Button(L("Remove", "Entfernen"), role: .destructive) { confirmRemoveKeys = true }
-                }
-            }
-
-            Toggle(isOn: $decrypt) {
-                SettingLabel(L("RomFS & ExeFS", "RomFS & ExeFS"), icon: "cube.transparent", color: .mint)
-            }
-            .disabled(!hasKeys)
-            .listRowBackground(Theme.rowBackground)
-
-            Toggle(isOn: $keepNCA) {
-                SettingLabel(L("Keep NCAs", "NCAs behalten"), icon: "cube.fill", color: .gray)
-            }
-            .disabled(!hasKeys || !decrypt)
-            .listRowBackground(Theme.rowBackground)
-        }
-    }
-
-    // MARK: - Updates
-
-    private var updateSection: some View {
-        Section("Updates") {
-            Button {
-                switch updater.phase {
-                case .installed: updater.restart()
-                case .available: updater.showSheet = true
-                default: Task { await updater.check(userInitiated: true) }
-                }
-            } label: {
-                HStack {
-                    SettingLabel(updateTitle, icon: "arrow.down.app.fill", color: Theme.accent)
-                    Spacer()
-                    updateStatus
-                }
-            }
-            .foregroundStyle(.primary)
-            .disabled(updater.phase == .checking || updater.phase == .installing)
-            .listRowBackground(Theme.rowBackground)
-
-            Toggle(isOn: $autoCheck) {
-                SettingLabel(L("Auto check", "Automatisch suchen"), icon: "clock.arrow.circlepath", color: .blue)
-            }
-            .listRowBackground(Theme.rowBackground)
-
-            Toggle(isOn: $autoInstall) {
-                SettingLabel(L("Auto install", "Automatisch installieren"), icon: "bolt.fill", color: .yellow)
-            }
-            .disabled(!autoCheck)
-            .listRowBackground(Theme.rowBackground)
-
-            Picker(selection: $method) {
-                Text(L("Auto", "Automatisch")).tag("")
-                ForEach(updater.availableMethods) { m in
-                    Text(m.title).tag(m.rawValue)
-                }
-            } label: {
-                SettingLabel(L("Install via", "Installieren mit"), icon: "square.and.arrow.down", color: .gray)
-            }
-            .pickerStyle(.menu)
-            .listRowBackground(Theme.rowBackground)
-        }
-    }
-
-    // MARK: - Engine
-
-    private var engineSection: some View {
-        Section("Engine") {
-            Button {
-                engineRunning = true
-                engineStatus = nil
-                Task {
-                    do {
-                        let result = try await PythonEngine.shared.selfTest()
-                        engineStatus = "Python \(result["python"] ?? "?") · capstone \(result["capstone"] ?? "?") · SPIRV-Cross ✓"
-                    } catch {
-                        engineStatus = error.localizedDescription
-                    }
-                    engineRunning = false
-                }
-            } label: {
-                HStack {
-                    SettingLabel(L("Self-test", "Selbsttest"), icon: "cpu", color: .pink)
-                    Spacer()
-                    if engineRunning { ProgressView().controlSize(.small) }
-                }
-            }
-            .foregroundStyle(.primary)
-            .disabled(engineRunning)
-            .listRowBackground(Theme.rowBackground)
-
-            if let engineStatus {
-                Text(engineStatus)
-                    .font(.caption.monospaced())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(formatBytes(store.usedBytes))
+                    .font(.title2.weight(.bold).monospacedDigit())
+                Text(L("\(formatBytes(store.freeBytes)) free", "\(formatBytes(store.freeBytes)) frei"))
+                    .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .lineLimit(6)
-                    .listRowBackground(Theme.rowBackground)
+                HStack(spacing: 12) {
+                    Label("\(store.packages.count)", systemImage: "shippingbox.fill").foregroundStyle(Theme.violet)
+                    Label("\(store.extracted.count)", systemImage: "folder.fill").foregroundStyle(Theme.accent)
+                }
+                .font(.subheadline.monospacedDigit())
+                .labelStyle(CompactLabelStyle())
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .padding(18)
+        .glassCard(radius: 28)
+        .contentShape(.rect)
+    }
+}
+
+private struct SettingsTile: View {
+    let title: String
+    let value: String
+    let icon: String
+    let color: Color
+    var badge = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(color.gradient, in: .circle)
+                Spacer(minLength: 0)
+                if badge { Circle().fill(Theme.accent).frame(width: 10, height: 10) }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(value).font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassCard(radius: 26)
+        .contentShape(.rect)
     }
+}
 
-    private var updateTitle: String {
-        switch updater.phase {
-        case .installed: return L("Restart to update", "Neu starten")
-        case .available: return L("Update to \(updater.latest?.version ?? "")", "Update auf \(updater.latest?.version ?? "")")
-        default: return L("Check for updates", "Nach Updates suchen")
-        }
-    }
-
-    @ViewBuilder
-    private var updateStatus: some View {
-        switch updater.phase {
-        case .checking, .installing:
-            ProgressView().controlSize(.small)
-        case .upToDate:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .available:
-            Circle().fill(Theme.accent).frame(width: 9, height: 9)
-        case .failed:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
-        default:
-            Text(updater.currentVersion)
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
+/// Kachel gibt beim Antippen nach.
+private struct TilePress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.primary)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.3), value: configuration.isPressed)
     }
 }
 
@@ -397,7 +255,7 @@ struct SettingLabel: View {
     }
 }
 
-private struct CompactLabelStyle: LabelStyle {
+struct CompactLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
             configuration.icon.font(.caption)
@@ -407,7 +265,7 @@ private struct CompactLabelStyle: LabelStyle {
 }
 
 /// Vorschau-Kreis für ein Theme.
-private struct ThemeSwatch: View {
+struct ThemeSwatch: View {
     let theme: AppTheme
     let customHex: String
     let selected: Bool

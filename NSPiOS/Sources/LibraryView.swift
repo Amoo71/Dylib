@@ -14,7 +14,7 @@ struct LibraryView: View {
             List {
                 ForEach(filtered) { item in
                     HStack(spacing: 12) {
-                        FileRow(item: item)
+                        FileRow(item: item, showsCover: true)
                         Spacer(minLength: 4)
                         Button {
                             store.enqueueExtraction(of: item.url)
@@ -28,10 +28,11 @@ struct LibraryView: View {
                         .disabled(store.job != nil)
                         .accessibilityLabel(L("Extract", "Entpacken"))
                     }
-                    .listRowBackground(Theme.rowBackground)
+                    .floatingRow()
                     .itemActions(item)
                 }
             }
+            .listRowSpacing(10)
             .ambientList()
             .overlay {
                 if store.packages.isEmpty {
