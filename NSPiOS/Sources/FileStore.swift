@@ -1083,10 +1083,16 @@ final class FileStore: ObservableObject {
 
     func cleanUp() {
         guard !isExtracting else { return }
-        let documents = documents, extractedDir = extractedDir
+        let documents = documents, extractedDir = extractedDir, packagesDir = packagesDir
+        let inUse = GameLibrary.shared.foldersInUse, building = GameLibrary.shared.isBuilding
         perform(L("Cleaning …", "Bereinige …")) {
             let freed = FS.cleanTemporaryData(documents: documents, extractedDir: extractedDir)
-            return L("Cleaned · \(formatBytes(freed)) freed", "Bereinigt · \(formatBytes(freed)) frei")
+            // Doppelte Pakete und Ordner (Byte für Byte gleich): eins bleibt immer
+            let packages = Duplicates.remove(in: packagesDir)
+            let folders = building ? (count: 0, freed: Int64(0)) : Duplicates.remove(in: extractedDir, inUse: inUse)
+            let count = packages.count + folders.count, all = formatBytes(freed + packages.freed + folders.freed)
+            let doubles = count == 0 ? "" : count == 1 ? L(" · 1 duplicate", " · 1 Duplikat") : L(" · \(count) duplicates", " · \(count) Duplikate")
+            return L("Cleaned · \(all) freed", "Bereinigt · \(all) frei") + doubles
         }
     }
 

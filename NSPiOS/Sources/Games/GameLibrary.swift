@@ -728,24 +728,56 @@ final class GameLibrary: ObservableObject {
     func cleanUp(_ entry: GameEntry, deleteNCAs: Bool) async {
         let tid = entry.titleID
         let source = URL(fileURLWithPath: entry.exefsPath).deletingLastPathComponent()
+        let app = installedApp(entry)
         let freed = await Task.detached(priority: .utility) {
             // Caches bleiben (Übersetzungs-Cache je Shader, Bibliotheks-Cache ≤ 2 GB, Shell, Packer): sonst übersetzt
-            // jeder Neubau alles neu (Outlast: ~5 min statt Sekunden). „Bereinigen“ in den Einstellungen löscht sie.
-            Self.cleanWork(tid, keepCaches: true) + (deleteNCAs ? Self.deleteNCAs(in: source) : 0) + Self.cleanTemp()
+            // jeder Neubau alles neu (Outlast: ~5 min statt Sekunden). Nur ältere Stände davon gehen.
+            Self.cleanOldShaders(tid, installed: app) + Self.cleanWork(tid, keepCaches: true) + (deleteNCAs ? Self.deleteNCAs(in: source) : 0) + Self.cleanTemp()
         }.value
         if freed > 1_000_000 {
             message = L("Cleaned up · \(formatBytes(freed)) freed", "Aufgeräumt · \(formatBytes(freed)) frei")
         }
     }
 
-    /// Alle Spiele aufräumen (Einstellungen › Bereinigen).
-    func cleanUpAll() async -> Int64 {
-        guard !GameBuilder.shared.running else { return 0 }
-        let ids = games.map(\.titleID)
+    /// Alle Spiele aufräumen (Einstellungen › Bereinigen): Reste und alte Shader-Stände. Der aktuelle Stand bleibt, damit der
+    /// nächste Bau schnell geht. `caches`: auch ihn löschen (Einstellungen › Bau-Cache), dann übersetzt der nächste Bau alles neu.
+    func cleanUpAll(caches: Bool = false) async -> Int64 {
+        guard !buildActive else { return 0 }
+        let list = games.map { ($0.titleID, installedApp($0)) }
         return await Task.detached(priority: .utility) {
-            ids.reduce(Int64(0)) { $0 + Self.cleanWork($1) } + Self.cleanTemp() + Self.cleanTools()
+            var freed = Self.cleanTemp()
+            for (tid, app) in list { freed += Self.cleanOldShaders(tid, installed: app) + Self.cleanWork(tid, keepCaches: !caches) }
+            return freed + (caches ? Self.cleanTools() : Self.cleanOrphanedShaders(games: Set(list.map(\.0))))
         }.value
     }
+
+    private nonisolated static var shaderCache: URL { GameBuilder.root.appendingPathComponent("cache", isDirectory: true) }
+
+    /// Ältere Shader-Bibliotheken und Übersetzungs-Caches des Spiels; der benutzte Stand bleibt immer.
+    nonisolated static func cleanOldShaders(_ tid: String, installed app: URL?) -> Int64 {
+        let pack = GameBuilder.gamesRoot.appendingPathComponent("\(tid)/dump/\(tid)_pack")
+        let cache = pack.appendingPathComponent("shader/cache")
+        var used: [URL] = []
+        for dir in [app?.appendingPathComponent("msl"), pack.appendingPathComponent("build/ios/dmsh_b"), cache].compactMap({ $0 }) {
+            used += ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "img" }
+        }
+        return Duplicates.removeOldLibraries(in: shaderCache.appendingPathComponent(tid, isDirectory: true), used: used)
+            + Duplicates.removeOldGenerations(in: cache)
+    }
+
+    /// Shader-Bibliotheken von Spielen, die es in NSPiOS nicht mehr gibt.
+    nonisolated static func cleanOrphanedShaders(games: Set<String>) -> Int64 {
+        let known = Set(games.map { $0.uppercased() })
+        return ((try? FileManager.default.contentsOfDirectory(at: shaderCache, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.range(of: "^[0-9A-Fa-f]{16}$", options: .regularExpression) != nil && !known.contains($0.lastPathComponent.uppercased()) }
+            .reduce(Int64(0)) { $0 + remove($1) }
+    }
+
+    /// Ordnernamen, die ein Spiel als Quelle benutzt.
+    var foldersInUse: Set<String> {
+        Set(games.flatMap { URL(fileURLWithPath: $0.exefsPath).pathComponents + URL(fileURLWithPath: $0.romfsPath).pathComponents })
+    }
+    var isBuilding: Bool { buildActive }
 
     nonisolated private static func remove(_ url: URL) -> Int64 {
         guard FileManager.default.fileExists(atPath: url.path) else { return 0 }

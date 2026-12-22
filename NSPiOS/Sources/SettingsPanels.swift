@@ -178,6 +178,14 @@ private struct AppearancePanel: View {
 private struct StoragePanel: View {
     @EnvironmentObject private var store: FileStore
     @State private var confirmScope: DeleteScope?
+    @State private var confirmCaches = false
+
+    private static func cleanGames(_ store: FileStore, caches: Bool = false) {
+        Task {
+            let freed = await GameLibrary.shared.cleanUpAll(caches: caches)
+            if freed > 1_000_000 { store.toast = L("Games: \(formatBytes(freed)) freed", "Spiele: \(formatBytes(freed)) frei") }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -185,10 +193,7 @@ private struct StoragePanel: View {
                 PanelButton(label: SettingLabel(L("Clean up", "Bereinigen"), icon: "sparkles", color: .teal)) {
                     SettingsRouter.shared.afterClosing {
                         store.cleanUp()
-                        Task {
-                            let freed = await GameLibrary.shared.cleanUpAll()
-                            if freed > 1_000_000 { store.toast = L("Games: \(formatBytes(freed)) freed", "Spiele: \(formatBytes(freed)) frei") }
-                        }
+                        Self.cleanGames(store)
                     }
                 }
                 PanelButton(label: SettingLabel(L("Move all to Files", "Alles in Dateien"), icon: "folder.badge.plus", color: .blue)) {
@@ -200,8 +205,17 @@ private struct StoragePanel: View {
             PanelGroup(title: L("Delete", "Löschen")) {
                 delete(L("Packages", "Pakete"), icon: "shippingbox.fill", scope: .packages)
                 delete(L("Extracted folders", "Entpackte Ordner"), icon: "folder.fill", scope: .extracted)
+                PanelButton(label: SettingLabel(L("Build cache", "Bau-Cache"), icon: "hammer.fill", color: Theme.danger)) { confirmCaches = true }
                 delete(L("Everything", "Alles"), icon: "trash.fill", scope: .everything)
             }
+        }
+        .confirmationDialog(L("Delete build cache?", "Bau-Cache löschen?"), isPresented: $confirmCaches, titleVisibility: .visible) {
+            Button(L("Delete", "Löschen"), role: .destructive) {
+                SettingsRouter.shared.afterClosing { Self.cleanGames(store, caches: true) }
+            }
+        } message: {
+            Text(L("Games stay installed. The next build translates all shaders again and takes longer.",
+                   "Die Spiele bleiben installiert. Der nächste Bau übersetzt alle Shader neu und dauert länger."))
         }
         .confirmationDialog(
             L("Delete?", "Löschen?"),
