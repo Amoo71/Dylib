@@ -223,7 +223,17 @@ enum ModStore {
                 let name = file.lastPathComponent.uppercased().replacingOccurrences(of: ".TXT", with: ".txt")
                 try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
                 try? fm.removeItem(at: dir.appendingPathComponent(name))
-                if (try? fm.copyItem(at: file, to: dir.appendingPathComponent(name))) != nil { written.append(name) }
+                guard (try? fm.copyItem(at: file, to: dir.appendingPathComponent(name))) != nil else { continue }
+                written.append(name)
+                // Die Shell schaltet Cheats erst ein, wenn ihr Name in <BuildID>.enabled steht. In NSPiOS ausgewählte
+                // Cheats sind alle gewollt; importierte Dateien (oft Dutzende Cheats) bleiben dem Menü der Shell überlassen.
+                if mod.lastPathComponent == Community.cheatModName {
+                    let on = Community.parse((try? String(contentsOf: file, encoding: .utf8)) ?? "").map(\.title)
+                    let state = name.replacingOccurrences(of: ".txt", with: ".enabled")
+                    if (try? (on.joined(separator: "\n") + "\n").write(to: dir.appendingPathComponent(state), atomically: true, encoding: .utf8)) != nil {
+                        written.append(state)
+                    }
+                }
             }
         }
         if !written.isEmpty || !previous.isEmpty {

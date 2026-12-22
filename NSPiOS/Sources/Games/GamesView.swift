@@ -449,6 +449,11 @@ struct GameSettingsSheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
+    /// 60-fps-Code (Community) nur für dieses Spiel; nil = wird noch gesucht
+    @State private var ownCheats: [Community.Cheat]?
+    @State private var buildID: String?
+    @State private var fps60 = false
+    @State private var fps60Before = false
 
     private struct Choice: Hashable {
         let value: String
@@ -586,6 +591,7 @@ struct GameSettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                fps60Section
                 Section {
                     ForEach(presets) { preset in
                         Button {
@@ -646,11 +652,53 @@ struct GameSettingsSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         GameLibrary.shared.updateSettings(game, values)
+                        saveFPS60()
                         dismiss()
                     } label: { Image(systemName: "checkmark") }
                 }
             }
             .onAppear { values = game.settings }
+            .task {
+                guard ownCheats == nil else { return }
+                let bid = Community.buildID(of: game)
+                var own: [Community.Cheat] = []
+                if let bid { own = await Community.ownCheats(titleID: game.titleID, buildID: bid) }
+                buildID = bid
+                if let bid { fps60Before = Community.fps60Enabled(titleID: game.titleID, buildID: bid, own: own) }
+                fps60 = fps60Before
+                ownCheats = own
+            }
+        }
+    }
+
+    private var fps60Section: some View {
+        let available = ownCheats.map { Community.fps60(in: $0) != nil }
+        return Section {
+            Toggle(isOn: $fps60) {
+                SettingLabel(L("60 fps for this game", "60 fps für dieses Spiel"), icon: "speedometer", color: Theme.accent)
+            }
+            .tint(Theme.accent)
+            .disabled(available != true)
+            .listRowBackground(Theme.rowBackground)
+        } footer: {
+            if available == nil {
+                Text(L("Looking for a 60 fps code for your version …", "Suche einen 60-fps-Code für deine Version …"))
+            } else if available == false {
+                Text(L("No 60 fps code known for this version of the game.", "Für diese Spielversion ist kein 60-fps-Code bekannt."))
+            } else {
+                Text(L("Off by default, only for this game, from the next start. If the game then runs at double speed, turn it off again.",
+                       "Standardmäßig aus, gilt nur für dieses Spiel ab dem nächsten Start. Läuft das Spiel damit doppelt so schnell, hier wieder ausschalten."))
+            }
+        }
+    }
+
+    private func saveFPS60() {
+        guard fps60 != fps60Before, let buildID, let ownCheats else { return }
+        do {
+            try Community.setFPS60(fps60, titleID: game.titleID, buildID: buildID, own: ownCheats)
+            GameLibrary.shared.applyModsWithoutRebuild(GameLibrary.shared.game(game.titleID) ?? game)
+        } catch {
+            GameLibrary.shared.errorMessage = error.localizedDescription
         }
     }
 

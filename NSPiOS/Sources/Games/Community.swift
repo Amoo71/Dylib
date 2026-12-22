@@ -15,6 +15,12 @@ enum Community {
         let name: String
         let code: String
         var id: String { name }
+        /// Name ohne Klammern, so wie ihn die Shell führt
+        var title: String { name.trimmingCharacters(in: CharacterSet(charactersIn: "[]{}")) }
+        /// stellt die Bildrate ein (60 fps, Standard 30 fps …)
+        var isFrameRate: Bool { name.lowercased().contains("fps") }
+        /// schaltet das Spiel auf 60 fps
+        var is60FPS: Bool { name.range(of: #"(?<!\d)60\s*fps"#, options: [.regularExpression, .caseInsensitive]) != nil }
         /// 60 fps, Auflösung, Grafik
         var isGraphics: Bool {
             let n = name.lowercased()
@@ -187,6 +193,43 @@ enum Community {
         guard let text = try? String(contentsOf: cheatFile(titleID: titleID, buildID: buildID), encoding: .utf8) else { return [] }
         return Set(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("[") && $0.hasSuffix("]") })
+    }
+
+    /// Cheats einer Atmosphère-Datei: je „[Name]“-Zeile der Code bis zur nächsten.
+    static func parse(_ text: String) -> [Cheat] {
+        var result: [Cheat] = []
+        var name: String?, body: [String] = []
+        func flush() { if let name { result.append(Cheat(name: name, code: ([name] + body).joined(separator: "\n"))) } }
+        for raw in text.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if (line.hasPrefix("[") && line.hasSuffix("]")) || (line.hasPrefix("{") && line.hasSuffix("}")) {
+                flush(); name = line; body = []
+            } else if !line.isEmpty { body.append(line) }
+        }
+        flush()
+        return result
+    }
+
+    /// Die Cheats, aus denen der 60-fps-Schalter wählt: die der Datenbank, ohne Internet die schon gespeicherten.
+    static func ownCheats(titleID: String, buildID: String) async -> [Cheat] {
+        if let own = try? await cheats(titleID: titleID)[buildID], !own.isEmpty { return own }
+        return parse((try? String(contentsOf: cheatFile(titleID: titleID, buildID: buildID), encoding: .utf8)) ?? "")
+    }
+
+    /// Der 60-fps-Code dieser Spielversion (der kürzeste Name ist der ohne Zusätze wie „nur Zwischensequenzen“).
+    static func fps60(in own: [Cheat]) -> Cheat? { own.filter(\.is60FPS).min { $0.name.count < $1.name.count } }
+
+    static func fps60Enabled(titleID: String, buildID: String, own: [Cheat]) -> Bool {
+        guard let cheat = fps60(in: own), ModStore.list(titleID).contains(where: { $0.name == cheatModName && $0.enabled }) else { return false }
+        return selectedCheats(titleID: titleID, buildID: buildID).contains(cheat.name)
+    }
+
+    /// 60 fps nur für dieses Spiel an/aus. Andere ausgewählte Cheats bleiben, andere Bildraten-Codes gehen dabei aus.
+    static func setFPS60(_ on: Bool, titleID: String, buildID: String, own: [Cheat]) throws {
+        let selected = selectedCheats(titleID: titleID, buildID: buildID)
+        var wanted = own.filter { selected.contains($0.name) && !$0.isFrameRate }
+        if on, let cheat = fps60(in: own) { wanted.append(cheat) }
+        try saveCheats(wanted, titleID: titleID, buildID: buildID)
     }
 
     /// Schreibt die ausgewählten Cheats als <BuildID>.txt in den Mod „Community-Cheats“ (leer → Mod entfernt).
