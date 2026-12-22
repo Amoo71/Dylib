@@ -997,7 +997,8 @@ final class GameLibrary: ObservableObject {
         }
         for entry in games { repairLiveContainerInfo(entry) }
         for entry in games where entry.state == .ready {
-            captured[entry.titleID] = await capturedNames(entry, live: true).count
+            let count = await capturedNames(entry, live: true).count
+            if captured[entry.titleID] != count { captured[entry.titleID] = count }
         }
         for entry in games where entry.state == .needsCapture {
             let count = await capturedNames(entry, live: true).count
