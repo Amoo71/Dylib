@@ -43,16 +43,19 @@ struct RootView: View {
     /// Eigene Farbe, mit der die Tabs aufgebaut sind: folgt dem Farbwähler erst, wenn er kurz stillsteht
     @State private var builtHex = Theme.customColor.hexString
 
+    /// Wer schon Spiele hat, will meistens spielen: dann startet die App im Spiele-Tab.
     private static var startTab: AppTab {
+        let usual: AppTab = GameLibrary.shared.games.isEmpty ? .library : .games
         #if targetEnvironment(simulator)
         switch UserDefaults.standard.string(forKey: "demoTab") {   // scripts/ui_shots.sh
         case "games": return .games
         case "settings": return .storage
         case "extracted": return .extracted
-        default: return .library
+        case "library": return .library
+        default: return usual
         }
         #else
-        return .library
+        return usual
         #endif
     }
 

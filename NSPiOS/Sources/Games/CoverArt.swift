@@ -190,6 +190,11 @@ enum CoverArt {
             .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
+    /// Das NSPiOS-Zeichen auf Hüllen und Karten: ein quer liegendes Handy
+    private static func logo(_ size: CGFloat, _ color: UIColor) -> UIImage? {
+        symbol("iphone.gen3.landscape", size, color) ?? symbol("iphone.landscape", size, color)
+    }
+
     private static func draw(_ text: String, in rect: CGRect, size: CGFloat, color: UIColor = .white, shadow: Bool = false, lines: Int = 1) {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
@@ -251,7 +256,7 @@ enum CoverArt {
             } else {
                 gradient(ctx, [UIColor(red: 0.34, green: 0.28, blue: 0.75, alpha: 1), UIColor(red: 0.10, green: 0.45, blue: 0.70, alpha: 1)], [0, 1],
                          from: sheet.origin, to: CGPoint(x: sheet.maxX, y: sheet.maxY))
-                if let pad = symbol("gamecontroller.fill", 150, UIColor(white: 1, alpha: 0.9)) {
+                if let pad = logo(150, UIColor(white: 1, alpha: 0.9)) {
                     pad.draw(at: CGPoint(x: sheet.midX - pad.size.width / 2, y: sheet.midY - pad.size.height / 2 - 20))
                 }
             }
@@ -261,7 +266,7 @@ enum CoverArt {
                 // rote Ecke oben links
                 red.setFill()
                 ctx.fill(CGRect(x: sheet.minX, y: sheet.minY, width: 118, height: 112))
-                if let pad = symbol("gamecontroller.fill", 44, .white) {
+                if let pad = logo(44, .white) {
                     pad.draw(at: CGPoint(x: sheet.minX + 59 - pad.size.width / 2, y: sheet.minY + 45 - pad.size.height / 2))
                 }
                 draw("NSPiOS", in: CGRect(x: sheet.minX + 8, y: sheet.minY + 74, width: 102, height: 26), size: 20)
@@ -286,7 +291,7 @@ enum CoverArt {
             ctx.fill(bounds)
             gradient(ctx, [UIColor(white: 0, alpha: 0.30), UIColor(white: 1, alpha: 0.12), UIColor(white: 0, alpha: 0.12)], [0, 0.55, 1],
                      from: .zero, to: CGPoint(x: size.width, y: 0))
-            if let pad = symbol("gamecontroller.fill", 22, .white) {
+            if let pad = logo(22, .white) {
                 pad.draw(at: CGPoint(x: bounds.midX - pad.size.width / 2, y: 26))
             }
             ctx.saveGState()
@@ -326,7 +331,7 @@ enum CoverArt {
             UIBezierPath(roundedRect: label, cornerRadius: 12).addClip()
             red.setFill()
             ctx.fill(label)
-            if let pad = symbol("gamecontroller.fill", 22, .white) {
+            if let pad = logo(22, .white) {
                 pad.draw(at: CGPoint(x: label.minX + 14, y: label.minY + 24 - pad.size.height / 2))
                 draw("NSPiOS", in: CGRect(x: label.minX + 22 + pad.size.width, y: label.minY + 8, width: 96, height: 32), size: 22)
             }

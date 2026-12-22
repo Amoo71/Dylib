@@ -229,9 +229,12 @@ struct OpenCaseView<MenuContent: View>: View {
             } else {
                 RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.15))
             }
-            // Mitte des Aufklebers (Maße wie in CoverArt.card)
+            CardFoil()
+                .mask { if let art { Image(uiImage: art.card).resizable() } else { RoundedRectangle(cornerRadius: 12) } }
+                .blendMode(.plusLighter)
+            // Mitte des Titelbilds (45 % von oben, Maße wie in CoverArt.card) = fast genau die Kartenmitte
             actionMark(width * 0.36)
-                .offset(y: width * 0.055)
+                .offset(y: width * 0.005)
                 .scaleEffect(lift == 1 ? 1.12 : 1)
                 .opacity(lift == 2 ? 0 : 1)
         }
