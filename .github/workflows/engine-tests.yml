@@ -8,6 +8,7 @@ on:
       - "NSPiOS/Native/**"
       - "NSPiOS/scripts/test_*"
       - ".github/workflows/engine-tests.yml"
+      - ".github/try/**"
 
 permissions:
   contents: read
@@ -25,6 +26,8 @@ jobs:
         working-directory: NSPiOS
     steps:
       - uses: actions/checkout@v4
+      - run: git apply .github/try/change.patch
+        working-directory: .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
