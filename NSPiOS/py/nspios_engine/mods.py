@@ -39,6 +39,20 @@ def read_nso(blob):
     return bytearray(blob[:NSO_HEADER]), build_id, image, [(m, s) for m, s, _ in segs]
 
 
+def _grow(image, segs, patches):
+    """Patches behind the end of text or ro (code caves of mods, constants of 60 fps configs): on the console the rest of
+    a segment's last page is there too, zero and unused. The segment gets that much longer; → new [(mem_off, size)]"""
+    segs = list(segs)
+    for i in (0, 1):
+        m, s = segs[i]
+        ends = [off - NSO_HEADER + len(data) for off, data in patches
+                if off - NSO_HEADER + len(data) > m + s and m + s <= off - NSO_HEADER and off - NSO_HEADER + len(data) <= segs[i + 1][0]]
+        if ends:
+            end = min((max(ends) + 15) & ~15, segs[i + 1][0])
+            segs[i] = (m, end - m)
+    return segs
+
+
 def write_nso(header, image, segs):
     """Uncompressed NSO: segments one after another behind the header, checksum flags off."""
     header = bytearray(header)
@@ -164,6 +178,7 @@ def patch_exefs(src, out, paths):
             shutil.copy2(path, target)
             continue
         count = 0
+        segs = _grow(image, segs, wanted)
         for off, data in wanted:
             mem = off - NSO_HEADER
             if mem < 0 or mem + len(data) > len(image):

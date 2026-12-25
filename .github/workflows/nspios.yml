@@ -133,7 +133,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./scripts/fetch_deps.sh
-          python3 -I scripts/test_ue_paks.py py/packer
+          python3 -IB scripts/test_ue_paks.py py/packer
+          python3 -IB scripts/test_fps60.py
+          # no bytecode in the app: it contains the paths of the build machine
+          find py -name __pycache__ -type d -prune -exec rm -rf {} +
           echo "NS2IOS_TAG=$(python3 -c 'import json;print(json.load(open("py/upstream.json"))["tag"])')" >> "$GITHUB_ENV"
 
       # Own game shell from source (scripts/build_shell.sh), only for games without a profile; the others keep

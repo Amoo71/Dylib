@@ -69,14 +69,19 @@ enum Community {
     // MARK: - Build-ID
 
     /// Build ID of the main program (NSO "main", bytes 0x40…0x47) as in cheat file names: 16 hex characters, upper case.
-    static func buildID(of game: GameEntry) -> String? {
+    static func buildID(of game: GameEntry) -> String? { mainProgram(of: game)?.buildID }
+
+    /// The game's main program, from its files or from the copy kept after the build.
+    static func mainFile(of game: GameEntry) -> URL? { mainProgram(of: game)?.file }
+
+    private static func mainProgram(of game: GameEntry) -> (file: URL, buildID: String)? {
         let candidates = [URL(fileURLWithPath: game.exefsPath), GameLibrary.savedExeFS(game.titleID)]
-        for exefs in candidates {
-            guard let handle = try? FileHandle(forReadingFrom: exefs.appendingPathComponent("main")) else { continue }
+        for file in candidates.map({ $0.appendingPathComponent("main") }) {
+            guard let handle = try? FileHandle(forReadingFrom: file) else { continue }
             defer { try? handle.close() }
             guard let head = try? handle.read(upToCount: 0x48), head.count == 0x48,
                   head.prefix(4) == Data("NSO0".utf8) else { continue }
-            return head.subdata(in: 0x40..<0x48).map { String(format: "%02X", $0) }.joined()
+            return (file, head.subdata(in: 0x40..<0x48).map { String(format: "%02X", $0) }.joined())
         }
         return nil
     }
@@ -219,17 +224,10 @@ enum Community {
     /// The 60 fps code of this game version (the shortest name is the one without additions such as "cutscenes only").
     static func fps60(in own: [Cheat]) -> Cheat? { own.filter(\.is60FPS).min { $0.name.count < $1.name.count } }
 
-    static func fps60Enabled(titleID: String, buildID: String, own: [Cheat]) -> Bool {
-        guard let cheat = fps60(in: own), ModStore.list(titleID).contains(where: { $0.name == cheatModName && $0.enabled }) else { return false }
+    /// Chosen under "Cheats" (or with the 60 fps switch of older versions)?
+    static func fps60Enabled(titleID: String, buildID: String, cheat: Cheat?) -> Bool {
+        guard let cheat, ModStore.list(titleID).contains(where: { $0.name == cheatModName && $0.enabled }) else { return false }
         return selectedCheats(titleID: titleID, buildID: buildID).contains(cheat.name)
-    }
-
-    /// Turn 60 fps on/off for this game only. Other selected cheats stay, other frame rate codes are turned off.
-    static func setFPS60(_ on: Bool, titleID: String, buildID: String, own: [Cheat]) throws {
-        let selected = selectedCheats(titleID: titleID, buildID: buildID)
-        var wanted = own.filter { selected.contains($0.name) && !$0.isFrameRate }
-        if on, let cheat = fps60(in: own) { wanted.append(cheat) }
-        try saveCheats(wanted, titleID: titleID, buildID: buildID)
     }
 
     /// Writes the selected cheats as <BuildID>.txt into the mod "Community-Cheats" (empty → mod removed).
@@ -294,8 +292,8 @@ struct CommunitySection: View {
         } header: {
             Text("Community")
         } footer: {
-            Text(L("Loaded automatically: cheats from switch-cheats-db (incl. 60 fps/resolution codes) for your game version, mods from GameBanana. All credits go to their authors.",
-                   "Automatisch geladen: Cheats aus switch-cheats-db (inkl. 60-fps-/Auflösungs-Codes) für deine Spielversion, Mods von GameBanana. Alle Credits an die jeweiligen Autoren."))
+            Text(L("Loaded automatically: cheats from switch-cheats-db (incl. 60 fps/resolution codes) for your game version, frame-rate configs from FPSLocker-Warehouse, mods from GameBanana. All credits go to their authors.",
+                   "Automatisch geladen: Cheats aus switch-cheats-db (inkl. 60-fps-/Auflösungs-Codes) für deine Spielversion, Bildraten-Konfigurationen aus FPSLocker-Warehouse, Mods von GameBanana. Alle Credits an die jeweiligen Autoren."))
         }
         .listRowBackground(Theme.rowBackground)
         .task { await load() }

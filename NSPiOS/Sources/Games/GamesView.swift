@@ -166,6 +166,21 @@ struct GamesView: View {
         } message: {
             Text(library.errorMessage ?? "")
         }
+        .alert(L("Build once", "Einmal bauen"),
+               isPresented: Binding(get: { library.fps60Rebuild != nil }, set: { if !$0 { library.fps60Rebuild = nil } }),
+               presenting: library.fps60Rebuild) { request in
+            Button(L("Build now", "Jetzt bauen")) {
+                let tid = request.game.titleID
+                Task { if let game = library.game(tid) { await library.rebuild(game, recapture: false) } }
+            }
+            Button(L("Later", "Später"), role: .cancel) {}
+        } message: { request in
+            Text(request.on
+                 ? L("60 fps for \(request.game.name) changes the game's code. It works after one build – shaders already translated are kept.",
+                     "60 fps für \(request.game.name) ändert den Code des Spiels. Es wirkt nach einmal Bauen – schon übersetzte Shader bleiben.")
+                 : L("To take the 60 fps change out of \(request.game.name) again, build it once.",
+                     "Damit die 60-fps-Änderung wieder aus \(request.game.name) verschwindet, einmal bauen."))
+        }
         #if targetEnvironment(simulator)
         .task { await demoOpen() }
         #endif
@@ -614,9 +629,8 @@ struct GameSettingsSheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
-    /// 60 fps code (community) for this game only; nil = still searching
-    @State private var ownCheats: [Community.Cheat]?
-    @State private var buildID: String?
+    /// Best way to 60 fps for this game's version; nil = still searching
+    @State private var fpsPlan: FPS60.Plan?
     @State private var fps60 = false
     @State private var fps60Before = false
 
@@ -763,6 +777,7 @@ struct GameSettingsSheet: View {
                         Button {
                             for key in Self.performanceKeys { values[key] = nil }
                             for (key, value) in preset.values { values[key] = value }
+                            if let rate = preset.values["DM_FPS_TARGET"], rate != "60" { fps60 = false }
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: preset.icon).foregroundStyle(Theme.accent).frame(width: 24)
@@ -825,37 +840,78 @@ struct GameSettingsSheet: View {
             }
             .onAppear { values = game.settings }
             .task {
-                guard ownCheats == nil else { return }
-                let bid = Community.buildID(of: game)
-                var own: [Community.Cheat] = []
-                if let bid { own = await Community.ownCheats(titleID: game.titleID, buildID: bid) }
-                buildID = bid
-                if let bid { fps60Before = Community.fps60Enabled(titleID: game.titleID, buildID: bid, own: own) }
+                guard fpsPlan == nil else { return }
+                let plan = await FPS60.plan(for: game, app: GameLibrary.shared.installedApp(game))
+                fps60Before = FPS60.isOn(game)
+                    || (plan.buildID.map { Community.fps60Enabled(titleID: game.titleID, buildID: $0, cheat: plan.cheat) } ?? false)
                 fps60 = fps60Before
-                ownCheats = own
+                fpsPlan = plan
             }
         }
     }
 
     private var fps60Section: some View {
-        let available = ownCheats.map { Community.fps60(in: $0) != nil }
-        return Section {
-            Toggle(isOn: $fps60) {
-                SettingLabel(L("60 fps for this game", "60 fps für dieses Spiel"), icon: "speedometer", color: Theme.accent)
-            }
-            .tint(Theme.accent)
-            .disabled(available != true)
-            .listRowBackground(Theme.rowBackground)
-        } footer: {
-            if available == nil {
-                Text(L("Looking for a 60 fps code for your version …", "Suche einen 60-fps-Code für deine Version …"))
-            } else if available == false {
-                Text(L("No 60 fps code known for this version of the game.", "Für diese Spielversion ist kein 60-fps-Code bekannt."))
+        Section {
+            if fpsPlan?.way == .builtIn {
+                HStack {
+                    SettingLabel(L("60 fps for this game", "60 fps für dieses Spiel"), icon: "speedometer", color: Theme.accent)
+                    Spacer()
+                    Text(L("Built in", "Eingebaut")).foregroundStyle(.secondary)
+                }
+                .listRowBackground(Theme.rowBackground)
             } else {
-                Text(L("Off by default, only for this game, from the next start. If the game then runs at double speed, turn it off again.",
-                       "Standardmäßig aus, gilt nur für dieses Spiel ab dem nächsten Start. Läuft das Spiel damit doppelt so schnell, hier wieder ausschalten."))
+                Toggle(isOn: Binding(get: { fps60 }, set: { on in
+                    fps60 = on
+                    if on, let rate = values["DM_FPS_TARGET"], rate != "60" { values["DM_FPS_TARGET"] = nil }   // a fixed 30 would win
+                })) {
+                    SettingLabel(L("60 fps for this game", "60 fps für dieses Spiel"), icon: "speedometer", color: Theme.accent)
+                }
+                .tint(Theme.accent)
+                .disabled(fpsPlan == nil)
+                .listRowBackground(Theme.rowBackground)
             }
+        } footer: {
+            Text(fps60Footer)
         }
+    }
+
+    private var fps60Footer: String {
+        guard let plan = fpsPlan else {
+            return L("Looking for the best way to 60 fps for your version …", "Suche den besten Weg zu 60 fps für deine Version …")
+        }
+        var text: String
+        switch plan.way {
+        case .builtIn:
+            return L("This game already aims for 60 fps. If it stays below, the iPhone is at its limit: try the profile „Max FPS“.",
+                     "Dieses Spiel zielt schon auf 60 fps. Bleibt es darunter, ist das iPhone am Limit: Probier das Profil „Max. FPS“.")
+        case .config:
+            text = plan.needsBuild
+                ? L("Known for exactly your version. Needs one build, because it changes the game's code.",
+                    "Für genau deine Version bekannt. Braucht einmal Bauen, weil es den Code des Spiels ändert.")
+                : L("Known for exactly your version. Applies from the next start, no build needed.",
+                    "Für genau deine Version bekannt. Gilt ab dem nächsten Start, ohne Bauen.")
+        case .code:
+            text = L("60 fps code for exactly your version. If it has to change the game's code, you are asked to build once.",
+                     "60-fps-Code für genau deine Version. Muss er den Code des Spiels ändern, wirst du einmal nach dem Bauen gefragt.")
+        case .free:
+            text = L("This game is known to run correctly at 60 fps. Applies from the next start.",
+                     "Bei diesem Spiel ist bekannt, dass es mit 60 fps richtig läuft. Gilt ab dem nächsten Start.")
+        case .engine:
+            text = L("The frame limit of this game's engine was found and is raised to 60. Applies from the next start.",
+                     "Die Bildraten-Grenze der Engine wurde gefunden und wird auf 60 gesetzt. Gilt ab dem nächsten Start.")
+        case .attempt:
+            text = L("Experimental: nothing is known for this version. Not needed if the FPS counter already shows 60. Applies from the next start. If the game then runs at double speed, turn it off again.",
+                     "Experimentell: Für diese Version ist nichts bekannt. Unnötig, wenn die FPS-Anzeige schon 60 zeigt. Gilt ab dem nächsten Start. Läuft das Spiel dann doppelt so schnell, hier wieder ausschalten.")
+        }
+        if plan.speedRisk {
+            text += "\n" + L("⚠️ In this game speed or physics depend on the frame rate. It will probably run too fast.",
+                             "⚠️ Bei diesem Spiel hängen Tempo oder Physik an der Bildrate. Es läuft damit wahrscheinlich zu schnell.")
+        }
+        if plan.offline {
+            text += "\n" + L("No internet: the lists with known ways could not be loaded.",
+                             "Kein Internet: Die Listen mit bekannten Wegen ließen sich nicht laden.")
+        }
+        return text
     }
 
     /// DM_PSO_ASYNC only exists in our own game shell (ShellPatches/0006): scene objects do not wait for their shader.
@@ -887,13 +943,12 @@ struct GameSettingsSheet: View {
     }
 
     private func saveFPS60() {
-        guard fps60 != fps60Before, let buildID, let ownCheats else { return }
-        do {
-            try Community.setFPS60(fps60, titleID: game.titleID, buildID: buildID, own: ownCheats)
-            GameLibrary.shared.applyModsWithoutRebuild(GameLibrary.shared.game(game.titleID) ?? game)
-        } catch {
-            GameLibrary.shared.errorMessage = error.localizedDescription
-        }
+        guard let plan = fpsPlan, plan.way != .builtIn else { return }
+        // Also again after an update of the game, or if a code was chosen by the switch of an older version
+        let current = GameLibrary.shared.game(game.titleID) ?? game
+        guard fps60 != fps60Before || (fps60 && !FPS60.isCurrent(current)) else { return }
+        let on = fps60, tid = game.titleID
+        Task { await GameLibrary.shared.setFPS60(on, plan: plan, titleID: tid) }
     }
 
     private func isActive(_ preset: Preset) -> Bool {
@@ -901,7 +956,10 @@ struct GameSettingsSheet: View {
     }
 
     private func binding(_ key: String) -> Binding<String> {
-        Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })
+        Binding(get: { values[key] ?? "" }, set: {
+            values[key] = $0
+            if key == "DM_FPS_TARGET", !$0.isEmpty, $0 != "60" { fps60 = false }
+        })
     }
 }
 

@@ -70,6 +70,8 @@ final class GameLibrary: ObservableObject {
     @Published private(set) var captured: [String: Int] = [:]
     @Published var message: String?
     @Published var errorMessage: String?
+    /// Question after the 60 fps switch: build this game now, because the way for it changes the game's code?
+    @Published var fps60Rebuild: (game: GameEntry, on: Bool)?
 
     private var autoFinishing = Set<String>()
     private var autoFinishFailed: [String: Int] = [:]
@@ -927,6 +929,30 @@ final class GameLibrary: ObservableObject {
         do { try writeEnvironment(entry) } catch { errorMessage = error.localizedDescription }
     }
 
+    /// 60 fps switch of the game settings: set up in the background (the engine may be busy with a build), then report it.
+    func setFPS60(_ on: Bool, plan: FPS60.Plan, titleID: String) async {
+        guard let start = game(titleID) else { return }
+        do {
+            let outcome = try await FPS60.set(on, plan: plan, game: start)
+            guard var entry = game(titleID) else { return }
+            entry.settings[FPS60.key] = outcome.setting
+            save(entry)
+            applyModsWithoutRebuild(entry)
+            if outcome.needsBuild, installedApp(entry) != nil {
+                try? await Task.sleep(for: .seconds(0.8))   // until the settings are closed: only then can the question appear
+                fps60Rebuild = (entry, on)
+            } else {
+                message = on && outcome.partial
+                    ? L("60 fps is on for \(entry.name), but not every known correction works here. Too fast? Turn it off again.",
+                        "60 fps ist an für \(entry.name), aber nicht jede bekannte Korrektur geht hier. Läuft es zu schnell, wieder ausschalten.")
+                    : on ? L("60 fps is on for \(entry.name) – from the next start", "60 fps ist an für \(entry.name) – ab dem nächsten Start")
+                             : L("60 fps is off for \(entry.name)", "60 fps ist aus für \(entry.name)")
+            }
+        } catch {
+            errorMessage = L("60 fps could not be set up: \(error.localizedDescription)", "60 fps ließ sich nicht einrichten: \(error.localizedDescription)")
+        }
+    }
+
     /// Prefix for settings that only apply when playing on the TV (TV mode).
     static let tvPrefix = "TV:"
 
@@ -971,6 +997,7 @@ final class GameLibrary: ObservableObject {
                 values[String(key.dropFirst(Self.tvPrefix.count))] = value
             }
         }
+        FPS60.apply(to: &values, game: entry)
         // romfs mods at run time (no rebuild): active mod folders before the game's RomFS (the first one wins);
         // DLC: <index>/ → romfs of the DLC (index = DLC ID − game ID − 0x1000), also without a rebuild
         let runtime = syncRuntimeContent(entry, docs: docs)

@@ -222,17 +222,23 @@ enum ModStore {
             for file in files(in: mod.appendingPathComponent("cheats")) where file.pathExtension.lowercased() == "txt" {
                 let name = file.lastPathComponent.uppercased().replacingOccurrences(of: ".TXT", with: ".txt")
                 try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? fm.removeItem(at: dir.appendingPathComponent(name))
-                guard (try? fm.copyItem(at: file, to: dir.appendingPathComponent(name))) != nil else { continue }
-                written.append(name)
+                let target = dir.appendingPathComponent(name)
+                if written.contains(name) {   // several mods with cheats for the same version: one file for the shell
+                    guard let first = try? String(contentsOf: target, encoding: .utf8), let more = try? String(contentsOf: file, encoding: .utf8),
+                          (try? (first + "\n\n" + more).write(to: target, atomically: true, encoding: .utf8)) != nil else { continue }
+                } else {
+                    try? fm.removeItem(at: target)
+                    guard (try? fm.copyItem(at: file, to: target)) != nil else { continue }
+                    written.append(name)
+                }
                 // The shell only turns cheats on if their name is in <BuildID>.enabled. Cheats selected in NSPiOS
                 // are all wanted; imported files (often dozens of cheats) are left to the shell's menu.
-                if mod.lastPathComponent == Community.cheatModName {
+                if [Community.cheatModName, FPS60.modName].contains(mod.lastPathComponent) {
                     let on = Community.parse((try? String(contentsOf: file, encoding: .utf8)) ?? "").map(\.title)
-                    let state = name.replacingOccurrences(of: ".txt", with: ".enabled")
-                    if (try? (on.joined(separator: "\n") + "\n").write(to: dir.appendingPathComponent(state), atomically: true, encoding: .utf8)) != nil {
-                        written.append(state)
-                    }
+                    let state = name.replacingOccurrences(of: ".txt", with: ".enabled"), stateFile = dir.appendingPathComponent(state)
+                    let before = written.contains(state) ? (try? String(contentsOf: stateFile, encoding: .utf8)) ?? "" : ""
+                    if (try? (before + on.joined(separator: "\n") + "\n").write(to: stateFile, atomically: true, encoding: .utf8)) != nil,
+                       !written.contains(state) { written.append(state) }
                 }
             }
         }

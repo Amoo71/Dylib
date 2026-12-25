@@ -51,6 +51,7 @@ repository and run *Actions → Build NSPiOS IPA*. The run produces:
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross), [capstone](https://github.com/capstone-engine/capstone), [lz4](https://github.com/lz4/lz4), [zstd](https://github.com/facebook/zstd) | Shaders, code analysis, compression |
 | [Python-Apple-support](https://github.com/beeware/Python-Apple-support) by **BeeWare** | Python on iOS |
 | [switch-cheats-db](https://github.com/HamletDuFromage/switch-cheats-db), [GameBanana](https://gamebanana.com) | Cheat and mod lists, loaded in the app |
+| [FPSLocker-Warehouse](https://github.com/masagrator/FPSLocker-Warehouse) by **masagrator** and contributors | 60 fps configs, loaded in the app |
 
 Thank you to everyone who writes, tests and shares profiles for nxnative.
 
