@@ -123,6 +123,20 @@ index 7fe123f..e42f78d 100644
          def ready(first):
              v = first or self._interpreter()
              err = self._call(v, '_boot', self._boot_data(v, boot))
+diff --git a/NSPiOS/py/nspios_engine/packer.py b/NSPiOS/py/nspios_engine/packer.py
+index fbb08a7..553bf8b 100644
+--- a/NSPiOS/py/nspios_engine/packer.py
++++ b/NSPiOS/py/nspios_engine/packer.py
+@@ -1821,7 +1821,8 @@ def _run_python(args, cwd, env, stdout, stderr):
+     if not had_fork:
+         os.fork = lambda: (_ for _ in ()).throw(OSError('no processes on iOS'))   # the script asks whether it exists
+     try:
+-        rc, out, err = _run_script(args, cwd, dict(env, DMSH_PROCS=count), stdout, stderr)
++        # J is also the size of a batch (4 J shaders), and a batch waits for its slowest shader: twice the cores keeps them busy
++        rc, out, err = _run_script(args, cwd, dict(env, DMSH_PROCS=count, J=str(2 * int(count))), stdout, stderr)
+     finally:
+         fork_workers.clean_up()
+         if not had_fork: del os.fork
 diff --git a/NSPiOS/scripts/test_fork_workers.py b/NSPiOS/scripts/test_fork_workers.py
 index 70d20b7..5183175 100644
 --- a/NSPiOS/scripts/test_fork_workers.py
