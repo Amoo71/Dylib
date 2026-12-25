@@ -240,8 +240,9 @@ final class GameBuilder: ObservableObject {
     }
     #if targetEnvironment(simulator)
     /// Only for the UI test (UITests): looks like a running build whose progress changes all the time.
-    func demoBuild() async {
+    func demoBuild(_ titleID: String?) async {
         running = true
+        currentTitle = titleID
         for n in 0..<100_000 {
             progress = "Translating shaders: \(n)"
             try? await Task.sleep(for: .milliseconds(300))

@@ -379,8 +379,10 @@ struct GamesView: View {
             return
         }
         if UserDefaults.standard.bool(forKey: "demoBuild") {   // UITests/MenuTests.swift
-            if let id = UserDefaults.standard.string(forKey: "demoBuilding"), var game = library.game(id) { game.state = .buildingFinal; library.store(game) }
-            Task { await builder.demoBuild() }
+            let id = UserDefaults.standard.string(forKey: "demoBuilding")
+            Task { await builder.demoBuild(id) }
+            try? await Task.sleep(for: .seconds(1))   // the build runs: the library does not take the state for an interrupted build
+            if let id, var game = library.game(id) { game.state = .buildingFinal; library.store(game) }
         }
         guard UserDefaults.standard.bool(forKey: "demoOpen") else { return }
         try? await Task.sleep(for: .seconds(4))

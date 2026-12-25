@@ -40,23 +40,35 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(cancel.contains { $0.isHittable && $0.frame.minY > app.buttons["Logs"].firstMatch.frame.minY }, "Cancel build")
     }
 
-    func testLongMenuScrolls() {
+    func testLongMenuScrolls() { scroll("010000000ABC2000", cartridge: "Play", end: "Delete", []) }
+
+    /// The game being built shows the progress itself: its case is redrawn all the time while the menu is open.
+    func testLongMenuScrollsWhileBuilding() {
+        scroll("010000000ABC4000", cartridge: "Cancel build", end: "Cancel build", ["-demoBuilding", "010000000ABC4000"])
+    }
+
+    /// The menu entry can be touched (the cartridge may have the same label, but is much taller)
+    private func reached(_ entry: String) -> Bool {
+        app.buttons.matching(NSPredicate(format: "label == %@", entry)).allElementsBoundByIndex.contains { $0.isHittable && $0.frame.height < 200 }
+    }
+
+    private func scroll(_ game: String, cartridge: String, end: String, _ more: [String]) {
         // Largest text: the menu is longer than the space for it
-        openMenu("010000000ABC2000", cartridge: "Play", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        openMenu(game, cartridge: cartridge, more + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         shot("long-top")
-        let last = app.buttons["Delete"].firstMatch, first = app.buttons["Mods"].firstMatch
+        let first = app.buttons["Mods"].firstMatch
         let before = first.frame.minY
-        XCTAssertFalse(last.exists && last.isHittable, "the menu is not too long, the test shows nothing")
-        for _ in 0..<4 where !(last.exists && last.isHittable) {
+        XCTAssertFalse(reached(end), "the menu is not too long, the test shows nothing")
+        for _ in 0..<4 where !(reached(end)) {
             let from = app.buttons["Logs"].firstMatch.exists && app.buttons["Logs"].firstMatch.isHittable ? app.buttons["Logs"].firstMatch : first
             let point = from.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -220)))
             sleep(1)
         }
         shot("long-scrolled")
-        XCTAssertTrue(last.exists && last.isHittable, "the end of the menu cannot be reached")
+        XCTAssertTrue(reached(end), "the end of the menu cannot be reached")
         sleep(3)   // the progress changes about ten times: the menu must stay where it is
         shot("long-later")
-        XCTAssertTrue(last.isHittable && (!first.exists || first.frame.minY < before), "the menu jumped back")
+        XCTAssertTrue(reached(end) && (!first.exists || first.frame.minY < before), "the menu jumped back")
     }
 }
