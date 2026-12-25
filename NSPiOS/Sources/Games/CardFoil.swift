@@ -11,7 +11,7 @@ final class PhoneTilt: ObservableObject {
 
     func start() {
         #if targetEnvironment(simulator)
-        value = CGPoint(x: 0.22, y: -0.62)   // kein Bewegungssensor: ruhige Folie für die Bildschirmfotos
+        value = CGPoint(x: 0.22, y: -0.62)   // kein Bewegungssensor
         #else
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30
