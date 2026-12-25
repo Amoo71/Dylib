@@ -2039,6 +2039,10 @@ def pack(args):
     cache.mkdir(parents=True, exist_ok=True)
     os.environ['NXN_SHADER_CACHE'] = str(cache)
     os.environ.setdefault('NXN_SHADER_CACHE_GB', '2')   # upstream: 12 GB, too much for an iPhone
+    # dmsh_build.py says here how many shaders are translated; the app shows it (GameBuilder.translateProgress)
+    done_file = Path(args['dump']).parent / 'shader_progress.json'
+    done_file.unlink(missing_ok=True)
+    os.environ['DMSH_PROGRESS'] = str(done_file)
     argv = [str(args['shell']), str(args['dump']), '--stop-after', 'assemble', '--keep-work']
     if args.get('no_shaders'):
         argv.append('--no-shaders')

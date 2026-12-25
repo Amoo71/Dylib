@@ -524,10 +524,17 @@ final class GameBuilder: ObservableObject {
 
         progress = L("Packing …", "Packe …")
         let watcher = Task { [weak self] in
+            var first: (done: Int, time: Date)?   // for the time left
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let line = Self.lastLine(of: log) else { continue }
-                self?.progress = line.contains("splitting the shaders") ? Self.splitProgress(in: dump) ?? line : line
+                if line.contains("splitting the shaders") {
+                    self?.progress = Self.splitProgress(in: dump) ?? line
+                } else if line.contains("translating shaders to Metal") {
+                    self?.progress = Self.translateProgress(gameDir.appendingPathComponent("shader_progress.json"), &first) ?? line
+                } else {
+                    self?.progress = line
+                }
             }
         }
         defer { watcher.cancel() }
@@ -638,6 +645,29 @@ final class GameBuilder: ObservableObject {
                      "Lese die Shader des Spiels: \(n[0] * 100 / n[1]) % (\(n[0]) von \(n[1]) Dateien)")
         }
         return nil
+    }
+
+    /// How far the shader translation is: the packer keeps {"step", "done", "total"} in this file.
+    nonisolated static func translateProgress(_ file: URL, _ first: inout (done: Int, time: Date)?) -> String? {
+        guard let data = try? Data(contentsOf: file),
+              let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let step = info["step"] as? String else { return nil }
+        let done = info["done"] as? Int ?? 0, total = info["total"] as? Int ?? 0
+        let percent = total > 0 ? done * 100 / total : 0
+        switch step {
+        case "cache check":
+            return L("Checking the shaders: \(percent) %", "Prüfe die Shader: \(percent) %")
+        case "compiling" where total > 0:
+            let text = L("Translating shaders: \(percent) % (\(done) of \(total))", "Übersetze Shader: \(percent) % (\(done) von \(total))")
+            guard let start = first else { first = (done, Date()); return text }
+            let time = Date().timeIntervalSince(start.time)
+            guard time > 20, done > start.done, done < total else { return text }
+            let left = Int((time / Double(done - start.done) * Double(total - done) / 60).rounded(.up))
+            return text + L(", about \(left) min left", ", noch etwa \(left) min")
+        default:
+            return total > 1 ? L("Writing the shader library: \(percent) %", "Schreibe die Shader-Bibliothek: \(percent) %")
+                             : L("Finishing the shaders …", "Schließe die Shader ab …")
+        }
     }
 
     nonisolated static func lastLine(of url: URL) -> String? {

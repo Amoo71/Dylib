@@ -1159,7 +1159,7 @@ struct GameLogSheet: View {
         for dir in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             for work in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] where work.lastPathComponent.hasSuffix("_pack") {
                 let logs = work.appendingPathComponent("logs", isDirectory: true)
-                for name in ["shader_split.log", "dmsh_build.log", "translate.log"] {
+                for name in ["shader_split.log", "shaders.log"] {
                     guard let s = try? String(contentsOf: logs.appendingPathComponent(name), encoding: .utf8), !s.isEmpty else { continue }
                     text += "\n== \(name) (\(s.count) characters)\n"
                     if s.count <= 60_000 { text += s; continue }
