@@ -165,6 +165,16 @@ void main() {
         t0 = time.time(); ts = [threading.Thread(target=runner, args=(todo[k::4],)) for k in range(4)]
         [x.start() for x in ts]; [x.join() for x in ts]; t_there = time.time() - t0
         sent = on.workers.calls if on.workers else 0
+        # the rate once everything is loaded: whole shaders (all rules one after the other), four at a time, with and without
+        def rate(rounds=12):
+            t0 = time.time(); ts = [threading.Thread(target=lambda: [answer(f, src) for _ in range(rounds) for _k, f, src in todo]) for _ in range(4)]
+            [x.start() for x in ts]; [x.join() for x in ts]
+            return time.time() - t0
+        rate(1); with_w = rate(); mw._inline.on = True
+        plain = [(k, inspect.unwrap(f), src) for k, f, src in todo]
+        t0 = time.time(); [answer(f, src) for _ in range(12) for _k, f, src in plain]; one = time.time() - t0; mw._inline.on = False
+        print('48 rounds: %.2f s on one core, %.2f s with 4 workers' % (one * 4, with_w))
+        check('the workers are faster', cores < 4 or with_w < one * 4 * 0.7)
     diff = [k for k in here if pickle.loads(here[k]) != pickle.loads(there[k])] if all(isinstance(v, bytes) for v in here.values()) else \
            [k for k in here if (here[k] != there[k] if not (isinstance(here[k], bytes) and isinstance(there[k], bytes)) else pickle.loads(here[k]) != pickle.loads(there[k]))]
     print('%d rules, %.2f s here, %.2f s with 4 workers; %s' % (len(here), t_here, t_there, said))
