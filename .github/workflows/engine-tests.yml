@@ -34,7 +34,7 @@ jobs:
         run: |
           tag=$(gh api repos/xinerqu/ns2ios-shell/releases/latest --jq .tag_name)
           git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$tag" https://github.com/xinerqu/ns2ios-shell "$RUNNER_TEMP/packer"
-          git -C "$RUNNER_TEMP/packer" sparse-checkout set --no-cone '/dm/gfx/tools/' '/dm/tools/' '/dm/games/*.py'
+          git -C "$RUNNER_TEMP/packer" sparse-checkout set --no-cone '/dm/gfx/tools/' '/dm/tools/' '/dm/games/*.py' '/dm/gfx/nvn/*.h'
           git -C "$RUNNER_TEMP/packer" checkout -q
           pip -q install lz4 zstandard backports.zstd
       - run: python3 -IB scripts/test_ue_paks.py "$RUNNER_TEMP/packer"
