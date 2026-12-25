@@ -5,7 +5,8 @@ import SwiftUI
 @MainActor
 final class PhoneTilt: ObservableObject {
     /// x: nach links/rechts gekippt, y: nach vorn/hinten; je −1 … 1
-    @Published private(set) var value = CGPoint(x: 0, y: -0.7)
+    /// Nicht @Published: die Folie zeichnet sich ohnehin laufend neu und liest den Wert dabei
+    private(set) var value = CGPoint(x: 0, y: -0.7)
     private let motion = CMMotionManager()
 
     func start() {
@@ -13,7 +14,7 @@ final class PhoneTilt: ObservableObject {
         value = CGPoint(x: 0.22, y: -0.62)   // kein Bewegungssensor: ruhige Folie für die Bildschirmfotos
         #else
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
-        motion.deviceMotionUpdateInterval = 1.0 / 60
+        motion.deviceMotionUpdateInterval = 1.0 / 30
         motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
             guard let gravity = data?.gravity else { return }
             let now = CGPoint(x: gravity.x, y: gravity.z)
@@ -27,13 +28,12 @@ final class PhoneTilt: ObservableObject {
     }
 
     private func follow(_ now: CGPoint) {
-        let next = CGPoint(x: value.x + (now.x - value.x) * 0.22, y: value.y + (now.y - value.y) * 0.22)
-        // Liegt das Handy still, wird nichts neu gezeichnet
-        if abs(next.x - value.x) + abs(next.y - value.y) > 0.0008 { value = next }
+        value = CGPoint(x: value.x + (now.x - value.x) * 0.15, y: value.y + (now.y - value.y) * 0.15)
     }
 }
 
-/// Glitzerfolie auf der Spielkarte: Regenbogenstreifen, ein Lichtstreif und Funken, die mit der Neigung des Handys wandern.
+/// Glitzerfolie auf der Spielkarte: Regenbogenstreifen, ein Lichtstreif und Funken. Sie funkelt von selbst; die Neigung des
+/// Handys verschiebt das Licht nur ein wenig.
 /// Wo kein Licht ist, ist sie durchsichtig – sie darf die Karte nie abdunkeln, egal wie sie überblendet wird.
 struct CardFoil: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -41,11 +41,14 @@ struct CardFoil: View {
     @StateObject private var tilt = PhoneTilt()
 
     var body: some View {
-        let t = tilt.value
-        ZStack {
-            rainbow(t).opacity(0.30)
-            sheen(t).opacity(0.34)
-            sparkles(t)
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || scenePhase != .active)) { timeline in
+            let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+            let t = tilt.value
+            ZStack {
+                rainbow(time, t).opacity(0.30)
+                sheen(time, t).opacity(0.34)
+                sparkles(time, t)
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -69,15 +72,16 @@ struct CardFoil: View {
     }()
 
     /// Der Verlauf ist doppelt so lang wie nötig und wiederholt sich: verschoben um den Nachkommateil läuft er endlos weiter.
-    private func rainbow(_ t: CGPoint) -> some View {
-        let shift = Self.fraction(t.x * 1.5 + t.y * 1.1)
+    private func rainbow(_ time: Double, _ t: CGPoint) -> some View {
+        let shift = Self.fraction(time / 14 + t.x * 0.12 + t.y * 0.09)
         return LinearGradient(stops: Self.stripes,
                               startPoint: UnitPoint(x: -shift * 1.2, y: -shift),
                               endPoint: UnitPoint(x: 2.4 - shift * 1.2, y: 2 - shift))
     }
 
-    private func sheen(_ t: CGPoint) -> some View {
-        let at = Self.fraction(t.x * 0.9 + t.y * 0.7 + 0.2) * 2.6 - 0.8
+    /// Lichtstreif, der alle paar Sekunden über die Karte zieht
+    private func sheen(_ time: Double, _ t: CGPoint) -> some View {
+        let at = Self.fraction(time / 6.5 + t.x * 0.07 + t.y * 0.05 + 0.2) * 2.6 - 0.8
         return LinearGradient(colors: [.white.opacity(0), .white, .white.opacity(0)],
                               startPoint: UnitPoint(x: at - 0.22, y: at - 0.12), endPoint: UnitPoint(x: at + 0.22, y: at + 0.12))
     }
@@ -87,7 +91,7 @@ struct CardFoil: View {
     // MARK: Funken
 
     private struct Spark {
-        let x, y, size, phase, dx, dy, hue: CGFloat
+        let x, y, size, phase, period, dx, dy, hue: CGFloat
     }
 
     /// Feste, gleichmäßig wirkende Verteilung (immer dieselbe Folie)
@@ -98,16 +102,16 @@ struct CardFoil: View {
             return CGFloat(seed % 10_000) / 10_000
         }
         return (0..<70).map { _ in
-            Spark(x: 0.05 + next() * 0.90, y: 0.04 + next() * 0.92, size: 0.018 + next() * next() * 0.075, phase: next() * 2 * .pi,
-                  dx: 14 + next() * 16, dy: (next() - 0.5) * 44, hue: next())
+            Spark(x: 0.05 + next() * 0.90, y: 0.04 + next() * 0.92, size: 0.018 + next() * next() * 0.075, phase: next(),
+                  period: 2.4 + next() * 3.2, dx: 0.4 + next() * 0.5, dy: (next() - 0.5) * 1.2, hue: next())
         }
     }()
 
-    private func sparkles(_ t: CGPoint) -> some View {
+    private func sparkles(_ time: Double, _ t: CGPoint) -> some View {
         Canvas { context, size in
             for spark in Self.sparks {
-                // Jeder Funke blitzt nur in einem schmalen Winkel auf
-                let angle = cos(spark.phase + t.x * spark.dx + t.y * spark.dy)
+                // Jeder Funke blitzt in seinem eigenen Takt kurz auf
+                let angle = cos(Self.fraction(time / spark.period + spark.phase) * 2 * .pi + t.x * spark.dx + t.y * spark.dy)
                 guard angle > 0.7 else { continue }
                 let light = pow(angle, 12)
                 let center = CGPoint(x: spark.x * size.width, y: spark.y * size.height)

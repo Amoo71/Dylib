@@ -89,7 +89,7 @@ final class UpdateManager: ObservableObject {
     init() {
         let info = Bundle.main.infoDictionary ?? [:]
         currentBuild = Int(info["CFBundleVersion"] as? String ?? "") ?? 0
-        currentVersion = info["CFBundleShortVersionString"] as? String ?? "?"
+        currentVersion = (info["CFBundleShortVersionString"] as? String ?? "?") + " Beta"   // Info.plist erlaubt nur Zahlen
         let configured = (info["NSPiOSUpdateRepo"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         repo = configured.isEmpty || configured.hasPrefix("$(") ? "Amoo71/Dylib" : configured
         defaults.register(defaults: [Self.autoCheckKey: true, Self.autoInstallKey: false])

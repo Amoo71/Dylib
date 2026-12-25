@@ -82,7 +82,9 @@ jobs:
       # Build-Nummer automatisch aus Git/Actions → App erkennt neuere Versionen
       BUILD_NUMBER: ${{ github.run_number }}
       # neuere Builds erkennt die App an der Build-Nummer, nicht an der Version
-      APP_VERSION: 2.0.0
+      APP_VERSION: 1.0.0
+      # öffentliche Ausgabe mit festem Link (IPA + Quellcode); wird einmal angelegt und danach nicht mehr verändert
+      PUBLIC_TAG: v1.0.0-beta
     defaults:
       run:
         working-directory: NSPiOS
@@ -320,11 +322,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: nspios-b${{ env.BUILD_NUMBER }}
-          name: NSPiOS ${{ env.APP_VERSION }}
+          name: NSPiOS ${{ env.APP_VERSION }} Beta
           target_commitish: ${{ github.sha }}
           make_latest: false
           body_path: NSPiOS/release-notes.md
           files: NSPiOS/NSPiOS.ipa
+
+      - name: Öffentliche Ausgabe (IPA + Quellcode)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          if gh release view "$PUBLIC_TAG" --repo "$REPO" >/dev/null 2>&1; then echo "$PUBLIC_TAG gibt es schon"; exit 0; fi
+          bash scripts/source_zip.sh "$PUBLIC_TAG" "$RUNNER_TEMP/public"
+          cp NSPiOS.ipa "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_TAG.ipa"
+          gh release create "$PUBLIC_TAG" "$RUNNER_TEMP"/public/*.ipa "$RUNNER_TEMP"/public/*.zip --repo "$REPO" --target "${{ github.sha }}" \
+            --title "NSPiOS 1.0.0 Beta" --notes-file Support/release-v1.0.0-beta.md --prerelease
 
       - name: Alte NSPiOS-Releases aufräumen (letzte 5 behalten)
         working-directory: .
