@@ -2064,9 +2064,7 @@ def pack(args):
         _refresh_stale_shaders(args['dump'])
     log = Path(args['log'])
     log.parent.mkdir(parents=True, exist_ok=True)
-    from . import msl_workers   # the translator's text rules on all cores (dmsh_build.py forks for them, which iOS cannot)
-    with open(log, 'w', encoding='utf-8', errors='replace') as f, _cancel_watch(args.get('cancel')) as cancelled, \
-            msl_workers.active(lambda line: print('NSPiOS: ' + line, file=f, flush=True)):
+    with open(log, 'w', encoding='utf-8', errors='replace') as f, _cancel_watch(args.get('cancel')) as cancelled:
         rc, _, _ = _run_python([str(script)] + argv, None, None, f, subprocess.STDOUT)
     if cancelled():
         raise Packed('cancelled')
@@ -2145,21 +2143,6 @@ def smoke(args):
     finally:
         sys.path.remove(str(gfx))
         sys.modules.pop('dmsh_pch', None)
-    # the translator's text rules in interpreters of their own (msl_workers.py)
-    from nspios_engine import msl_workers
-    said = []
-    sys.path.insert(0, str(gfx))
-    try:
-        with msl_workers.active(said.append) as on:
-            import dmsh_rewrite
-            text = 'float4 a = clamp(b, c, d);\n' * 200
-            got = dmsh_rewrite.precise(text)
-            if on.workers is None or not on.workers.calls or not isinstance(got, str):
-                return {'rc': 3, 'log': 'shader text rules do not run in interpreters of their own: %s' % said}
-    finally:
-        sys.path.remove(str(gfx))
-        for name in [n for n in sys.modules if n.startswith('dmsh_')]:
-            del sys.modules[name]
     genv = dict(os.environ, XLATE=str(xlate), DM_GAME='0100FD8022DAA000')
     for tool in (['tool_lock.py', '--update-lock'], ['dmsh_chain.py', '--header'], ['dmsh_chain.py']):
         with open(log, 'a', encoding='utf-8', errors='replace') as f:
