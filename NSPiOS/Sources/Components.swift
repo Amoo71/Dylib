@@ -1,11 +1,11 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Zeilen
+// MARK: - Rows
 
 struct FileRow: View {
     let item: FileItem
-    /// Titelbild des Spiels suchen (Ordner mit control/, Pakete mit Titel-ID im Namen)
+    /// Find the game's title picture (folders with control/, packages with a title ID in the name)
     var showsCover = false
     @State private var cover: UIImage?
 
@@ -77,7 +77,7 @@ struct EmptyState<Actions: View>: View {
     }
 }
 
-// MARK: - Aktionen (Kontextmenü + Wischen)
+// MARK: - Actions (context menu + swipe)
 
 private struct ItemActions: ViewModifier {
     @EnvironmentObject private var store: FileStore
@@ -139,7 +139,7 @@ extension View {
         modifier(ItemActions(item: item))
     }
 
-    /// Schwebende Liquid-Glass-Fortschrittskarte am unteren Rand.
+    /// Floating Liquid Glass progress card at the bottom.
     func jobInset() -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) {
             JobCard()
@@ -147,7 +147,7 @@ extension View {
     }
 }
 
-// MARK: - Fortschritt
+// MARK: - Progress
 
 struct JobCard: View {
     @EnvironmentObject private var store: FileStore
@@ -225,7 +225,7 @@ struct JobCard: View {
     }
 }
 
-// MARK: - Status oben (Busy + Toast)
+// MARK: - Status at the top (busy + toast)
 
 struct StatusPill: View {
     @EnvironmentObject private var store: FileStore
@@ -272,7 +272,7 @@ private extension View {
     }
 }
 
-// MARK: - Export-Picker (Verschieben/Kopieren in die Dateien-App)
+// MARK: - Export picker (move/copy to the Files app)
 
 struct ExportPicker: UIViewControllerRepresentable {
     let urls: [URL]

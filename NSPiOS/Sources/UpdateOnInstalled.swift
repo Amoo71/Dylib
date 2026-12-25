@@ -2,12 +2,12 @@ import Foundation
 import Darwin
 import CryptoKit
 
-/// Unveränderte Teile des Basis-RomFS, zusammengesetzt aus den Dateien eines bereits installierten Spiels.
+/// Unchanged parts of the base RomFS, put together from the files of a game that is already installed.
 ///
-/// Ein Update verweist für unveränderte Daten auf Offsets im Original-Basispaket. Welche Datei dort lag, verrät das Update
-/// selbst: Eine Datei, deren Daten ganz aus der Basis stammen, lag dort am Stück und ist im installierten Spiel unter
-/// demselben Pfad vorhanden. Daraus entsteht eine Karte Basis-Offset → (Datei, Position). Danach wird jeder Datenblock,
-/// dessen Prüfsumme das Update mitbringt, gegen die IVFC-SHA-256 geprüft – nur bei vollständiger Übereinstimmung geht es weiter.
+/// For unchanged data an update refers to offsets in the original base package. The update itself reveals which file was
+/// there: a file whose data comes entirely from the base was there in one piece and exists in the installed game under
+/// the same path. This gives a map base offset → (file, position). After that every data block whose checksum the
+/// update contains is verified against the IVFC SHA-256; it only continues if everything matches.
 final class ReconstructedBase: @unchecked Sendable {
     struct Span {
         let start: UInt64
@@ -27,10 +27,10 @@ final class ReconstructedBase: @unchecked Sendable {
         handles.values.forEach { close($0) }
     }
 
-    /// Kleine Lücken zwischen Dateien (Ausrichtung im RomFS) sind Nullen; größere Lücken sind unbekannte Daten.
+    /// Small gaps between files (alignment in the RomFS) are zeros; larger gaps are unknown data.
     private static let maxPadding: UInt64 = 0x200
-    /// Unbekannte Basisbereiche als Nullen lesen (Füllbereiche im Original). Nur zulässig, wenn jeder betroffene Block
-    /// danach gegen eine Prüfsumme des Updates bestätigt wird (build → verify mit mustVerify).
+    /// Read unknown base ranges as zeros (padding in the original). Only allowed if every affected block is
+    /// confirmed against a checksum of the update afterwards (build → verify with mustVerify).
     var unknownAsZero = false
 
     private func fd(_ url: URL) throws -> Int32 {
@@ -98,12 +98,12 @@ final class ReconstructedBase: @unchecked Sendable {
         }
     }
 
-    // MARK: - Aufbau
+    // MARK: - Building the map
 
-    /// Baut die Karte für `patched` aus dem RomFS-Ordner des installierten Spiels und prüft sie.
+    /// Builds the map for `patched` from the RomFS folder of the installed game and verifies it.
     static func build(patched: PatchedSection, fds: [Int32], patchFS fs: Data, installedRomFS: URL,
                       cancel: CancelFlag, progress: (UInt64, UInt64, String) -> Void) throws -> ReconstructedBase {
-        // 1) Dateiliste des gepatchten RomFS (Kopf und Tabellen müssen aus dem Update kommen)
+        // 1) File list of the patched RomFS (header and tables must come from the update)
         patched.baseSource = .none
         let jobs: [CopyJob]
         do {
@@ -112,8 +112,8 @@ final class ReconstructedBase: @unchecked Sendable {
             throw NCAError.updateNeedsBase(L("the file table is unchanged", "die Dateitabelle ist unverändert"))
         }
 
-        // 2) Dateien des installierten Spiels
-        // relative Pfade direkt vom Enumerator (unabhängig von /var ↔ /private/var)
+        // 2) Files of the installed game
+        // relative paths directly from the enumerator (independent of /var ↔ /private/var)
         var installed: [String: (url: URL, size: UInt64)] = [:]
         let fm = FileManager.default
         let root = installedRomFS.resolvingSymlinksInPath()
@@ -127,8 +127,8 @@ final class ReconstructedBase: @unchecked Sendable {
         }
         guard !installed.isEmpty else { throw NCAError.updateNeedsBase(L("no installed game files", "keine installierten Spieldateien")) }
 
-        // 3) Anker. Stark: Datei ganz aus der Basis, am Stück, gleiche Größe → lag dort unverändert.
-        //    Geändert: Datei mit Teilen ihres alten Inhalts → mögliche alte Startpositionen, die Prüfsummen entscheiden.
+        // 3) Anchors. Strong: file entirely from the base, in one piece, same size → it was there unchanged.
+        //    Changed: file with parts of its old content → possible old start positions, the checksums decide.
         let verifier = BlockVerifier(patched: patched, fds: fds, fs: fs)
         var strong: [Span] = []
         var changedFiles: [(path: String, url: URL, size: UInt64, candidates: [UInt64], pieces: [(virtual: UInt64, length: UInt64)])] = []
@@ -147,7 +147,7 @@ final class ReconstructedBase: @unchecked Sendable {
                 used.insert(job.path)
                 continue
             }
-            // Die alte Datei muss alle ihre Basis-Stücke enthalten: Start in [größtes Ende − Größe, kleinster Anfang]
+            // The old file must contain all its base pieces: start in [largest end − size, smallest beginning]
             let lowest = fromBase.map(\.physical).min()!
             let highestEnd = fromBase.map { $0.physical + $0.length }.max()!
             let lo = highestEnd > file.size ? highestEnd - file.size : 0
@@ -164,8 +164,8 @@ final class ReconstructedBase: @unchecked Sendable {
 
         var spans = strong
         func overlaps(_ span: Span) -> Bool { spans.contains { $0.start < span.end && span.start < $0.end } }
-        /// Probiert Bereiche aus: der erste, dessen geprüfte Blöcke alle stimmen (mindestens einer geprüft), gewinnt;
-        /// lässt sich keiner prüfen, der erste.
+        /// Tries out ranges: the first one whose verified blocks all match (at least one verified) wins;
+        /// if none can be verified, the first one.
         func choose(_ options: [Span], pieces: [(virtual: UInt64, length: UInt64)]) -> (span: Span, verified: Bool)? {
             let candidates = options.filter { !overlaps($0) }
             guard let first = candidates.first else { return nil }
@@ -182,14 +182,14 @@ final class ReconstructedBase: @unchecked Sendable {
             return untestable.map { ($0, false) }
         }
 
-        // zwei Runden: in der zweiten stehen mehr Nachbarn fest, also lassen sich mehr Blöcke prüfen
+        // two rounds: in the second one more neighbours are fixed, so more blocks can be verified
         var pending = changedFiles.sorted { $0.size > $1.size }
         for round in 0..<2 {
             var left: [(path: String, url: URL, size: UInt64, candidates: [UInt64], pieces: [(virtual: UInt64, length: UInt64)])] = []
             for (n, file) in pending.enumerated() {
                 progress(UInt64(n), UInt64(pending.count), L("Matching changed files …", "Ordne geänderte Dateien zu …"))
                 let options = file.candidates.map { Span(start: $0, end: $0 + file.size, url: file.url) }
-                // Runde 1 nimmt nur bestätigte Treffer, Runde 2 auch ungeprüfte (die Endprüfung deckt Fehlgriffe auf)
+                // Round 1 only takes confirmed hits, round 2 also unverified ones (the final check reveals mistakes)
                 if let pick = choose(options, pieces: file.pieces), pick.verified || round == 1 {
                     spans.append(pick.span)
                     used.insert(file.path)
@@ -200,8 +200,8 @@ final class ReconstructedBase: @unchecked Sendable {
             pending = left
         }
 
-        // 3b) Lücken füllen: Basis-Stücke, die noch in keinem Bereich liegen, gehören zu Dateien, die im Update anders
-        //     heißen oder fehlen. Noch freie Dateien, die in die Lücke passen und das Stück enthalten, werden probiert.
+        // 3b) Fill gaps: base pieces that are not in any range yet belong to files that have another name in the
+        //     update or are missing. Files still free that fit into the gap and contain the piece are tried.
         var free = installed.filter { !used.contains($0.key) && $0.value.size > 0 }
         func align(_ v: UInt64) -> UInt64 { (v + 15) & ~15 }
         var tried = Set<String>()
@@ -238,8 +238,8 @@ final class ReconstructedBase: @unchecked Sendable {
         }
         let base = ReconstructedBase(spans: spans)
 
-        // 4) Basis-Stücke, die in keiner Datei liegen: Füllbereiche des Originals (Nullen) – aber nur, wenn jeder Block
-        //    mit so einem Stück gegen eine Prüfsumme des Updates bestätigt wird. Sonst lieber abbrechen.
+        // 4) Base pieces that are in no file: padding of the original (zeros), but only if every block
+        //    with such a piece is confirmed against a checksum of the update. Otherwise rather stop.
         let missing = baseFragments.filter { !base.covers($0.start, $0.length) }
         var paths: [String] = []
         for m in missing where !paths.contains(m.path) && paths.count < 3 { paths.append(m.path) }
@@ -252,7 +252,7 @@ final class ReconstructedBase: @unchecked Sendable {
         }
         patched.baseSource = .files(base)
 
-        // 5) Alles prüfen gegen die IVFC-Prüfsummen des Updates
+        // 5) Verify everything against the update's IVFC checksums
         guard let verifier else {
             if !missing.isEmpty { throw notFound }
             return base
@@ -279,7 +279,7 @@ final class ReconstructedBase: @unchecked Sendable {
     }
 }
 
-/// Prüft Datenblöcke des gepatchten RomFS gegen die IVFC-Prüfsummen (SHA-256 je Block), soweit sie im Update liegen.
+/// Verifies data blocks of the patched RomFS against the IVFC checksums (SHA-256 per block) as far as they are in the update.
 final class BlockVerifier {
     private let patched: PatchedSection
     private let fds: [Int32]
@@ -316,12 +316,12 @@ final class BlockVerifier {
         return set
     }
 
-    /// Alle Blöcke mit Basis-Anteil.
+    /// All blocks with a base part.
     func baseBlocks() -> IndexSet {
         blocks(of: patched.fragments(at: data.offset, count: data.size).filter { !$0.fromPatch }.map { ($0.virtual, $0.length) })
     }
 
-    /// true/false: Prüfsumme stimmt/stimmt nicht; nil: nicht prüfbar (Prüfsumme nicht im Update oder Daten unbekannt).
+    /// true/false: checksum matches/does not match; nil: not verifiable (checksum not in the update or data unknown).
     func check(_ k: Int) -> Bool? {
         let hashAt = hashes.offset + UInt64(k) * 32
         guard hashAt + 32 <= hashes.offset + hashes.size,
@@ -338,7 +338,7 @@ final class BlockVerifier {
         return false
     }
 
-    /// Prüft bis zu `limit` prüfbare Blöcke (über die Menge verteilt), bricht beim ersten Fehler ab.
+    /// Verifies up to `limit` verifiable blocks (spread over the set), stops at the first error.
     func sample(_ blocks: IndexSet, limit: Int) -> (passed: Int, failed: Int) {
         let all = Array(blocks)
         guard !all.isEmpty else { return (0, 0) }
@@ -361,8 +361,8 @@ final class BlockVerifier {
 }
 
 extension PackageReader {
-    /// Update auf ein installiertes Spiel anwenden, ohne Basispaket: unveränderte Daten kommen aus dessen RomFS-Ordner.
-    /// `source`: Update-Paket (NSP/XCI), eine NCA-Datei oder ein Ordner mit den NCAs (+ .tik) des Updates.
+    /// Apply an update to an installed game without the base package: unchanged data comes from its RomFS folder.
+    /// `source`: update package (NSP/XCI), an NCA file or a folder with the update's NCAs (+ .tik).
     static func extractUpdate(
         _ source: URL,
         onto installedRomFS: URL,
@@ -415,7 +415,7 @@ extension PackageReader {
                 ncas.append((entry.name, file, entry.dataOffset, entry.size))
             }
         }
-        // NSZ/XCZ: .ncz zur Original-NCA
+        // NSZ/XCZ: .ncz to the original NCA
         if ncas.contains(where: { NCZ.isNCZ($0.name) }) {
             let resolved = try resolveNCZ(ncas.map { NCACandidate(name: $0.name, path: $0.name, file: $0.file, offset: $0.offset, size: $0.size) },
                                           fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
@@ -430,7 +430,7 @@ extension PackageReader {
             let fd = fds[nca.file]
             guard let header = try? NCAReader.open(fd: fd, ncaOffset: nca.offset, ncaSize: nca.size, keys: keys, tickets: tickets) else { continue }
             if nca.name.lowercased().hasSuffix(".cnmt.nca") {
-                // nur das CNMT des Updates zählt (im selben Paket kann auch das des Basisspiels liegen, v0)
+                // only the update's CNMT counts (the same package can also contain that of the base game, v0)
                 if let meta = ContentMeta.info(fd: fd, header: header), meta.isUpdate {
                     version = max(version ?? 0, meta.version)
                 }
@@ -438,14 +438,14 @@ extension PackageReader {
             }
             var planned: [CopyJob] = []
             if header.isProgram {
-                guard programs == 0 else { continue }   // ein Programm: das installierte Spiel
+                guard programs == 0 else { continue }   // a program: the installed game
                 programs += 1
                 for (index, fs, section) in header.sections {
                     if fs[2] == 0 {
                         if section.isPatch {
                             patchFound = true
                             if NCAReader.compressionInfo(fs) != nil {
-                                // komprimiertes RomFS: die Prüfsummen-Suche arbeitet auf den unkomprimierten Basisdaten
+                                // compressed RomFS: the checksum search works on the uncompressed base data
                                 throw NCAError.updateNeedsBase(L("compressed game data", "komprimierte Spieldaten"))
                             }
                             let patched = try PatchedSection(baseSource: .none, patch: section, patchFile: nca.file, patchFS: fs, fds: fds)
@@ -476,7 +476,7 @@ extension PackageReader {
         }
         try runJobs(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
         if version == nil, patchFound {
-            // CNMT nicht lesbar: Version aus Header/Dateiname, sonst würde das Update beim nächsten Start erneut eingespielt
+            // CNMT not readable: version from header/file name, otherwise the update would be applied again on the next start
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir), !isDir.boolValue {
                 version = PackageReader.contents(of: source, keys: keys).filter(\.isUpdate).map(\.version).max()

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Legt NSPiOSTV.framework in eine Spiel-App und lässt die Shell es mitladen (LC_LOAD_WEAK_DYLIB im Programm).
-/// „Weak“: fehlt die Bibliothek, startet das Spiel trotzdem. LiveContainer signiert die App danach ohnehin neu.
+/// Puts NSPiOSTV.framework into a game app and has the shell load it as well (LC_LOAD_WEAK_DYLIB in the program).
+/// "Weak": if the library is missing, the game still starts. LiveContainer signs the app again afterwards anyway.
 enum GameTVHook {
     static let frameworkName = "NSPiOSTV.framework"
     static let loadPath = "@loader_path/Frameworks/NSPiOSTV.framework/NSPiOSTV"
@@ -12,7 +12,7 @@ enum GameTVHook {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// Kopiert die Bibliothek in die App und trägt sie ins Hauptprogramm ein. Fehler sind nicht fatal (nur kein TV-Schwarz).
+    /// Copies the library into the app and registers it in the main program. Errors are not fatal (just no black iPhone on TV).
     @discardableResult
     static func install(into app: URL) -> Bool {
         guard let source = bundled else { return false }
@@ -23,7 +23,7 @@ enum GameTVHook {
             try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
             if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
             try fm.copyItem(at: source, to: target)
-            // Eigene Signatur entfernen: LiveContainer signiert die ganze App neu
+            // Remove its own signature: LiveContainer signs the whole app again
             try? fm.removeItem(at: target.appendingPathComponent("_CodeSignature"))
 
             let info = NSDictionary(contentsOf: app.appendingPathComponent("Info.plist"))
@@ -35,10 +35,10 @@ enum GameTVHook {
         }
     }
 
-    /// Fügt LC_LOAD_WEAK_DYLIB in ein dünnes arm64-Mach-O ein, wenn im Header Platz ist (Lücke vor dem ersten Abschnitt).
+    /// Adds LC_LOAD_WEAK_DYLIB to a thin arm64 Mach-O if there is room in the header (gap before the first section).
     static func addWeakDylib(to binary: URL, path: String) throws -> Bool {
         var data = try Data(contentsOf: binary)
-        guard data.count > 32, data.le32(0) == 0xFEED_FACF else { return false }   // nur 64-Bit, nicht fett
+        guard data.count > 32, data.le32(0) == 0xFEED_FACF else { return false }   // 64-bit only, not fat
         let ncmds = Int(data.le32(16))
         let sizeofcmds = Int(data.le32(20))
         let headerEnd = 32 + sizeofcmds
@@ -55,10 +55,10 @@ enum GameTVHook {
                 let nameOffset = Int(data.le32(offset + 8))
                 if nameOffset < size {
                     let raw = data.bytes(offset + nameOffset, size - nameOffset).prefix { $0 != 0 }
-                    if String(decoding: raw, as: UTF8.self) == path { return true }   // schon eingetragen
+                    if String(decoding: raw, as: UTF8.self) == path { return true }   // already registered
                 }
             }
-            if cmd == 0x19 {   // LC_SEGMENT_64: Dateioffsets der Abschnitte
+            if cmd == 0x19 {   // LC_SEGMENT_64: file offsets of the sections
                 let nsects = Int(data.le32(offset + 64))
                 for s in 0..<nsects {
                     let sectOffset = Int(data.le32(offset + 72 + s * 80 + 48))
@@ -76,8 +76,8 @@ enum GameTVHook {
         var command = Data(count: cmdSize)
         command.putLE32(0x8000_0018, at: 0)      // LC_LOAD_WEAK_DYLIB
         command.putLE32(UInt32(cmdSize), at: 4)
-        command.putLE32(24, at: 8)               // Name direkt nach dem dylib-Eintrag
-        command.putLE32(2, at: 12)               // Zeitstempel
+        command.putLE32(24, at: 8)               // name directly after the dylib entry
+        command.putLE32(2, at: 12)               // timestamp
         command.putLE32(0x10000, at: 16)         // current_version 1.0.0
         command.putLE32(0x10000, at: 20)         // compatibility_version 1.0.0
         command.replaceSubrange(24..<(24 + pathBytes.count), with: pathBytes)

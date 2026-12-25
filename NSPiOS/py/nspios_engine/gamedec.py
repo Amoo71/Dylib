@@ -1,22 +1,22 @@
-"""gamedec auf dem iPhone: der Oodle-/LZ5-Decoder des Spiels läuft nativ (Native/gamedec.c, JIT über StikDebug).
+"""gamedec on the iPhone: the game's Oodle/LZ5 decoder runs natively (Native/gamedec.c, JIT through StikDebug).
 
-Der Packer (nxn_pack.py → uepak.OodleHost / shader_split.oodle_ask) startet `gamedec <Spielordner>` mit
-DM_OODLE_SERVE=1 und spricht über stdin/stdout: Anfrage u64 komprimierte Länge, u64 entpackte Länge (Bit 63 = Legacy-
-LZNA), die Bytes; Antwort u64 entpackte Länge (0 = fehlgeschlagen), die Bytes. Prozesse gibt es auf iOS nicht – dieses
-Popen-Ersatzobjekt beantwortet die Anfragen im Prozess, sobald sie vollständig geschrieben sind.
+The packer (nxn_pack.py → uepak.OodleHost / shader_split.oodle_ask) starts `gamedec <game folder>` with
+DM_OODLE_SERVE=1 and talks over stdin/stdout: request u64 compressed length, u64 unpacked length (bit 63 = legacy
+LZNA), the bytes; reply u64 unpacked length (0 = failed), the bytes. There are no processes on iOS, so this
+replacement for Popen answers the requests inside the process as soon as they are completely written.
 
-Der Packer findet „gamedec“ über --tools (packer.py legt dafür eine leere Datei dieses Namens an, wenn JIT läuft).
+The packer finds 'gamedec' through --tools (packer.py creates an empty file of that name for it when JIT works).
 """
 import ctypes, io, os, struct, threading
 
 _lock = threading.Lock()
-_handles = {}        # Pfad von main → (Handle, Beschreibung)
+_handles = {}        # path of main → (handle, description)
 _fn = None
 
 TOOL_NAMES = ('gamedec', 'gamedec.exe')
 
-# Eigenes Log (packer.pack setzt den Pfad): was der Decoder geladen hat, Fehler, Zählerstände. Die stderr-Datei des Packers
-# liest nur, wer nach einem Fehler fragt – ein still scheiternder Decoder (Shader fehlen dann einfach) bliebe unsichtbar.
+# Own log (packer.pack sets the path): what the decoder loaded, errors, counters. The packer's stderr file is only read
+# by whoever asks after an error; a decoder failing silently (shaders are then simply missing) would stay invisible.
 LOG_PATH = None
 
 
@@ -49,7 +49,7 @@ def _lib():
 
 
 def available():
-    """JIT läuft (ein Debugger hängt am Prozess) und die native Bibliothek kennt gamedec."""
+    """JIT works (a debugger is attached to the process) and the native library knows gamedec."""
     try:
         return bool(_lib().nspios_jit_ready())
     except (OSError, AttributeError, KeyError):
@@ -57,7 +57,7 @@ def available():
 
 
 def main_of(game):
-    """ExeFS/main des entpackten Spielordners (wie dm/tools/gamedec Program.cs MainOf)."""
+    """ExeFS/main of the unpacked game folder (like dm/tools/gamedec Program.cs MainOf)."""
     game = os.fspath(game)
     if os.path.isfile(game):
         return game
@@ -75,7 +75,7 @@ def open_decoder(game):
             return _handles[path]
         err = ctypes.create_string_buffer(1024)
         if LOG_PATH:
-            try:   # Spur der nativen Seite (übersteht auch einen Absturz): neben dem Log
+            try:   # trace of the native side (also survives a crash): next to the log
                 fn = _lib().nspios_gamedec_set_trace
                 fn.argtypes = [ctypes.c_char_p]
                 fn(os.path.join(os.path.dirname(LOG_PATH), 'gamedec.trace').encode())
@@ -90,7 +90,7 @@ def open_decoder(game):
 
 
 def decode(handle, comp, n, legacy=False):
-    """Ein Block → Bytes oder None (mit Fehlertext)."""
+    """One block → bytes or None (with an error text)."""
     raw = ctypes.create_string_buffer(max(n, 1))
     err = ctypes.create_string_buffer(512)
     got = _lib().nspios_gamedec_decode(handle, bytes(comp), len(comp), raw, n, 1 if legacy else 0, err, len(err))
@@ -100,14 +100,14 @@ def decode(handle, comp, n, legacy=False):
 
 
 class Popen:
-    """Ersatz für subprocess.Popen([gamedec, Spielordner], stdin=PIPE, stdout=PIPE, stderr=…)."""
+    """Replacement for subprocess.Popen([gamedec, game folder], stdin=PIPE, stdout=PIPE, stderr=…)."""
 
     def __init__(self, args, stdin=None, stdout=None, stderr=None, **_):
         self.args = args
         self.pid = os.getpid()
         self.returncode = None
-        # Die Worker des Packers sind bei uns Threads und teilen sich dieses Objekt (shader_split.py hält einen Decoder
-        # pro „Prozess“): Anfrage- und Antwortpuffer deshalb pro Thread, sonst mischen sich die Bytes zweier Anfragen
+        # Here the packer's workers are threads and share this object (shader_split.py keeps one decoder per
+        # 'process'): request and reply buffers are therefore per thread, otherwise the bytes of two requests get mixed up
         self._tls = threading.local()
         self._cond = threading.Condition()
         self._closed = False
@@ -160,7 +160,7 @@ class Popen:
                 break
             comp = bytes(buf[16:16 + cl])
             del buf[:16 + cl]
-            body, why = decode(self._h, comp, rl, legacy) if rl else (b'', '')   # C-Seite: eigener Mutex
+            body, why = decode(self._h, comp, rl, legacy) if rl else (b'', '')   # C side: a mutex of its own
             with self._cond:
                 n = self._n
                 self._n += 1

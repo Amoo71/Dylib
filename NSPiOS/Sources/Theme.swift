@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Einstellungen
+// MARK: - Settings
 
 enum Prefs {
     static let theme = "appTheme"
@@ -10,7 +10,7 @@ enum Prefs {
     static let language = "appLanguage"
 }
 
-// MARK: - Sprache
+// MARK: - Language
 
 enum AppLanguage: String, CaseIterable, Identifiable {
     case en, de
@@ -22,7 +22,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-/// Lokalisierter Text – Englisch ist Standard, Deutsch per Einstellung.
+/// Localised text: English is the default, German can be chosen in the settings.
 func L(_ en: String, _ de: String) -> String {
     AppLanguage.current == .de ? de : en
 }
@@ -34,7 +34,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     case aurora, ocean, sunset, sakura, neon, gold, crimson, graphite, frost, sand
     var id: String { rawValue }
 
-    /// Die zusätzlichen Themes: Farben aus einer Tabelle (ThemePalette)
+    /// The additional themes: colours from a table (ThemePalette)
     var palette: ThemePalette? { ThemePalette.all[self] }
 
     var isLight: Bool { self == .light || palette?.light == true }
@@ -110,9 +110,9 @@ enum Theme {
     }
 }
 
-// MARK: - Farbtabellen
+// MARK: - Colour tables
 
-/// Farben eines Themes: Akzent, Zweitfarbe, 3×3-Verlauf des Hintergrunds und das Vorschau-Muster.
+/// Colours of a theme: accent, second colour, 3×3 background gradient and the preview pattern.
 struct ThemePalette {
     let accent: Color
     let violet: Color
@@ -124,105 +124,105 @@ struct ThemePalette {
     private static func c(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r, green: g, blue: b) }
 
     static let all: [AppTheme: ThemePalette] = [
-        // reines Schwarz: auf OLED sind die Pixel aus (spart Akku), nur ein Hauch Farbe oben
+        // pure black: pixels are off on OLED (saves battery), just a hint of colour at the top
         .oled: ThemePalette(
             accent: c(0.30, 0.95, 0.75), violet: c(0.55, 0.60, 1.00), base: .black,
             mesh: [c(0.04, 0.10, 0.09), c(0.01, 0.03, 0.03), .black,
                    c(0.01, 0.03, 0.03), .black, .black,
                    .black, .black, .black],
             swatch: [c(0.06, 0.16, 0.14), .black]),
-        // tiefes Nachtblau mit Türkis
+        // deep night blue with turquoise
         .midnight: ThemePalette(
             accent: c(0.35, 0.90, 0.95), violet: c(0.40, 0.55, 1.00), base: c(0.01, 0.02, 0.05),
             mesh: [c(0.02, 0.10, 0.22), c(0.02, 0.06, 0.16), c(0.01, 0.02, 0.06),
                    c(0.01, 0.12, 0.20), c(0.02, 0.16, 0.24), c(0.01, 0.04, 0.10),
                    c(0.01, 0.02, 0.05), c(0.02, 0.05, 0.12), c(0.00, 0.01, 0.03)],
             swatch: [c(0.04, 0.20, 0.32), c(0.01, 0.02, 0.06)]),
-        // dunkle Glut: Rot und Orange
+        // dark embers: red and orange
         .ember: ThemePalette(
             accent: c(1.00, 0.55, 0.25), violet: c(1.00, 0.35, 0.40), base: c(0.04, 0.01, 0.01),
             mesh: [c(0.30, 0.07, 0.03), c(0.16, 0.04, 0.03), c(0.06, 0.02, 0.02),
                    c(0.20, 0.06, 0.03), c(0.24, 0.09, 0.03), c(0.08, 0.02, 0.02),
                    c(0.05, 0.01, 0.01), c(0.10, 0.03, 0.02), c(0.03, 0.01, 0.01)],
             swatch: [c(0.40, 0.11, 0.04), c(0.06, 0.02, 0.02)]),
-        // dunkles Waldgrün
+        // dark forest green
         .forest: ThemePalette(
             accent: c(0.50, 0.92, 0.45), violet: c(0.30, 0.80, 0.70), base: c(0.01, 0.03, 0.02),
             mesh: [c(0.05, 0.20, 0.09), c(0.03, 0.10, 0.06), c(0.01, 0.04, 0.03),
                    c(0.03, 0.14, 0.08), c(0.06, 0.18, 0.10), c(0.02, 0.06, 0.04),
                    c(0.01, 0.03, 0.02), c(0.02, 0.07, 0.04), c(0.00, 0.02, 0.01)],
             swatch: [c(0.08, 0.30, 0.14), c(0.01, 0.04, 0.03)]),
-        // Weltraum: Magenta und Violett
+        // space: magenta and violet
         .nebula: ThemePalette(
             accent: c(1.00, 0.45, 0.85), violet: c(0.65, 0.45, 1.00), base: c(0.03, 0.01, 0.05),
             mesh: [c(0.28, 0.05, 0.26), c(0.12, 0.04, 0.24), c(0.03, 0.02, 0.08),
                    c(0.10, 0.04, 0.22), c(0.20, 0.06, 0.30), c(0.05, 0.02, 0.10),
                    c(0.03, 0.01, 0.06), c(0.08, 0.03, 0.16), c(0.01, 0.00, 0.03)],
             swatch: [c(0.40, 0.08, 0.40), c(0.05, 0.02, 0.10)]),
-        // Nordlicht: Grün und Violett
+        // northern lights: green and violet
         .aurora: ThemePalette(
             accent: c(0.40, 0.98, 0.75), violet: c(0.66, 0.52, 1.00), base: c(0.01, 0.02, 0.05),
             mesh: [c(0.03, 0.24, 0.22), c(0.04, 0.14, 0.24), c(0.12, 0.06, 0.26),
                    c(0.02, 0.12, 0.18), c(0.05, 0.26, 0.24), c(0.14, 0.08, 0.30),
                    c(0.01, 0.02, 0.06), c(0.03, 0.08, 0.14), c(0.04, 0.02, 0.10)],
             swatch: [c(0.08, 0.42, 0.36), c(0.20, 0.09, 0.42)]),
-        // tiefes Meer
+        // deep sea
         .ocean: ThemePalette(
             accent: c(0.30, 0.75, 1.00), violet: c(0.25, 0.90, 0.85), base: c(0.00, 0.03, 0.07),
             mesh: [c(0.00, 0.22, 0.36), c(0.01, 0.14, 0.30), c(0.01, 0.06, 0.18),
                    c(0.01, 0.16, 0.32), c(0.02, 0.26, 0.38), c(0.01, 0.09, 0.22),
                    c(0.00, 0.04, 0.10), c(0.01, 0.08, 0.18), c(0.00, 0.02, 0.06)],
             swatch: [c(0.02, 0.36, 0.56), c(0.01, 0.06, 0.18)]),
-        // Abendhimmel: Orange bis Violett
+        // evening sky: orange to violet
         .sunset: ThemePalette(
             accent: c(1.00, 0.62, 0.38), violet: c(1.00, 0.45, 0.62), base: c(0.05, 0.02, 0.07),
             mesh: [c(0.40, 0.14, 0.14), c(0.34, 0.10, 0.24), c(0.16, 0.06, 0.26),
                    c(0.34, 0.14, 0.12), c(0.28, 0.08, 0.24), c(0.12, 0.05, 0.22),
                    c(0.08, 0.03, 0.12), c(0.12, 0.04, 0.18), c(0.04, 0.02, 0.09)],
             swatch: [c(0.62, 0.24, 0.18), c(0.22, 0.07, 0.36)]),
-        // Kirschblüte auf dunklem Grund
+        // cherry blossom on a dark ground
         .sakura: ThemePalette(
             accent: c(1.00, 0.68, 0.80), violet: c(0.88, 0.62, 1.00), base: c(0.05, 0.02, 0.04),
             mesh: [c(0.30, 0.12, 0.20), c(0.20, 0.09, 0.18), c(0.09, 0.05, 0.12),
                    c(0.18, 0.08, 0.16), c(0.28, 0.12, 0.22), c(0.10, 0.05, 0.13),
                    c(0.06, 0.03, 0.07), c(0.10, 0.05, 0.10), c(0.04, 0.02, 0.05)],
             swatch: [c(0.55, 0.26, 0.38), c(0.12, 0.05, 0.13)]),
-        // Synthwave: Pink und Cyan
+        // synthwave: pink and cyan
         .neon: ThemePalette(
             accent: c(0.20, 0.95, 1.00), violet: c(1.00, 0.30, 0.85), base: c(0.03, 0.00, 0.08),
             mesh: [c(0.26, 0.02, 0.34), c(0.14, 0.03, 0.36), c(0.02, 0.10, 0.32),
                    c(0.20, 0.02, 0.32), c(0.12, 0.05, 0.40), c(0.02, 0.16, 0.36),
                    c(0.05, 0.01, 0.14), c(0.08, 0.02, 0.22), c(0.01, 0.04, 0.14)],
             swatch: [c(0.62, 0.06, 0.62), c(0.03, 0.30, 0.62)]),
-        // Schwarz und Gold
+        // black and gold
         .gold: ThemePalette(
             accent: c(1.00, 0.80, 0.36), violet: c(0.92, 0.62, 0.30), base: c(0.02, 0.02, 0.01),
             mesh: [c(0.20, 0.15, 0.05), c(0.10, 0.08, 0.03), c(0.04, 0.03, 0.02),
                    c(0.09, 0.07, 0.03), c(0.15, 0.11, 0.04), c(0.05, 0.04, 0.02),
                    c(0.03, 0.02, 0.01), c(0.05, 0.04, 0.02), c(0.01, 0.01, 0.01)],
             swatch: [c(0.42, 0.31, 0.10), c(0.04, 0.03, 0.02)]),
-        // dunkles Rubinrot
+        // dark ruby red
         .crimson: ThemePalette(
             accent: c(1.00, 0.36, 0.42), violet: c(1.00, 0.55, 0.45), base: c(0.04, 0.00, 0.01),
             mesh: [c(0.32, 0.02, 0.07), c(0.18, 0.02, 0.06), c(0.07, 0.01, 0.04),
                    c(0.20, 0.02, 0.06), c(0.26, 0.03, 0.09), c(0.08, 0.01, 0.04),
                    c(0.05, 0.01, 0.02), c(0.10, 0.01, 0.04), c(0.03, 0.00, 0.01)],
             swatch: [c(0.52, 0.04, 0.12), c(0.07, 0.01, 0.04)]),
-        // neutrales Grau, wenig Farbe
+        // neutral grey, little colour
         .graphite: ThemePalette(
             accent: c(0.80, 0.86, 0.95), violet: c(0.62, 0.68, 0.80), base: c(0.05, 0.05, 0.06),
             mesh: [c(0.19, 0.20, 0.22), c(0.14, 0.15, 0.17), c(0.09, 0.09, 0.11),
                    c(0.13, 0.14, 0.16), c(0.17, 0.18, 0.20), c(0.09, 0.10, 0.11),
                    c(0.07, 0.07, 0.08), c(0.10, 0.10, 0.12), c(0.05, 0.05, 0.06)],
             swatch: [c(0.36, 0.38, 0.42), c(0.09, 0.09, 0.11)]),
-        // hell und kühl
+        // bright and cool
         .frost: ThemePalette(
             accent: c(0.05, 0.52, 0.72), violet: c(0.30, 0.42, 0.90), base: c(0.93, 0.97, 1.00),
             mesh: [c(0.80, 0.92, 0.98), c(0.88, 0.96, 1.00), c(0.95, 0.98, 1.00),
                    c(0.82, 0.93, 0.99), c(0.90, 0.97, 1.00), c(0.94, 0.97, 1.00),
                    c(0.92, 0.97, 0.99), c(0.88, 0.94, 0.99), c(0.96, 0.98, 1.00)],
             swatch: [c(0.74, 0.91, 0.99), c(0.94, 0.98, 1.00)], light: true),
-        // hell und warm
+        // bright and warm
         .sand: ThemePalette(
             accent: c(0.78, 0.42, 0.14), violet: c(0.72, 0.30, 0.36), base: c(0.99, 0.96, 0.91),
             mesh: [c(0.99, 0.90, 0.78), c(0.99, 0.94, 0.86), c(0.99, 0.97, 0.93),
@@ -232,7 +232,7 @@ struct ThemePalette {
     ]
 }
 
-// MARK: - Hintergründe
+// MARK: - Backgrounds
 
 struct AmbientBackground: View {
     @AppStorage(Prefs.theme) private var themeRaw = AppTheme.dark.rawValue
@@ -292,12 +292,12 @@ struct AmbientBackground: View {
     ]
 }
 
-/// Animierter Regen mit böigem Wind (Canvas, ~60 fps, sehr leichtgewichtig).
+/// Animated rain with gusty wind (Canvas, ~60 fps, very light).
 struct RainBackground: View {
     @AppStorage(Prefs.wind) private var wind = 0.5
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    /// Tabs bleiben im Speicher: ohne das liefe der Regen in jedem Tab gleichzeitig weiter
+    /// Tabs stay in memory: without this the rain would keep running in every tab at the same time
     @State private var visible = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
@@ -332,7 +332,7 @@ struct RainBackground: View {
                 let t = context.date.timeIntervalSinceReferenceDate
                 Canvas { ctx, size in draw(ctx: ctx, size: size, t: t) }
             }
-            // leichter Nebel unten
+            // light mist at the bottom
             LinearGradient(colors: [.clear, Color(red: 0.55, green: 0.65, blue: 0.8).opacity(0.10)], startPoint: .center, endPoint: .bottom)
         }
         .onAppear { visible = true }
@@ -343,10 +343,10 @@ struct RainBackground: View {
     }
 
     private func draw(ctx: GraphicsContext, size: CGSize, t: Double) {
-        // Böen: Grundwind + langsame Welle + kurze Stöße
+        // Gusts: base wind + slow wave + short bursts
         let gust = 0.65 + 0.35 * sin(t * 0.33) + 0.2 * sin(t * 1.7 + 1.3) * max(0, sin(t * 0.21))
-        let windX = wind * 1.6 * gust          // horizontale Geschwindigkeit relativ zur Fallgeschwindigkeit
-        let span = size.height * windX + 60    // Puffer, damit schräge Tropfen von außen hereinkommen
+        let windX = wind * 1.6 * gust          // horizontal speed relative to the falling speed
+        let span = size.height * windX + 60    // Margin so that slanted drops come in from outside
 
         var far = Path()
         var near = Path()
@@ -370,24 +370,24 @@ struct RainBackground: View {
     }
 }
 
-// MARK: - Helfer
+// MARK: - Helpers
 
 extension View {
-    /// Liste auf transparentem Hintergrund über dem Theme-Hintergrund.
+    /// List on a transparent background above the theme background.
     func ambientList() -> some View {
         self
             .scrollContentBackground(.hidden)
             .background { AmbientBackground() }
     }
 
-    /// Schwebende Zeilen mit feiner Lichtkante (ohne echtes Glas: das kostet in langen Listen bei jeder Zeile).
+    /// Floating rows with a fine edge of light (no real glass: that costs time for every row in long lists).
     func floatingRow() -> some View {
         self
             .listRowBackground(FloatingRowBackground())
             .listRowSeparator(.hidden)
     }
 
-    /// Glas-Karte mit großem Radius.
+    /// Glass card with a large radius.
     func glassCard(radius: CGFloat = 28, tint: Color? = nil) -> some View {
         self.glassEffect(tint.map { Glass.regular.tint($0.opacity(0.25)) } ?? .regular, in: .rect(cornerRadius: radius))
     }

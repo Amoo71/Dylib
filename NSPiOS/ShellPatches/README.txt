@@ -1,17 +1,17 @@
-NSPiOS-eigene Änderungen an der Spiel-Shell (git-Diffs gegen den nxnative-Baum, den scripts/build_shell.sh zusammensetzt).
-Sie gelten nur für die selbst gebaute Shell, also für Spiele ohne Profil.
+NSPiOS's own changes to the game shell (git diffs against the nxnative tree that scripts/build_shell.sh puts together).
+They only apply to the shell we build ourselves, that is, to games without a profile.
 
 0005-shader-prep-same-options-used-first.patch
-  Die Vorbereitungsseite kompiliert mit denselben Optionen wie das Spiel (preserveInvariance, mathMode relaxed). Ohne sie
-  passte der System-Cache nicht, und das Spiel kompilierte beim Laden alles ein zweites Mal. Beim ersten Mal wartet
-  die Seite auf alle Shader (schon benutzte zuerst, Knopf „Jetzt spielen“ jederzeit, der nächste Start macht weiter).
-  Danach steht der Merker Library/Application Support/nspios-metal/full-<iOS>: Fertiges kommt in Sekunden aus dem Cache,
-  und die Seite wartet nie länger als 3 min (DM_SHADER_PREP_MAX_S). Im selben Ordner liegt eine per clonefile gemachte
-  Kopie von Metals Cache, die vor dem Start zurückkommt, wenn das System ihn verworfen hat (DM_METAL_CACHE_KEEP=0: aus).
+  The preparation page compiles with the same options as the game (preserveInvariance, mathMode relaxed). Without them
+  the system cache did not match, and the game compiled everything a second time while loading. The first time, the
+  page waits for all shaders (those already used first, "Play now" button at any time, the next start continues).
+  After that the marker Library/Application Support/nspios-metal/full-<iOS> exists: finished shaders come from the cache
+  within seconds, and the page never waits longer than 3 min (DM_SHADER_PREP_MAX_S). The same folder holds a clonefile
+  copy of Metal's cache, which is put back before the start if the system threw it away (DM_METAL_CACHE_KEEP=0: off).
 
 0006-async-scene-pipelines.patch
-  DM_PSO_ASYNC=1 (aus, wenn nicht gesetzt; Schalter „Nicht auf neue Shader warten“ in den Einstellungen eines Spiels):
-  Zeichnet das Spiel etwas in die Szene (indiziert, mehr als 6 Indizes, mit Farb- und Tiefenziel, nur Vertex + Fragment)
-  und fehlt dafür noch eine Shader-Bibliothek oder Pipeline, wird sie im Hintergrund gebaut und das Objekt so lange
-  ausgelassen, statt das Bild anzuhalten. Vollbild-Durchgänge, Compute, Transform Feedback und Oberflächen warten wie
-  bisher: dort bliebe sonst ein falsches Bild stehen. Log: „DM_PSO_ASYNC: N draws left out so far“.
+  DM_PSO_ASYNC=1 (off if not set; the switch "Don't wait for new shaders" in a game's settings):
+  When the game draws something into the scene (indexed, more than 6 indices, with a colour and depth target, vertex +
+  fragment only) and a shader library or pipeline is still missing for it, that is built in the background and the object
+  is left out until then instead of stopping the picture. Full-screen passes, compute, transform feedback and interfaces
+  wait as before: a wrong picture would otherwise stay there. Log: "DM_PSO_ASYNC: N draws left out so far".

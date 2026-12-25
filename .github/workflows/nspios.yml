@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS-Runner (Fallback, falls macos-26 nicht verfügbar)"
+        description: "macOS runner (fallback if macos-26 is not available)"
         default: macos-26
-  # Täglich: hat nxnative (ns2ios-shell) ein neues Release (neue/verbesserte Profile), baut sich NSPiOS damit neu
+  # Daily: when nxnative (ns2ios-shell) has a new release (new or better profiles), NSPiOS rebuilds itself with it
   schedule:
     - cron: "17 4 * * *"
 
@@ -25,13 +25,13 @@ concurrency:
 
 jobs:
   upstream:
-    # [ui-test]-Commits baut nur nspios-ui.yml (Bildschirmfotos im Simulator), es erscheint kein Release
+    # [ui-test] commits are built by nspios-ui.yml only (simulator screenshots), no release appears
     if: ${{ !contains(github.event.head_commit.message || '', '[ui-test]') }}
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.check.outputs.build }}
     steps:
-      - name: Neues nxnative-Release?
+      - name: New nxnative release?
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,16 +47,16 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Schneller Check: bekommt der Build-Job nach 4 Min keinen Mac, wird sofort ein
-  # Ersatz-Lauf auf Intel-Mac (macos-15-intel) gestartet – arm64-Macs haben bei GitHub oft
-  # keine Kapazität (der alte Lauf wird per Concurrency abgebrochen).
+  # Quick check: warns when the build job has no Mac after 4 minutes.
+  # GitHub often has no free arm64 Mac;
+  # the build then simply keeps waiting.
   mac-watchdog:
     needs: upstream
     if: needs.upstream.outputs.build == 'true' && (inputs.runner || 'macos-26') == 'macos-26'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Mac-Runner verfügbar?
+      - name: Mac runner available?
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -67,23 +67,23 @@ jobs:
             echo "[$((i*15))s] build: ${st:-?}"
             case "$st" in
               "queued "*|"") ;;
-              *) echo "Mac-Runner zugeteilt ✓"; exit 0 ;;
+              *) echo "Mac runner assigned ✓"; exit 0 ;;
             esac
           done
-          # Kein Ersatz-Lauf auf Intel mehr: dessen IPA (b164, macos-15-intel) ließ NSPiOS sofort abstürzen, und er brach den
-          # wartenden macos-26-Lauf ab (gleiche concurrency-Gruppe). Lieber warten, bis ein macos-26-Runner frei ist.
-          echo "::warning::Noch kein macos-26-Runner nach 4 Min – der Bau wartet weiter (kein Intel-Ersatz)"
+          # No replacement run on Intel any more: its IPA (b164, macos-15-intel) made NSPiOS crash at once, and it cancelled the
+          # waiting macos-26 run (same concurrency group). Better to wait until a macos-26 runner is free.
+          echo "::warning::No macos-26 runner after 4 min yet, the build keeps waiting (no Intel replacement)"
 
   build:
     needs: upstream
     if: needs.upstream.outputs.build == 'true'
     runs-on: ${{ inputs.runner || 'macos-26' }}
     env:
-      # Build-Nummer automatisch aus Git/Actions → App erkennt neuere Versionen
+      # Build number taken from Git/Actions, so the app recognises newer versions
       BUILD_NUMBER: ${{ github.run_number }}
-      # neuere Builds erkennt die App an der Build-Nummer, nicht an der Version
+      # the app recognises newer builds by the build number, not by the version
       APP_VERSION: 1.0.0
-      # Name der Ausgabe zum Weitergeben (IPA + Quellcode, nur als Artifact)
+      # Name of the edition to pass on (IPA + source code, only as an artifact)
       PUBLIC_NAME: v1.0.0-beta
     defaults:
       run:
@@ -92,24 +92,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Neuestes Xcode wählen
+      - name: Select the newest Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
 
-      - name: Xcode-Version
+      - name: Xcode version
         run: xcodebuild -version && xcodebuild -showsdks | grep -i iphoneos
 
-      # XcodeGen als fertiges Release (brew hat für manche Runner keine Bottles mehr und baut es 15+ min aus dem Quellcode);
-      # ccache/ldid nur, wenn brew sie schnell als Bottle hat – sonst ohne (der Bau läuft auch so)
-      - name: Werkzeuge installieren
+      # XcodeGen as a finished release (brew has no bottles for some runners any more and builds it from source for 15+ min);
+      # ccache/ldid only if brew has them quickly as a bottle, otherwise without (the build works either way)
+      - name: Install tools
         timeout-minutes: 10
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS hat kein timeout
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS has no timeout
           if ! command -v xcodegen >/dev/null; then
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
             unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
@@ -117,55 +117,57 @@ jobs:
           fi
           xcodegen --version
           bottle() { brew info --json=v2 "$1" 2>/dev/null | grep -q '"bottle"' && to 120 brew install --force-bottle "$1"; }
-          command -v ccache >/dev/null || bottle ccache || echo "ccache nicht installiert (Bau ohne Cache)"
-          command -v ldid >/dev/null || bottle ldid || echo "ldid nicht installiert"
+          command -v ccache >/dev/null || bottle ccache || echo "ccache not installed (building without a cache)"
+          command -v ldid >/dev/null || bottle ldid || echo "ldid not installed"
 
-      # Compiler-Cache für C/C++/ObjC (capstone, SPIRV-Cross, lz4, zstd …): unveränderte Dateien kommen aus dem Cache
-      - name: Compiler-Cache laden
+      # Compiler cache for C/C++/ObjC (capstone, SPIRV-Cross, lz4, zstd …): unchanged files come from the cache
+      - name: Load the compiler cache
         uses: actions/cache@v4
         with:
           path: ~/.ccache-nspios
           key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
           restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Engine-Abhängigkeiten laden (Python für iOS, capstone, SPIRV-Cross, lz4, neuestes nxnative)
+      - name: Download engine dependencies (Python for iOS, capstone, SPIRV-Cross, lz4, newest nxnative)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./scripts/fetch_deps.sh
           echo "NS2IOS_TAG=$(python3 -c 'import json;print(json.load(open("py/upstream.json"))["tag"])')" >> "$GITHUB_ENV"
 
-      # Eigene Spiel-Shell aus dem Quellcode (scripts/build_shell.sh) – nur für Spiele ohne Profil, die anderen bleiben bei
-      # der Upstream-Shell. Liegt als Release nspios-shell-<Schlüssel> vor und wird nur neu gebaut, wenn sich Quellstand,
-      # Patches oder SDK ändern. Scheitert der Bau, fehlt sie in py/upstream.json und alles nimmt die Upstream-Shell.
-      - name: Eigene Spiel-Shell (Spiele ohne Profil)
+      # Own game shell from source (scripts/build_shell.sh), only for games without a profile; the others keep
+      # the upstream shell. It is stored as the release nspios-shell-<key> and only rebuilt when the sources,
+      # patches or SDK change. If that build fails, it is missing from py/upstream.json and everything uses the upstream shell.
+      - name: Own game shell (games without a profile)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           KEY=$( { cat Vendor/ns2ios-shell/.shell-base.txt; git -C Vendor/ns2ios-shell rev-parse HEAD; cat scripts/build_shell.sh; \
                    cat ShellPatches/*.patch 2>/dev/null || true; xcrun --sdk iphoneos --show-sdk-version; } | shasum -a 256 | cut -c1-12 )
+          # .github/shell-keys ("<key> <key of an identical shell>"): changes that only touch comments or messages
+          if [ -f ../.github/shell-keys ]; then SAME=$(awk -v k="$KEY" '$1==k{print $2}' ../.github/shell-keys); KEY=${SAME:-$KEY}; fi
           NAME="nspios-shell-$KEY"; REPO="${{ github.repository }}"
           if ! gh release view "$NAME" --repo "$REPO" >/dev/null 2>&1; then
             python3 -m pip install --quiet --break-system-packages fonttools || python3 -m pip install --quiet fonttools || true
             if bash scripts/build_shell.sh "$PWD/dist-shell" "$NAME" > shell-build.log 2>&1; then
               gh release create "$NAME" dist-shell/"$NAME".zip dist-shell/"$NAME".nm --repo "$REPO" --target "${{ github.sha }}" \
-                --title "NSPiOS game shell $KEY" --notes "Spiel-Shell aus dem Quellcode (scripts/build_shell.sh), für Spiele ohne Profil." \
-                --prerelease --latest=false || echo "::warning::Shell-Release konnte nicht angelegt werden"
+                --title "NSPiOS game shell $KEY" --notes "Game shell built from source (scripts/build_shell.sh), for games without a profile." \
+                --prerelease --latest=false || echo "::warning::the shell release could not be created"
             else
               tail -60 shell-build.log
               grep -E 'error:|FAIL' shell-build.log | head -30
-              echo "::warning::eigene Shell nicht gebaut – alle Spiele nehmen die Upstream-Shell"
+              echo "::warning::own shell not built, all games use the upstream shell"
             fi
           fi
           URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"
           get() { gh release download "$NAME" --repo "$REPO" --pattern "$NAME.zip" --output own-shell.zip --clobber; }
           if ! get; then
-            # Bau gescheitert (z. B. Intel-Runner: Swift-Typprüfung bricht ab, anderes SDK = anderer Schlüssel): die zuletzt
-            # erfolgreich gebaute Shell nehmen statt gar keiner – sonst lässt NSPiOS Spiele ohne Profil nicht mehr bauen
+            # Build failed (e.g. Intel runner: Swift type checking gives up, other SDK = other key): take the last shell
+            # that was built successfully instead of none, otherwise NSPiOS could no longer build games without a profile
             PREV=$(gh api "repos/$REPO/releases?per_page=100" --jq '[.[]|select(.tag_name|startswith("nspios-shell-"))]|sort_by(.created_at)|last|.tag_name' 2>/dev/null || true)
             if [ -n "$PREV" ] && [ "$PREV" != "null" ]; then
-              echo "::warning::eigene Shell $NAME fehlt – nehme die letzte gebaute: $PREV"
+              echo "::warning::own shell $NAME is missing, using the last one built: $PREV"
               NAME="$PREV"; URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"; get || true
             fi
           fi
@@ -177,11 +179,11 @@ jobs:
           d.update(ownShellFile=sys.argv[1], ownShellURL=sys.argv[2], ownShellSHA256=sys.argv[3])
           json.dump(d, open(p, 'w'), indent=1)
           PY
-            echo "eigene Shell: $NAME ($SHA)"
+            echo "own shell: $NAME ($SHA)"
           fi
           true
 
-      - name: Shell-Build-Log hochladen
+      - name: Upload the shell build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -191,15 +193,15 @@ jobs:
             NSPiOS/shell-xcodebuild.log
           if-no-files-found: ignore
 
-      # Der NCZ-Test läuft nur, wenn sich seine Quellen geändert haben (sonst ist er schon grün gewesen)
-      - name: NCZ-Test schon bestanden?
+      # The NCZ test only runs when its sources have changed (otherwise it has already passed)
+      - name: NCZ test already passed?
         id: ncz
         uses: actions/cache@v4
         with:
           path: NSPiOS/.ncz-ok
           key: ncz-ok-${{ hashFiles('NSPiOS/Sources/NCZ.swift', 'NSPiOS/Sources/Crypto.swift', 'NSPiOS/Sources/BinaryData.swift', 'NSPiOS/Native/zstd_lib.c', 'NSPiOS/scripts/ncz_test/**') }}
 
-      - name: NCZ-Dekoder testen (NSZ/XCZ, künstliche Testdaten)
+      - name: Test the NCZ decoder (NSZ/XCZ, artificial test data)
         if: steps.ncz.outputs.cache-hit != 'true'
         run: |
           python3 -m venv /tmp/nczvenv
@@ -213,8 +215,8 @@ jobs:
           rm -rf build-test
           date > .ncz-ok
 
-      # Der Shader-Übersetzer wird nur neu gebaut, wenn sich seine Quellen (nxnative oder xlate/) geändert haben
-      - name: Shader-Übersetzer aus dem Cache
+      # The shader translator is only rebuilt when its sources (nxnative or xlate/) have changed
+      - name: Shader translator from the cache
         id: xlate
         uses: actions/cache@v4
         with:
@@ -227,17 +229,17 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Shader-Übersetzer (dmsh_xlate) für iOS bauen (NativeAOT)
+      - name: Build the shader translator (dmsh_xlate) for iOS (NativeAOT)
         if: steps.xlate.outputs.cache-hit != 'true'
         run: ./scripts/build_xlate.sh
 
-      - name: Xcode-Projekt erzeugen
+      - name: Generate the Xcode project
         run: xcodegen generate
 
-      - name: App bauen (Release, ohne Signatur)
+      - name: Build the app (release, unsigned)
         run: |
           set -o pipefail
-          # ccache vor clang schalten (Optionen, die ccache nicht cachen kann, laufen einfach normal durch)
+          # put ccache in front of clang (options ccache cannot cache simply run normally)
           CCARGS=()
           if command -v ccache >/dev/null; then
             export CCACHE_DIR="$HOME/.ccache-nspios" CCACHE_MAXSIZE=2G CCACHE_COMPILERCHECK=content \
@@ -266,63 +268,63 @@ jobs:
             -showBuildTimingSummary \
             build 2>&1 | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
           command -v ccache >/dev/null && ccache -s || true
-          # die langsamsten Schritte (für weitere Beschleunigung)
+          # the slowest steps (for further speed-ups)
           sed -n '/Build Timing Summary/,$p' build.log | head -25 || true
           grep -E "warning: (instance method|global function|getter|initializer|closure|expression|static method|function).*took [0-9]+ms" build.log | sort -u | head -20 || true
           test -d build/Build/Products/Release-iphoneos/NSPiOS.app
 
-      - name: Build-Log hochladen (bei Fehler)
+      - name: Upload the build log (on failure)
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
           path: NSPiOS/build.log
 
-      - name: IPA packen
+      - name: Package the IPA
         run: |
-          # Nur eine wirklich gebaute App verpacken: scheiterte xcodebuild, lag trotzdem ein halbes NSPiOS.app da – b164 wurde
-          # so veröffentlicht und stürzte beim Start sofort ab
-          grep -q "BUILD SUCCEEDED" build.log || { echo "::error::xcodebuild ist gescheitert – keine IPA"; exit 1; }
-          [ -s build/Build/Products/Release-iphoneos/NSPiOS.app/NSPiOS ] || { echo "::error::NSPiOS.app ohne Programmdatei"; exit 1; }
+          # Only package an app that was really built: when xcodebuild failed, half an NSPiOS.app was still there. b164 was
+          # published like that and crashed right at launch
+          grep -q "BUILD SUCCEEDED" build.log || { echo "::error::xcodebuild failed, no IPA"; exit 1; }
+          [ -s build/Build/Products/Release-iphoneos/NSPiOS.app/NSPiOS ] || { echo "::error::NSPiOS.app without its executable"; exit 1; }
           rm -rf Payload NSPiOS.ipa
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/NSPiOS.app Payload/
-          # Eigene Ausgabe mit In-App-Updates: Repo und Kennung kommen erst hier hinein, die gebaute App bleibt neutral
+          # Own edition with in-app updates: repo and identifier are only added here, the built app stays neutral
           OWNER=$(printf %s "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           plutil -replace NSPiOSUpdateRepo -string "$GITHUB_REPOSITORY" Payload/NSPiOS.app/Info.plist
           plutil -replace CFBundleIdentifier -string "de.$OWNER.NSPiOS" Payload/NSPiOS.app/Info.plist
-          # Pseudo-Signatur, damit z. B. TrollStore die App annimmt
+          # Pseudo signature so that e.g. TrollStore accepts the app
           if command -v ldid >/dev/null; then ldid -S Payload/NSPiOS.app/NSPiOS; fi
           zip -qry NSPiOS.ipa Payload
           ls -lh NSPiOS.ipa
 
-      - name: IPA als Artifact hochladen
+      - name: Upload the IPA as an artifact
         uses: actions/upload-artifact@v4
         with:
           name: NSPiOS-ipa
           path: NSPiOS/NSPiOS.ipa
           if-no-files-found: error
 
-      - name: Release-Text
+      - name: Release text
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           EVENT: ${{ github.event_name }}
         run: |
           {
-            # ohne Commit-Trailer (Co-Authored-By, Session-Links): der Text erscheint in der App beim Update
+            # without commit trailers (Co-Authored-By, session links): the text is shown in the app with the update
             if [ -n "$COMMIT_MESSAGE" ]; then printf '%s\n' "$COMMIT_MESSAGE" \
                 | { grep -viE '^(co-authored-by|claude-session|signed-off-by):|claude\.ai/code' || true; } \
                 | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
             elif [ "$EVENT" = workflow_dispatch ]; then git log -1 --format=%B \
                 | { grep -viE '^(co-authored-by|claude-session|signed-off-by):|claude\.ai/code' || true; } \
                 | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
-            elif [ "$EVENT" = schedule ]; then echo "Neues nxnative-Release $NS2IOS_TAG: neue und verbesserte Spielprofile."
-            else echo "Manueller Build"; fi
+            elif [ "$EVENT" = schedule ]; then echo "New nxnative release $NS2IOS_TAG: new and better game profiles."
+            else echo "Manual build"; fi
             echo
             echo "nxnative upstream: $NS2IOS_TAG"
           } > release-notes.md
 
-      - name: Release für In-App-Updates veröffentlichen
+      - name: Publish the release for in-app updates
         uses: softprops/action-gh-release@v2
         with:
           tag_name: nspios-b${{ env.BUILD_NUMBER }}
@@ -332,13 +334,13 @@ jobs:
           body_path: NSPiOS/release-notes.md
           files: NSPiOS/NSPiOS.ipa
 
-      # Ausgabe zum Weitergeben: ohne In-App-Updates und ohne Hinweis auf dieses Repo, deshalb nicht als Release
-      - name: Ausgabe zum Weitergeben (IPA + Quellcode)
+      # Edition to pass on: no in-app updates and no hint at this repo, therefore not published as a release
+      - name: Edition to pass on (IPA + source code)
         run: |
           bash scripts/source_zip.sh "$PUBLIC_NAME" "$RUNNER_TEMP/public"
           bash scripts/public_ipa.sh build/Build/Products/Release-iphoneos/NSPiOS.app "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_NAME.ipa"
 
-      - name: Ausgabe zum Weitergeben hochladen
+      - name: Upload the edition to pass on
         uses: actions/upload-artifact@v4
         with:
           name: NSPiOS-public
@@ -346,7 +348,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Alte NSPiOS-Releases aufräumen (letzte 5 behalten)
+      - name: Clean up old NSPiOS releases (keep the last 5)
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
@@ -354,7 +356,7 @@ jobs:
           gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
             | grep '^nspios-b[0-9]*$' | sort -t b -k2 -n -r | tail -n +6 \
             | xargs -r -I{} gh release delete {} --repo "${{ github.repository }}" --yes --cleanup-tag || true
-          # Commit-Trailer (Co-Authored-By, Session-Links) aus den Texten älterer Releases entfernen
+          # Remove commit trailers (Co-Authored-By, session links) from the texts of older releases
           gh api "repos/${{ github.repository }}/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("nspios-b")) | .id' \
             | while read -r id; do
                 body=$(gh api "repos/${{ github.repository }}/releases/$id" --jq '.body // ""')

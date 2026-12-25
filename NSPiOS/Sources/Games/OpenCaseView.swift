@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Aufgeklappte Hülle: links das Blatt mit den Infos, rechts die Spielkarte mit Play.
+/// Opened case: the sheet with the information on the left, the cartridge with Play on the right.
 struct OpenCaseView<MenuContent: View>: View {
     let game: GameEntry
     let art: GameArt?
@@ -8,7 +8,7 @@ struct OpenCaseView<MenuContent: View>: View {
     let captured: Int
     let progress: String?
     let busy: Bool
-    /// Wo die geschlossene Hülle gerade liegt (globale Koordinaten); nil = aus der Mitte
+    /// Where the closed case is right now (global coordinates); nil = from the middle
     let start: CGRect?
     let play: () -> Void
     let showLog: () -> Void
@@ -20,9 +20,9 @@ struct OpenCaseView<MenuContent: View>: View {
     @State private var open: Double = 0
     @State private var settled = false
     @State private var closing = false
-    /// 0 = Karte liegt im Fach, 1 = angehoben, 2 = eingerastet (Spiel startet)
+    /// 0 = cartridge lies in the slot, 1 = lifted, 2 = clicked in (the game starts)
     @State private var lift = 0
-    /// Geht auch zurück, wenn das System die Geste abbricht (z. B. Kontextmenü)
+    /// Also goes back if the system cancels the gesture (e.g. context menu)
     @GestureState(resetTransaction: Transaction(animation: .spring(duration: 0.35, bounce: 0.25))) private var drag: CGFloat = 0
     @State private var askCancel = false
 
@@ -65,7 +65,7 @@ struct OpenCaseView<MenuContent: View>: View {
         }
     }
 
-    /// Hülle nach unten (oder oben) wegwischen = schließen. Nur rechts vom Buchrücken: links scrollt der Finger das Info-Blatt.
+    /// Swipe the case down (or up) = close. Only to the right of the spine: on the left the finger scrolls the information sheet.
     private func swipe(from middle: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 14)
             .updating($drag) { value, drag, _ in
@@ -104,7 +104,7 @@ struct OpenCaseView<MenuContent: View>: View {
         }
     }
 
-    /// Karte anheben, einrasten lassen, dann startet das Spiel.
+    /// Lift the cartridge, click it in, then the game starts.
     private func launch() {
         guard lift == 0 else { return }
         Task {
@@ -120,13 +120,13 @@ struct OpenCaseView<MenuContent: View>: View {
         }
     }
 
-    // MARK: Aufbau
+    // MARK: Structure
 
-    /// Zwei Seiten nebeneinander; der Deckel hängt am Rücken in der Mitte.
+    /// Two pages side by side; the lid hangs on the spine in the middle.
     private func book(_ page: CGSize) -> some View {
         HStack(spacing: 0) {
             ZStack {
-                if settled { infoPage(page) }   // offen und ruhig: ohne 3D, damit Scrollen und Text einwandfrei sind
+                if settled { infoPage(page) }   // open and at rest: without 3D so that scrolling and text are flawless
             }
             .frame(width: page.width, height: page.height)
             ZStack {
@@ -196,7 +196,7 @@ struct OpenCaseView<MenuContent: View>: View {
         .clipShape(CasePlastic.shape(spineOnRight: true))
     }
 
-    /// Rechte Seite: das Fach mit der Spielkarte. Die ganze Karte ist der Knopf (Spielen, Bau abbrechen oder Logs).
+    /// Right page: the slot with the cartridge. The whole cartridge is the button (play, cancel the build or logs).
     private func cardPage(_ page: CGSize) -> some View {
         let cardWidth = page.width * 0.72
         return VStack(spacing: page.height * 0.03) {
@@ -231,7 +231,7 @@ struct OpenCaseView<MenuContent: View>: View {
             }
             CardFoil()
                 .mask { if let art { Image(uiImage: art.card).resizable() } else { RoundedRectangle(cornerRadius: 12) } }
-            // Mitte des Titelbilds (45 % von oben, Maße wie in CoverArt.card) = fast genau die Kartenmitte
+            // Middle of the title picture (45 % from the top, dimensions as in CoverArt.card) = almost exactly the middle of the cartridge
             actionMark(width * 0.36)
                 .offset(y: width * 0.005)
                 .scaleEffect(lift == 1 ? 1.12 : 1)
@@ -258,7 +258,7 @@ struct OpenCaseView<MenuContent: View>: View {
             Image(systemName: game.state == .failed ? "doc.text.magnifyingglass" : "play.fill")
                 .font(.system(size: size * 0.42, weight: .bold))
                 .foregroundStyle(.white)
-                .offset(x: game.state == .failed ? 0 : size * 0.035)   // ein Dreieck wirkt sonst nach links verschoben
+                .offset(x: game.state == .failed ? 0 : size * 0.035)   // a triangle otherwise looks shifted to the left
                 .frame(width: size, height: size)
                 .glassEffect(.regular.tint((game.state == .failed ? Theme.danger : Theme.accent).opacity(0.75)), in: .circle)
         }
@@ -276,7 +276,7 @@ struct OpenCaseView<MenuContent: View>: View {
     }
 }
 
-/// Karte gibt beim Drücken leicht nach.
+/// The cartridge gives way slightly when pressed.
 private struct CartridgePress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -285,7 +285,7 @@ private struct CartridgePress: ButtonStyle {
     }
 }
 
-/// Weiches Licht in der Leitfarbe des Titelbilds; wechselt sanft mit dem Spiel.
+/// Soft light in the main colour of the title picture; changes gently with the game.
 struct CoverGlow: View {
     let tint: Color?
     var center = UnitPoint(x: 0.5, y: 0.45)
@@ -303,7 +303,7 @@ struct CoverGlow: View {
     }
 }
 
-/// Flug der Hülle: von ihrem Platz im Karussell (geschlossen, liegt auf der rechten Buchhälfte) zur Mitte.
+/// Flight of the case: from its place in the carousel (closed, lying on the right half) to the middle.
 private struct CaseFlight: ViewModifier, Animatable {
     var progress: Double
     let page: CGSize
@@ -318,7 +318,7 @@ private struct CaseFlight: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let p = CGFloat(progress)
         let scale = (start.height / page.height) * (1 - p) + p
-        // Mitte der geschlossenen Hülle = Mitte der rechten Seite, also eine halbe Seite rechts vom Buchrücken
+        // Middle of the closed case = middle of the right page, that is, half a page to the right of the spine
         let x = (start.midX - page.width / 2 * scale) * (1 - p) + middle.x * p
         let y = start.midY * (1 - p) + middle.y * p
         content
@@ -327,7 +327,7 @@ private struct CaseFlight: ViewModifier, Animatable {
     }
 }
 
-/// Deckel, der sich am linken Rand um 180° aufklappt: außen das Cover, innen das Info-Blatt.
+/// Lid that opens by 180° at its left edge: the cover outside, the information sheet inside.
 private struct HingedCover<Front: View, Inside: View>: View, Animatable {
     var progress: Double
     let front: Front
@@ -347,7 +347,7 @@ private struct HingedCover<Front: View, Inside: View>: View, Animatable {
     }
 }
 
-/// Innenseite der Hülle: mattes, durchscheinendes Plastik mit Rand, Clips und Verschluss.
+/// Inside of the case: matt, translucent plastic with an edge, clips and a latch.
 private struct CasePlastic: View {
     let spineOnRight: Bool
     @Environment(\.colorScheme) private var scheme
@@ -364,12 +364,12 @@ private struct CasePlastic: View {
         ZStack {
             shape.fill(LinearGradient(colors: light ? [Color(white: 0.96), Color(white: 0.86)] : [Color(white: 0.27), Color(white: 0.17)],
                                       startPoint: spineOnRight ? .topLeading : .topTrailing, endPoint: spineOnRight ? .bottomTrailing : .bottomLeading))
-            // Schatten zum Rücken hin
+            // Shadow towards the spine
             LinearGradient(colors: [.black.opacity(light ? 0.16 : 0.40), .clear], startPoint: spineOnRight ? .trailing : .leading, endPoint: .center)
                 .clipShape(shape)
             shape.strokeBorder(.white.opacity(light ? 0.9 : 0.28), lineWidth: 2)
             shape.inset(by: 5).strokeBorder(.white.opacity(light ? 0.5 : 0.09), lineWidth: 1)
-            // Verschluss an der Außenkante
+            // Latch at the outer edge
             HStack {
                 if !spineOnRight { Spacer() }
                 Capsule().fill(.white.opacity(light ? 0.8 : 0.22)).frame(width: 4).frame(maxHeight: .infinity).padding(.vertical, 90)

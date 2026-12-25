@@ -2,18 +2,18 @@ import Foundation
 import Darwin
 import Compression
 
-/// Komprimierte NCA-Section (seit SDK 15, „CompressionInfo“ im FS-Header ab 0x178).
+/// Compressed NCA section (since SDK 15, "CompressionInfo" in the FS header from 0x178).
 ///
-/// Über den (verschlüsselten, ggf. gepatchten) Daten liegt ein Bucket-Tree („BKTR“, Knoten 0x4000) mit Einträgen zu 0x18 Byte:
-///   virtueller Offset (u64), physischer Offset (u64), Typ (u8: 0 roh, 1 Nullen, 3 LZ4-Block), Level (s8), 2 Byte frei,
-///   physische Größe (u32).
-/// Jeder Eintrag deckt den virtuellen Bereich bis zum nächsten ab. Die Tabelle liegt hinter den Daten (Tabellen-Offset).
+/// On top of the (encrypted, possibly patched) data lies a bucket tree ("BKTR", 0x4000 nodes) with entries of 0x18 bytes:
+///   virtual offset (u64), physical offset (u64), type (u8: 0 raw, 1 zeros, 3 LZ4 block), level (s8), 2 bytes unused,
+///   physical size (u32).
+/// Each entry covers the virtual range up to the next one. The table comes after the data (table offset).
 ///
-/// Wo genau die Schicht liegt (über dem Hash-Level wie in Atmosphère/LibHac – RomFS ab virtuell 0 – oder über der ganzen
-/// Section), entscheidet `NCAReader.compressed(...)`, indem es beide Lesarten prüft: die Tabelle muss gültig sein und an
-/// der erwarteten Stelle muss ein RomFS-Header bzw. PFS0 stehen.
+/// Where exactly the layer sits (on top of the hash level as in Atmosphère/LibHac, RomFS from virtual 0, or on top of the
+/// whole section) is decided by `NCAReader.compressed(...)`, which checks both readings: the table must be valid and
+/// a RomFS header or PFS0 must be at the expected place.
 final class CompressedSection: @unchecked Sendable {
-    /// Woraus die physischen Bytes kommen
+    /// Where the physical bytes come from
     enum Under {
         case section(NCASection)
         case patched(PatchedSection)
@@ -27,7 +27,7 @@ final class CompressedSection: @unchecked Sendable {
     }
 
     let under: Under
-    /// Start der komprimierten Daten in `under` (physischer Offset 0)
+    /// Start of the compressed data in `under` (physical offset 0)
     let base: UInt64
     let size: UInt64
     private let entries: [Entry]
@@ -38,23 +38,23 @@ final class CompressedSection: @unchecked Sendable {
     init(under: Under, base: UInt64, tableOffset: UInt64, tableSize: UInt64, count: Int, fds: [Int32], file: Int) throws {
         self.under = under
         self.base = base
-        guard count > 0, tableSize > 0, tableSize < 256 * 1024 * 1024 else { throw PackageError.corruptHeader("Kompressionstabelle") }
+        guard count > 0, tableSize > 0, tableSize < 256 * 1024 * 1024 else { throw PackageError.corruptHeader("compression table") }
         let table = try Self.readUnder(under, fds: fds, file: file, at: base + tableOffset, count: Int(tableSize))
         var list: [Entry] = []
         let end = try PatchedSection.bucketEntries(table, entrySize: 0x18, count: count) { d, at in
             list.append(Entry(virtual: d.le64(at), physical: d.le64(at + 8), type: d[d.startIndex + at + 0x10],
                               physicalSize: d.le32(at + 0x14)))
         }
-        guard let first = list.first, first.virtual == 0, end > 0 else { throw PackageError.corruptHeader("Kompressionstabelle") }
+        guard let first = list.first, first.virtual == 0, end > 0 else { throw PackageError.corruptHeader("compression table") }
         for (a, b) in zip(list, list.dropFirst()) where b.virtual <= a.virtual {
-            throw PackageError.corruptHeader("Kompressionstabelle (Reihenfolge)")
+            throw PackageError.corruptHeader("compression table (order)")
         }
         for e in list {
             guard [0, 1, 3].contains(e.type) else {
                 throw PackageError.corruptHeader(L("unknown compression type \(e.type)", "unbekannter Kompressionstyp \(e.type)"))
             }
             guard e.type == 1 || e.physical + UInt64(e.physicalSize) <= tableOffset else {
-                throw PackageError.corruptHeader("Kompressionstabelle (Grenzen)")
+                throw PackageError.corruptHeader("compression table (limits)")
             }
         }
         self.entries = list
@@ -77,14 +77,14 @@ final class CompressedSection: @unchecked Sendable {
         return found
     }
 
-    /// Entpackter Inhalt eines Eintrags (der letzte wird gemerkt: Dateien werden der Reihe nach gelesen).
+    /// Unpacked content of an entry (the last one is remembered: files are read in order).
     private func block(_ i: Int, fds: [Int32], file: Int) throws -> Data {
         lock.lock()
         if cacheIndex == i { let d = cache; lock.unlock(); return d }
         lock.unlock()
         let e = entries[i]
         let length = Int((i + 1 < entries.count ? entries[i + 1].virtual : size) - e.virtual)
-        guard length <= 64 * 1024 * 1024 else { throw PackageError.corruptHeader("LZ4-Block zu groß") }
+        guard length <= 64 * 1024 * 1024 else { throw PackageError.corruptHeader("LZ4 block too large") }
         let data: Data
         do {
             let packed = try Self.readUnder(under, fds: fds, file: file, at: base + e.physical, count: Int(e.physicalSize))
@@ -118,16 +118,16 @@ final class CompressedSection: @unchecked Sendable {
             let entryEnd = i + 1 < entries.count ? entries[i + 1].virtual : size
             let inBlock = v - e.virtual
             let chunk = Int(min(UInt64(count - done), entryEnd - v))
-            guard chunk > 0 else { throw PackageError.corruptHeader("Kompressionstabelle (Lücke)") }
+            guard chunk > 0 else { throw PackageError.corruptHeader("compression table (gap)") }
             switch e.type {
-            case 0:   // unkomprimiert: direkt lesen (kann sehr groß sein, wird nicht gemerkt)
+            case 0:   // uncompressed: read directly (can be very large, is not remembered)
                 let data = try Self.readUnder(under, fds: fds, file: file, at: base + e.physical + inBlock, count: chunk)
                 data.withUnsafeBytes { out.advanced(by: done).copyMemory(from: $0.baseAddress!, byteCount: chunk) }
             case 1:
                 memset(out.advanced(by: done), 0, chunk)
             default:
                 let data = try block(i, fds: fds, file: file)
-                guard Int(inBlock) + chunk <= data.count else { throw PackageError.corruptHeader("Kompressionstabelle (Block)") }
+                guard Int(inBlock) + chunk <= data.count else { throw PackageError.corruptHeader("compression table (block)") }
                 data.withUnsafeBytes { out.advanced(by: done).copyMemory(from: $0.baseAddress! + Int(inBlock), byteCount: chunk) }
             }
             done += chunk
@@ -143,7 +143,7 @@ final class CompressedSection: @unchecked Sendable {
 }
 
 extension NCAReader {
-    /// Kompressionstabelle laut FS-Header: (Offset, Größe, Einträge) oder nil.
+    /// Compression table according to the FS header: (offset, size, entries) or nil.
     static func compressionInfo(_ fs: Data) -> (offset: UInt64, size: UInt64, count: Int)? {
         guard fs.count >= 0x1A0, fs.le64(0x180) != 0,
               String(decoding: fs.bytes(0x188, 4), as: UTF8.self) == "BKTR" else { return nil }
@@ -156,15 +156,15 @@ extension NCAReader {
         return (UInt16(fs[fs.startIndex + 0x170]) | UInt16(fs[fs.startIndex + 0x171]) << 8) != 0
     }
 
-    /// Lesart der komprimierten Schicht, deren Ergebnis an `start` mit `magic` beginnt.
-    /// region: Offset/Größe des Datenlevels (RomFS bzw. PFS0) laut Hash-Info.
-    /// Gibt (Schicht, virtueller Start des Inhalts) zurück.
+    /// The reading of the compressed layer whose result starts with `magic` at `start`.
+    /// region: offset/size of the data level (RomFS or PFS0) according to the hash info.
+    /// Returns (layer, virtual start of the content).
     static func compressed(under: CompressedSection.Under, fs: Data, region: UInt64, fds: [Int32], file: Int,
                            check: (Data) -> Bool) throws -> (CompressedSection, UInt64) {
         guard let info = compressionInfo(fs) else { throw NCAError.compressedSection }
         var lastError: Error = NCAError.compressedSection
-        // 1) über dem Datenlevel (Atmosphère/LibHac): Tabelle relativ zum Level, Inhalt ab 0
-        // 2) über der ganzen Section: Tabelle relativ zur Section, Inhalt am Level-Offset
+        // 1) on top of the data level (Atmosphère/LibHac): table relative to the level, content from 0
+        // 2) on top of the whole section: table relative to the section, content at the level offset
         for (base, start) in [(region, UInt64(0)), (UInt64(0), region)] {
             do {
                 let c = try CompressedSection(under: under, base: base, tableOffset: info.offset, tableSize: info.size,

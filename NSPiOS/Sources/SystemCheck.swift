@@ -3,8 +3,8 @@ import Darwin
 import os
 import SwiftUI
 
-/// Was die Spiele vom System bekommen. NSPiOS läuft im selben Prozess wie die Spiele (LiveContainer):
-/// es zählen LiveContainers Entitlements, und genau die prüft das hier.
+/// What the games get from the system. NSPiOS runs in the same process as the games (LiveContainer):
+/// LiveContainer's entitlements count, and those are exactly what is checked here.
 enum SystemCheck {
     @_silgen_name("SecTaskCreateFromSelf")
     private static func SecTaskCreateFromSelf(_ allocator: CFAllocator?) -> OpaquePointer?
@@ -22,7 +22,7 @@ enum SystemCheck {
     static let increasedMemory = "com.apple.developer.kernel.increased-memory-limit"
     static let extendedVA = "com.apple.developer.kernel.extended-virtual-addressing"
 
-    /// Belegter Speicher dieses Prozesses (phys_footprint) und noch verfügbarer, in MB.
+    /// Memory used by this process (phys_footprint) and memory still available, in MB.
     nonisolated static func memoryMB() -> (used: Int, available: Int) {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -32,7 +32,7 @@ enum SystemCheck {
         return ((kr == KERN_SUCCESS ? Int(info.phys_footprint) : 0) >> 20, Int(os_proc_available_memory()) >> 20)
     }
 
-    /// Speichergrenze dieses Prozesses in MB (belegt + noch verfügbar).
+    /// Memory limit of this process in MB (used + still available).
     static func memoryLimitMB() -> Int {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -43,7 +43,7 @@ enum SystemCheck {
         return (footprint + Int(os_proc_available_memory())) / (1 << 20)
     }
 
-    /// Lässt sich ein großer Adressraum reservieren (wie ihn große Spiele brauchen)? Nur reserviert, nie belegt.
+    /// Can a large address space be reserved (as large games need)? Only reserved, never used.
     static func canReserve(gigabytes: Int) -> Bool {
         let size = gigabytes << 30
         guard let p = mmap(nil, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0), p != MAP_FAILED else { return false }
@@ -52,7 +52,7 @@ enum SystemCheck {
     }
 }
 
-/// Fenster „System“ in den Einstellungen: Arbeitsspeicher und Adressraum für die Spiele.
+/// "System" window in the settings: memory and address space for the games.
 struct SystemPanel: View {
     @State private var memory = false
     @State private var limit = 0

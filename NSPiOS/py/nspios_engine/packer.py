@@ -1,15 +1,15 @@
-"""On-Device-Packer: führt nxn_pack.py (ns2ios-shell) im eingebetteten Interpreter aus.
+"""On-device packer: runs nxn_pack.py (ns2ios-shell) in the embedded interpreter.
 
-iOS erlaubt keine Unterprozesse. Der Packer startet aber seine Teilschritte als `[python, skript.py, ...]` und ruft
-spirv-cross auf. Beides wird hier umgeleitet: Python-Skripte laufen im selben Interpreter (wie ein eigener Prozess:
-eigene argv/env/cwd/Ausgabe, frisch importierte Hilfsmodule), spirv-cross läuft in NSPiOSNative.framework.
+iOS does not allow subprocesses. The packer however starts its steps as `[python, script.py, ...]` and calls
+spirv-cross. Both are redirected here: Python scripts run in the same interpreter (like a process of their own:
+own argv/env/cwd/output, freshly imported helper modules), spirv-cross runs in NSPiOSNative.framework.
 """
 import contextlib, io, json, os, runpy, signal, subprocess, sys, traceback
 from pathlib import Path
 
-# sys.executable bleibt unverändert: Python auf iOS findet seine nativen Module (Frameworks) relativ dazu.
-# Der Packer ruft `[sys.executable, skript.py, ...]` auf – genau das wird erkannt und im Interpreter ausgeführt.
-SPIRV = '/nspios/bin/spirv-cross'   # SPIRV_CROSS für die Shader-Werkzeuge (_install legt eine echte Platzhalterdatei an)
+# sys.executable stays unchanged: Python on iOS finds its native modules (frameworks) relative to it.
+# The packer calls `[sys.executable, script.py, ...]`; exactly that is recognised and run in the interpreter.
+SPIRV = '/nspios/bin/spirv-cross'   # SPIRV_CROSS for the shader tools (_install creates a real placeholder file)
 
 _installed = False
 _real_run = subprocess.run
@@ -20,14 +20,14 @@ class Packed(Exception):
 
 
 class _Exec(BaseException):
-    """os.exec* in einem eingebetteten „Prozess“: Befehl und Umgebung für den Neustart."""
+    """os.exec* in an embedded 'process': command and environment for the restart."""
     def __init__(self, argv, env):
         super().__init__(argv)
         self.argv, self.env = argv, env
 
 
 class _Result:
-    """Das, was Pool.apply_async/map_async zurückgeben, über einem Future."""
+    """What Pool.apply_async/map_async return, on top of a future."""
     def __init__(self, future, one=True):
         self._f, self._one = future, one
 
@@ -46,7 +46,7 @@ class _Result:
 
 
 class ThreadPoolAsMPPool:
-    """multiprocessing.Pool mit Threads: gleiche Aufrufe, gleiche Reihenfolge der Ergebnisse."""
+    """multiprocessing.Pool with threads: same calls, same order of the results."""
     def __init__(self, processes=None, initializer=None, initargs=(), maxtasksperchild=None, context=None):
         import concurrent.futures as cf
         self._ex = cf.ThreadPoolExecutor(max_workers=processes or int(os.environ.get('J', '4')),
@@ -104,14 +104,14 @@ class ThreadPoolAsMPPool:
         return self
 
     def __exit__(self, *exc):
-        self.terminate()   # wie multiprocessing.Pool: __exit__ beendet den Pool
+        self.terminate()   # like multiprocessing.Pool: __exit__ ends the pool
 
 
 _clonefile = None
 
 
 def _clone(src, dst):
-    """APFS clonefile(2) für eine reguläre Datei (iOS/macOS); False, wenn es nicht geht (dann wird normal kopiert)."""
+    """APFS clonefile(2) for a regular file (iOS/macOS); False if it does not work (it is then copied normally)."""
     global _clonefile
     if _clonefile is None:
         try:
@@ -141,10 +141,10 @@ def _is_romfs(src, dst):
 
 
 def _link_tree(src, dst, symlinks, dirs_exist_ok, copy_one):
-    """shutil.copytree für eine RomFS: jede Datei als harter Link, mehrere Threads.
+    """shutil.copytree for a RomFS: every file as a hard link, several threads.
 
-    copytree ging Datei für Datei durch realpath, lexists, isdir und link (rund zehn Systemaufrufe je Datei, nacheinander):
-    13 s allein für Outlast 2. Hier sagt scandir schon, was eine echte Datei ist; übrig bleibt je Datei ein link()."""
+    copytree went file by file through realpath, lexists, isdir and link (about ten system calls per file, one after another):
+    13 s for Outlast 2 alone. Here scandir already says what a real file is; one link() per file is left."""
     from concurrent.futures import ThreadPoolExecutor
     pairs, dirs, stack = [], [], [(src, dst)]
     while stack:
@@ -173,7 +173,7 @@ def _link_tree(src, dst, symlinks, dirs_exist_ok, copy_one):
         for a, t in part:
             try:
                 os.link(a, t)
-            except OSError:         # schon da, anderes Volume …: der gründliche Weg
+            except OSError:         # already there, another volume …: the thorough way
                 copy_one(a, t)
     parts = [pairs[i:i + 256] for i in range(0, len(pairs), 256)]
     if len(parts) > 1:
@@ -192,8 +192,8 @@ def _link_tree(src, dst, symlinks, dirs_exist_ok, copy_one):
 
 
 def _make_spirv_stub():
-    """Platzhalterdatei für spirv-cross: Werkzeug-Prüfungen (which, Fingerabdruck per Datei-Hash) brauchen eine echte
-    Datei. Ausgeführt wird sie nie – Aufrufe dieses Pfads leitet _run in NSPiOSNative.framework um."""
+    """Placeholder file for spirv-cross: tool checks (which, fingerprint by file hash) need a real
+    file. It is never executed; _run redirects calls of this path to NSPiOSNative.framework."""
     global SPIRV
     import tempfile
     from . import native
@@ -217,23 +217,23 @@ def _make_spirv_stub():
 
 
 def _install():
-    """Einmalig: Unterprozesse umleiten, Signale tolerant machen, Umgebung setzen."""
+    """Once: redirect subprocesses, make signals tolerant, set the environment."""
     global _installed
     if _installed:
         return
     _installed = True
     _make_spirv_stub()
     os.environ['SPIRV_CROSS'] = SPIRV
-    os.environ['DM_REWRITE_J'] = '1'       # keine fork-Worker (auf iOS nicht möglich)
-    os.environ['DMSH_PROCS'] = '0'         # dmsh_build.py: Shader in Threads statt Prozessen fertigstellen
-    os.environ['NXN_METAL_TOOLS'] = 'off'  # kein Metal-Compiler: Quellen ins Paket, das Gerät kompiliert beim 1. Start
-    os.environ['NSPIOS_ONE_LIBRARY'] = '1' # Reflexion ohne entry_u_side (keine <key>_bx, siehe scripts/patch_vendor.py)
-    # Threads für Übersetzung/spirv-cross: alle Kerne (der Übersetzer läuft jetzt parallel, siehe native.dmsh_xlate)
+    os.environ['DM_REWRITE_J'] = '1'       # no fork workers (not possible on iOS)
+    os.environ['DMSH_PROCS'] = '0'         # dmsh_build.py: finish shaders in threads instead of processes
+    os.environ['NXN_METAL_TOOLS'] = 'off'  # no Metal compiler: sources go into the package, the device compiles them on the first start
+    os.environ['NSPIOS_ONE_LIBRARY'] = '1' # reflection without entry_u_side (no <key>_bx, see scripts/patch_vendor.py)
+    # threads for translation/spirv-cross: all cores (the translator now runs in parallel, see native.dmsh_xlate)
     os.environ.setdefault('J', str(max(2, min(os.cpu_count() or 4, 8))))
-    # dmsh_build.py bekommt J = JT (nxn_pack XLATE_JOBS): früher fest 4, obwohl der Übersetzer parallel läuft – jetzt wie J
+    # dmsh_build.py gets J = JT (nxn_pack XLATE_JOBS): used to be fixed at 4 although the translator runs in parallel; now like J
     os.environ.setdefault('JT', os.environ['J'])
 
-    # Prozess-Pools (shader_split.py u. a.) → Thread-Pools: iOS startet keine Zusatzprozesse.
+    # Process pools (shader_split.py and others) → thread pools: iOS starts no extra processes.
     import concurrent.futures as cf
 
     class ThreadPoolAsProcessPool(cf.ThreadPoolExecutor):
@@ -242,19 +242,19 @@ def _install():
                              initializer=initializer, initargs=initargs)
     cf.ProcessPoolExecutor = ThreadPoolAsProcessPool
 
-    # multiprocessing.Pool (c1_guard.py, patch_nso.py) → Threads. Auch multiprocessing.pool.ThreadPool ginge nicht:
-    # es legt intern Prozess-Sperren an, und dafür fehlt _multiprocessing auf iOS.
+    # multiprocessing.Pool (c1_guard.py, patch_nso.py) → threads. multiprocessing.pool.ThreadPool would not work either:
+    # it creates process locks internally, and _multiprocessing for those is missing on iOS.
     import multiprocessing, multiprocessing.context
     from . import mp_threads
     mp_threads.install(ThreadPoolAsMPPool)
 
-    # Die Worker teilen sich (als Threads) die Dateiobjekte der Caches auf Modulebene (shader_split._PAKS …):
-    # seek+read muss pro Thread gelten, sonst lesen sie gegenseitig falsche Blöcke (shared_files.py)
+    # The workers share (as threads) the file objects of the module-level caches (shader_split._PAKS …):
+    # seek+read must apply per thread, otherwise they read each other's wrong blocks (shared_files.py)
     from . import shared_files
     shared_files.install()
 
-    # os.execv*/execve: ein Skript, das sich selbst neu startet (patch_nso.py bei großem Code), würde NSPiOS ersetzen.
-    # Stattdessen bricht der „Prozess“ ab und _run_python führt den neuen Befehl im Interpreter aus.
+    # os.execv*/execve: a script that restarts itself (patch_nso.py with large code) would replace NSPiOS.
+    # Instead the 'process' stops and _run_python runs the new command in the interpreter.
     def exec_instead(path, argv, env=None):
         raise _Exec(list(argv), dict(env) if env is not None else None)
     for name in ('execv', 'execve', 'execvp', 'execvpe'):
@@ -265,12 +265,12 @@ def _install():
     def tolerant_signal(sig, handler):
         try:
             return real_signal(sig, handler)
-        except ValueError:                  # nicht im Haupt-Thread: Signale gibt es hier ohnehin nicht
+        except ValueError:                  # not in the main thread: there are no signals here anyway
             return None
     signal.signal = tolerant_signal
 
-    # RomFS-Dateien hart verlinken statt kopieren: der Packer kopiert eine entpackte RomFS sonst komplett in die App
-    # (Gigabytes doppelt). Nur Dateien unter .../romfs/, die nichts danach an Ort und Stelle ändert.
+    # Hard-link RomFS files instead of copying: the packer otherwise copies an unpacked RomFS completely into the app
+    # (gigabytes twice). Only files under .../romfs/, which nothing changes in place afterwards.
     import shutil
     real_copy2 = shutil.copy2
 
@@ -286,7 +286,7 @@ def _install():
                 return target
             except OSError:
                 pass
-        # Sonst: APFS-Klon (sofort, kein doppelter Speicher, Kopie-bei-Änderung – also sicher für alles)
+        # Otherwise: APFS clone (instant, no storage used twice, copy on change, so safe for everything)
         target = os.path.join(dst, os.path.basename(s)) if os.path.isdir(dst) else os.fspath(dst)
         if _clone(s, target):
             try:
@@ -305,7 +305,7 @@ def _install():
         return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
     shutil.copyfile = clone_copyfile
 
-    # copytree bindet copy2 schon als Standardwert beim Definieren – dort ebenfalls umleiten
+    # copytree already binds copy2 as a default value when it is defined, so redirect it there too
     real_copytree = shutil.copytree
 
     def copytree(src, dst, symlinks=False, ignore=None, copy_function=None,
@@ -317,7 +317,7 @@ def _install():
         return real_copytree(src, dst, symlinks, ignore, copy_function, ignore_dangling_symlinks, dirs_exist_ok)
     shutil.copytree = copytree
 
-    # spirv-cross ist kein Programm im PATH, sondern läuft im Prozess: die Suche des Packers darauf umlenken
+    # spirv-cross is not a program in the PATH but runs inside the process: point the packer's search to it
     real_which = shutil.which
 
     def which(cmd, mode=os.F_OK | os.X_OK, path=None):
@@ -333,8 +333,8 @@ def _install():
 
     subprocess.Popen = _InProcessPopen
 
-    # concurrent.futures.process lässt sich ohne _multiprocessing nicht laden; Skripte fangen aber
-    # cf.process.BrokenProcessPool (dmsh_build.py). Ein kleines Ersatzmodul mit diesem Namen genügt.
+    # concurrent.futures.process cannot be loaded without _multiprocessing, but scripts catch
+    # cf.process.BrokenProcessPool (dmsh_build.py). A small replacement module with that name is enough.
     import types
     proc_mod = types.ModuleType('concurrent.futures.process')
     proc_mod.BrokenProcessPool = type('BrokenProcessPool', (cf.BrokenExecutor,), {})
@@ -344,11 +344,11 @@ def _install():
 
 
 class _InProcessPopen:
-    """subprocess.Popen ohne Prozess: der Befehl läuft beim ersten communicate()/wait()/Lesen über _run
-    (Python-Skripte im Interpreter, spirv-cross und dmsh_xlate nativ, kleine Unix-Befehle nachgebildet)."""
+    """subprocess.Popen without a process: the command runs through _run at the first communicate()/wait()/read
+    (Python scripts in the interpreter, spirv-cross and dmsh_xlate natively, small Unix commands re-created)."""
 
     def __new__(cls, args, *a, **k):
-        # gamedec (der Oodle-Decoder des Spiels): läuft nativ im Prozess und beantwortet Anfragen fortlaufend
+        # gamedec (the game's Oodle decoder): runs natively inside the process and answers requests continuously
         if argv_ok(args) and os.path.basename(_argv(args)[0]).lower() in ('gamedec', 'gamedec.exe'):
             from . import gamedec
             return gamedec.Popen(args, *a, **k)
@@ -366,7 +366,7 @@ class _InProcessPopen:
         self.pid = os.getpid()
         self._out = self._err = None
         self._input = b'' if not self._text else ''
-        # stdin=PIPE: was geschrieben wird, geht beim Ausführen als input hinein
+        # stdin=PIPE: what is written goes in as input when it runs
         self.stdin = self._Writer(self) if stdin == subprocess.PIPE else None
         if not argv_ok(args):
             raise FileNotFoundError('NSPiOS: empty command')
@@ -504,7 +504,7 @@ def _run(cmd, *args, stdin=None, input=None, stdout=None, stderr=None, capture_o
 
 
 def _deliver(data, target, console, stdout_target):
-    """Ausgabe eines eingebauten Befehls dorthin, wohin ein echter Prozess sie geschrieben hätte. → was in PIPE bleibt."""
+    """Output of a built-in command to where a real process would have written it. → what stays in PIPE."""
     if not data or target == subprocess.PIPE:
         return data
     if target == subprocess.STDOUT:
@@ -526,7 +526,7 @@ def _deliver(data, target, console, stdout_target):
 
 
 def _builtin_tool(base, argv, input, cwd):
-    """Kleine Unix-Befehle, die der Packer aufruft, im Prozess nachgebildet. → (rc, stdout, stderr) oder None."""
+    """Small Unix commands the packer calls, re-created inside the process. → (rc, stdout, stderr) or None."""
     import shutil
     here = lambda p: p if os.path.isabs(p) or not cwd else os.path.join(cwd, p)
     opts = [a for a in argv[1:] if a.startswith('-')]
@@ -550,7 +550,7 @@ def _builtin_tool(base, argv, input, cwd):
                 return 0, b'', ''
             if to_stdout or not args:
                 return 0, res, ''
-            for a in args:                                # Datei -> Datei.zst / Datei.zst -> Datei
+            for a in args:                                # file -> file.zst / file.zst -> file
                 src = open(here(a), 'rb').read()
                 dst = (a[:-4] if a.endswith('.zst') else a + '.out') if decomp else a + '.zst'
                 with open(here(dst), 'wb') as f:
@@ -576,7 +576,7 @@ def _builtin_tool(base, argv, input, cwd):
         except OSError as e:
             return 1, '', 'cp: %s\n' % e
     if base == 'xattr':
-        return 1, '', 'xattr: no such xattr\n'            # iOS-Dateien tragen keine Packer-Attribute
+        return 1, '', 'xattr: no such xattr\n'            # iOS files carry no packer attributes
     if base == 'sysctl':
         name = args[0] if args else ''
         val = {'hw.optional.arm64': '1', 'hw.ncpu': str(os.cpu_count() or 4), 'hw.logicalcpu': str(os.cpu_count() or 4),
@@ -618,11 +618,11 @@ _MAIN_GUARD = "\nif __name__ == '__main__':\n    main()"
 
 
 def _folder_identity(original):
-    """romfs_index_identity für RomFS-Ordner (Dump-Route).
+    """romfs_index_identity for RomFS folders (dump route).
 
-    Upstream liest dafür nur RomFS-Images ("[Errno 21] Is a directory") und behält dann weder die Shader-Aufteilung noch
-    die übersetzte Shader-Bibliothek – jeder Build fing von vorn an. Für einen Ordner ist die Identität dasselbe wie der
-    Index eines Images: alle Dateinamen mit ihren Größen (nicht der Inhalt, nicht die Zeiten)."""
+    Upstream only reads RomFS images for it ('[Errno 21] Is a directory') and then keeps neither the shader split nor
+    the translated shader library, so every build started from scratch. For a folder the identity is the same as the
+    index of an image: all file names with their sizes (not the content, not the times)."""
     import hashlib
     memo = {}
 
@@ -649,11 +649,11 @@ def _folder_identity(original):
 
 
 def _patch_romfs_image(tools_dir):
-    """romfs_image.pack prüft nach dem Packen, ob sich die Quelle geändert hat (Inode, Größe, mtime, ctime je Datei).
+    """romfs_image.pack checks after packing whether the source has changed (inode, size, mtime, ctime per file).
 
-    Auf iOS ändert sich die ctime frisch kopierter Dateien (DLC unter aoc/) auch ohne Schreibzugriff – der Build brach mit
-    "RomFS changed while packing" ab. Inhalt und Größe zählen weiter (Inode, Größe, mtime), ctime nicht; ändert sich
-    trotzdem etwas, wird einmal neu gepackt und im Log steht, welche Datei es war."""
+    On iOS the ctime of freshly copied files (DLC under aoc/) changes even without write access, and the build stopped with
+    'RomFS changed while packing'. Content and size still count (inode, size, mtime), ctime does not; if something
+    changes anyway, it is packed again once and the log says which file it was."""
     sys.path.insert(0, tools_dir)
     try:
         import romfs_image as ri
@@ -694,7 +694,7 @@ def _patch_romfs_image(tools_dir):
 
 
 def _run_nxn_pack(script):
-    """nxn_pack.py als __main__ ausführen, aber vor main() die Ordner-Identität einhängen. False: wie bisher starten."""
+    """Run nxn_pack.py as __main__, but hook in the folder identity before main(). False: start as before."""
     import types
     try:
         src = Path(script).read_text(encoding='utf-8')
@@ -720,9 +720,9 @@ def _run_nxn_pack(script):
     return True
 
 
-# Unreal-Spiele mit Shadern direkt in den Paks (ue_legacy, z. B. Stray): step_ue_shaders sucht nur Shader-Archive
-# (.ushaderbytecode) und brach ohne eines ab – dabei holt shader_split.py diese Shader selbst heraus (ue_legacy_jobs,
-# mit dem Decoder des Spiels über gamedec). Ohne Archiv, aber mit Inline-Shadern, geht es deshalb weiter.
+# Unreal games with shaders directly in the paks (ue_legacy, e.g. Stray): step_ue_shaders only looks for shader archives
+# (.ushaderbytecode) and stopped without one, although shader_split.py extracts these shaders itself (ue_legacy_jobs,
+# with the game's decoder through gamedec). Without an archive but with inline shaders it therefore continues.
 _UE_INLINE_OLD = """        if not listing:
             die('%s: the RomFS has Unreal paks, but none of them holds a shader code archive"""
 _UE_INLINE_NEW = """        if not listing and uepak.unreal_paks(str(src), inline=True, mains=[str(game)]):
@@ -732,11 +732,11 @@ _UE_INLINE_NEW = """        if not listing and uepak.unreal_paks(str(src), inlin
             die('%s: the RomFS has Unreal paks, but none of them holds a shader code archive"""
 
 
-# NRO-Module (nn::ro): Spiele laden Teile ihres Codes zur Laufzeit (Outlast: PhysX-Cooking/-Extensions). nxn_pack.py
-# sammelt sie nicht ein – der Host meldet dann „no rewritten NRO … not in the patched modules' nro.tsv“ und das Spiel
-# stürzt ab. Wie build_ipa_from_nsp.py (collect_nros + rewrite): nro_collect.py findet sie über die SHA-256 der NRRs,
-# patch_nso.py schreibt sie um, nro.tsv liegt bei den Modulen. In die App kommen sie nur mit der eigenen Shell
-# (Spiele ohne Profil): nur deren Lader kennt die gepackten NRO-Abschnitte im Guest.framework (ShellPatches).
+# NRO modules (nn::ro): games load parts of their code at run time (Outlast: PhysX cooking/extensions). nxn_pack.py
+# does not collect them; the host then reports "no rewritten NRO … not in the patched modules' nro.tsv" and the game
+# crashes. Like build_ipa_from_nsp.py (collect_nros + rewrite): nro_collect.py finds them by the SHA-256 of the NRRs,
+# patch_nso.py rewrites them, nro.tsv lies next to the modules. They only get into the app with our own shell
+# (games without a profile): only its loader knows the packed NRO sections in Guest.framework (ShellPatches).
 def _nro_hooks(mod):
     import shutil
     for name in ('step_rewrite', 'step_guest', 'step_assemble', 'romfs_source', 'run', 'say', 'warn', 'TOOLS', 'PY'):
@@ -755,13 +755,13 @@ def _nro_hooks(mod):
         out = Path(out)
         if not force and ((out / 'nro-none.v2').is_file() or ((out / 'nro.tsv').is_file() and nros_complete(out))):
             return
-        # Dump-Ordner heißen exefs/romfs (klein; DumpVersion), Auszüge ExeFS/RomFS bzw. RomFS.img: iOS unterscheidet Groß/klein
+        # Dump folders are called exefs/romfs (lower case; DumpVersion), extracts ExeFS/RomFS or RomFS.img: iOS is case-sensitive
         parent = Path(exe_dir).parent
         romfs = next((c for c in (parent / 'RomFS.img', parent / 'RomFS', parent / 'romfs') if c.exists()), None)
         if romfs is None:
             mod.warn('NRO modules: no RomFS beside %s' % exe_dir)
             return
-        try:   # romfs.py liest ein RomFS-Abbild wie einen Ordner (wie in nro_collect.py)
+        try:   # romfs.py reads a RomFS image like a folder (as in nro_collect.py)
             sys.path.insert(0, str(mod.TOOLS))
             import romfs as rfs
             has_nrr = any(f.endswith('.nrr') for _, _, fs in rfs.os.walk(str(romfs)) for f in fs)
@@ -777,7 +777,7 @@ def _nro_hooks(mod):
         try:
             mod.run([mod.PY, mod.TOOLS / 'nro_collect.py', romfs, tmp, '--missing-ok'],
                     log=Path(work) / 'logs' / 'nro_collect.log', what='looking for NRO modules (nn::ro)')
-        except BaseException as e:   # kein NRR im Spiel (der Normalfall) oder Fehler: ohne NROs weiter
+        except BaseException as e:   # no NRR in the game (the normal case) or an error: continue without NROs
             if isinstance(e, KeyboardInterrupt): raise
             try: text = (Path(work) / 'logs' / 'nro_collect.log').read_text(errors='replace')
             except OSError: text = ''
@@ -830,23 +830,23 @@ def _nro_hooks(mod):
         def step_shaders(*a, **k):
             pkg, tb, diff = orig_shaders(*a, **k)
             cap = os.environ.get('NSPIOS_NVN_CAPTURE')
-            try:   # Spiel ohne Profil, und die Aufteilung fand in den Dateien nichts: nachsehen, wo die Shader stecken
-                if _file_shader_rows(Path(tb)) == 0 and not (cap and (Path(cap) / 'reading.txt').is_file()):   # Lesart steht fest: nicht noch einmal GB lesen
+            try:   # Game without a profile, and the split found nothing in the files: look where the shaders are
+                if _file_shader_rows(Path(tb)) == 0 and not (cap and (Path(cap) / 'reading.txt').is_file()):   # the reading is known: do not read gigabytes again
                     dirs, versions, work = a[0], a[1], Path(a[4])
                     for line in shader_probe([mod.romfs_source(dirs[v]) for v in versions], Path(cap) if cap else None,
                                              work / 'shader_probe.txt', work / 'logs' / 'shader_split.log', mod.TOOLS):
                         mod.say(line)
             except Exception as e:
                 mod.warn('shader probe failed (%s)' % e)
-            try:   # Oodle-UE3 (Outlast 2): die Suche sah Pakete, die nur die Shell entpackt -> merken (NSPiOS setzt dann
-                   # DM_OODLE_UE3, auch wenn hier schon offen liegende Shader gelesen wurden)
+            try:   # Oodle UE3 (Outlast 2): the search saw packages only the shell unpacks -> remember it (NSPiOS then sets
+                   # DM_OODLE_UE3 even if open shaders were already read here)
                 probe = Path(a[4]) / 'shader_probe.txt'
                 if cap and probe.is_file() and 'DM_OODLE_UE3' in probe.read_text(encoding='utf-8', errors='replace'):
                     m = Path(cap) / 'oodle_packages.txt'
                     if not m.is_file(): Path(cap).mkdir(parents=True, exist_ok=True); m.write_text('shell\n')
             except Exception as e:
                 mod.warn('Oodle marker not written (%s)' % e)
-            try:   # offen liegende Shader (globaler UE3-Shader-Cache), die die Aufteilung nicht übernahm
+            try:   # open shaders (global UE3 shader cache) that the split did not take over
                 if _file_shader_rows(Path(tb)) == 0:
                     dirs, versions, work = a[0], a[1], Path(a[4])
                     if not cap:
@@ -869,12 +869,12 @@ def _nro_hooks(mod):
         orig_translate = mod.step_translate
 
         def step_translate(pkg, work, xlate, iosout, *a, **k):
-            try:   # die Tabellen gibt es nirgends: einmal voll übersetzen (der Cache je Shader macht das schnell)
+            try:   # the tables exist nowhere: translate everything once (the cache per shader makes that fast)
                 tid = a[0] if a else k.get('tid'); root = os.environ.get('NXN_SHADER_CACHE')
                 prof, store = Path(work) / 'profile' / str(tid), Path(root or '.') / str(tid) / 'tables'
                 if root and tid and prof.is_dir() and not (prof / 'c1_full.tsv').is_file() and not (store / 'c1_full.tsv').is_file() \
                         and not (store / 'forced.txt').is_file():
-                    store.mkdir(parents=True, exist_ok=True); (store / 'forced.txt').write_text('once\n')   # nur einmal
+                    store.mkdir(parents=True, exist_ok=True); (store / 'forced.txt').write_text('once\n')   # only once
                     if len(a) >= 2: a = (a[0], True) + tuple(a[2:])
                     else: k['force'] = True
                     mod.say('c1_full.tsv / cb_extent.tsv missing: translating in full once so they are written')
@@ -893,27 +893,27 @@ def _nro_hooks(mod):
         if 'shader_cache_key' in mod.__dict__:
             orig_key = mod.shader_cache_key
 
-            # Der Bibliotheks-Cache hängt nur an Kette + RomFS: mit neuen aufgenommenen Shadern käme sonst die alte,
-            # kleinere Bibliothek zurück. Die aufgenommenen Schlüssel gehören deshalb mit in den Schlüssel.
+            # The library cache only depends on chain + RomFS: with newly captured shaders the old, smaller library
+            # would come back. The captured keys are therefore part of the key.
             def shader_cache_key(tid, chain, identity):
                 return orig_key(tid, chain, (str(identity) + ' nvncap:' + cap_id[0]) if identity and cap_id[0] else identity)
             mod.shader_cache_key = shader_cache_key
 
 
-# Shader, die das Spiel beim Laufen benutzt und die die Aufteilung nicht fand (Outlast: UE3-Pakete, 0 Shader):
-# die Shell speichert sie mit DM_NVN_SHDUMP als <key>.ctl (Steuerteil) und <key>.code (Codebereich), NSPiOS sichert sie
-# und gibt den Ordner beim Neubau mit. Hier werden sie wie shader_split.py write_packages als Datensätze ins Paket
-# geschrieben (BTCDBTCD, Schlüssel +0x08, Längen +0x28/+0x2c, Kopf 0x38, Code, Steuerteil – wie dmsh_live.py) und
-# bekommen Zeilen in shader_map.tsv; der Übersetzer findet einen Datensatz über seinen Schlüssel.
+# Shaders the game uses while running and the split did not find (Outlast: UE3 packages, 0 shaders):
+# the shell saves them with DM_NVN_SHDUMP as <key>.ctl (control part) and <key>.code (code area), NSPiOS keeps them
+# and passes the folder on when rebuilding. Here they are written into the package as records like shader_split.py
+# write_packages does (BTCDBTCD, key +0x08, lengths +0x28/+0x2c, header 0x38, code, control part, as in dmsh_live.py)
+# and get lines in shader_map.tsv; the translator finds a record by its key.
 _CAP_SRC = '/nvn_capture/'
 _CTL_MAGIC = b'\x34\x12\x76\x98'
 _STAGES = {0: ('vs', 'vertex'), 1: ('vs', 'vertex'), 2: ('hs', 'hull'), 3: ('ds', 'domain'), 4: ('gs', 'geometry'), 5: ('ps', 'pixel')}
 
 
 def _keep_tables(work, tid, mod):
-    """c1_full.tsv / cb_extent.tsv schreibt nur ein voller Übersetzungslauf ins Profil; kommt die Bibliothek aus dem Cache,
-    fehlen sie, und das Telefon gibt jedem c1 eigene 64 KiB und kopiert Uniform-Blöcke ganz. Darum neben dem Bibliotheks-
-    Cache aufheben und bei einem Treffer zurücklegen (die Shell prüft ihre Kopfzeile gegen den Stempel der Bibliothek)."""
+    """Only a full translation run writes c1_full.tsv / cb_extent.tsv into the profile; if the library comes from the cache,
+    they are missing, and the phone gives every c1 64 KiB of its own and copies uniform blocks whole. So keep them next to
+    the library cache and put them back on a hit (the shell checks their header line against the library's stamp)."""
     import shutil
     root = os.environ.get('NXN_SHADER_CACHE')
     if not root or not tid: return
@@ -937,8 +937,8 @@ def _file_shader_rows(tb):
 
 _UE3_TAG = b'\xc1\x83\x2a\x9e'
 _GFX_MAGIC, _CS_MAGIC = b'\x78\x56\x34\x12', b'\x79\x56\x34\x12'
-_PROBE_FULL = 256 << 20     # Dateien bis zu dieser Größe werden ganz gelesen und nach aufgenommenen Shadern durchsucht
-_PROBE_BUDGET = 6 << 30     # so viel liest die Suche höchstens
+_PROBE_FULL = 256 << 20     # files up to this size are read whole and searched for captured shaders
+_PROBE_BUDGET = 6 << 30     # the search reads at most this much
 
 
 def _block_kind(blk, c, u):
@@ -946,11 +946,11 @@ def _block_kind(blk, c, u):
     if len(blk) >= 2 and blk[0] & 0x0f == 8 and blk[0] >> 4 <= 7 and int.from_bytes(blk[:2], 'big') % 31 == 0: return 'zlib'
     if len(blk) >= 2 and blk[0] in (0x8c, 0xcc, 0x0c, 0x4c): return 'oodle'
     if blk[:3] == b'\x28\xb5\x2f' or blk[:4] == b'\x28\xb5\x2f\xfd': return 'zstd'
-    return 'oodle/other'   # Oodle-Blöcke beginnen mit wechselnden Bytes; die Shell entpackt sie beim ersten Start (DM_OODLE_UE3)
+    return 'oodle/other'   # Oodle blocks begin with changing bytes; the shell unpacks them on the first start (DM_OODLE_UE3)
 
 
 def _ue3_decode(d, budget):
-    """Ein UE3-Paket mit komprimierten Chunks: (Art der Blöcke, entpackter Inhalt oder None). Nur zlib/gespeichert wird hier entpackt."""
+    """A UE3 package with compressed chunks: (kind of blocks, unpacked content or None). Only zlib/stored is unpacked here."""
     import struct, zlib
     i = d.find(_UE3_TAG, 4)
     if i < 0: return 'not compressed', d
@@ -978,16 +978,16 @@ def _ue3_decode(d, budget):
 
 
 def _code_for(d, c, ncode):
-    """Wo der Codebereich (Länge ncode, Magie 78563412/79563412) zum Steuerteil bei c liegt: direkt davor, davor mit
-    etwas Füllung/Kopf dazwischen, oder dahinter (Steuerteil zuerst). → Anfang oder -1 (-2: liegt außerhalb von d)."""
+    """Where the code area (length ncode, magic 78563412/79563412) for the control part at c is: directly before it, before it
+    with some padding/header in between, or behind it (control part first). → start or -1 (-2: lies outside d)."""
     a = c - ncode
     if a >= 0 and d[a:a + 4] in (_GFX_MAGIC, _CS_MAGIC): return a
-    # davor, mit bis zu 0x400 Bytes zwischen Code und Steuerteil
+    # before it, with up to 0x400 bytes between code and control part
     lo = max(0, c - ncode - 0x400)
     for mg in (_GFX_MAGIC, _CS_MAGIC):
         k = d.rfind(mg, lo, max(lo, c - ncode + 4))
         if k >= 0 and k + ncode <= c: return k
-    # dahinter: der nächste Codebereich nach dem Steuerteil, ohne einen anderen Steuerteil dazwischen
+    # behind it: the next code area after the control part, without another control part in between
     end = min(len(d), c + 0x2000)
     nxt = d.find(_CTL_MAGIC, c + 4, end)
     lim = nxt if nxt >= 0 else end
@@ -1001,8 +1001,8 @@ def _code_for(d, c, ncode):
 
 
 def _raw_records(d, start=0, final=True, why=None):
-    """NVN-Shader (Steuerteil + Codebereich) in entpackten UE3-Daten ab start. → (Liste [(Steuerteil, Code)], weiter ab).
-    Nicht final: ein Steuerteil, dessen Code noch nicht ganz da ist, wartet auf die nächsten Blöcke."""
+    """NVN shaders (control part + code area) in unpacked UE3 data from start. → (list [(control part, code)], continue from).
+    Not final: a control part whose code is not completely there yet waits for the next blocks."""
     import struct
     out, c = [], d.find(_CTL_MAGIC, start)
     while c >= 0:
@@ -1023,8 +1023,8 @@ def _raw_records(d, start=0, final=True, why=None):
 
 
 def _lz4_prefix(d, p, limit):
-    """Ein LZ4-Block ab p, ohne bekanntes Ende: entpackt, bis limit Bytes da sind oder der Strom keinen Sinn mehr ergibt.
-    → (Bytes, sauber bis limit gekommen)"""
+    """One LZ4 block from p without a known end: unpacks until limit bytes are there or the stream makes no more sense.
+    → (bytes, reached limit cleanly)"""
     out, n = bytearray(), len(d)
     try:
         while len(out) < limit:
@@ -1057,9 +1057,9 @@ def _lz4_prefix(d, p, limit):
 
 
 def _lz4_shader_records(d, start=0, final=True):
-    """Shader, deren Code und Steuerteil zusammen ein eigener LZ4-Strom sind (Outlast: das Steuerbyte steht direkt vor
-    der Code-Magie, die als Literal beginnt). Ein Fund zählt nur, wenn im Entpackten ein Steuerteil steht, dessen
-    Code-Länge (+0x704) genau bis zu ihm reicht. → ([(Steuerteil, Code)], weiter ab)"""
+    """Shaders whose code and control part together are an LZ4 stream of their own (Outlast: the control byte is directly
+    before the code magic, which starts as a literal). A find only counts if the unpacked data contains a control part
+    whose code length (+0x704) reaches exactly up to it. → ([(control part, code)], continue from)"""
     import struct
     out = []
     for mg in (_GFX_MAGIC, _CS_MAGIC):
@@ -1080,7 +1080,7 @@ def _lz4_shader_records(d, start=0, final=True):
                     if hit is not None:
                         own = struct.unpack_from('<I', body, hit + 0x20)[0]
                         nctl = own if 0x760 <= own < 0x880 else 0x880
-                        if hit + nctl > len(body) and clean: continue   # Steuerteil noch nicht ganz: weiter entpacken
+                        if hit + nctl > len(body) and clean: continue   # control part not complete yet: keep unpacking
                         if hit + nctl <= len(body): out.append((bytes(body[hit:hit + nctl]), bytes(body[:hit])))
                         break
                     if not clean: break
@@ -1093,9 +1093,9 @@ def _lz4_shader_records(d, start=0, final=True):
 
 _DNBC_RE = None
 def _dnbc_records(d, start=0, final=True):
-    """UE3-Shader als eigene kleine LZ4-Blöcke (wie upstream shader_split.py ue3_dnbc_shaders): u32 entpackt, u32 gepackt,
-    dann ein LZ4-Block, der mit dem Literal „DNBC“ beginnt; entpackt je Programm {"DNBC", u32 1, u32 Code-Länge, Code-Anfang,
-    Steuerteil-Länge, Steuerteil-Anfang, Reflexion-Länge, Reflexion-Anfang}, dann die drei Teile. → ([(Steuerteil, Code)], weiter ab)"""
+    """UE3 shaders as small LZ4 blocks of their own (like upstream shader_split.py ue3_dnbc_shaders): u32 unpacked, u32 packed,
+    then an LZ4 block starting with the literal 'DNBC'; unpacked per program {"DNBC", u32 1, u32 code length, code start,
+    control length, control start, reflection length, reflection start}, then the three parts. → ([(control part, code)], continue from)"""
     import re, struct
     global _DNBC_RE
     if _DNBC_RE is None: _DNBC_RE = re.compile(b'[\x40-\xef]DNBC')
@@ -1128,15 +1128,15 @@ def _dnbc_records(d, start=0, final=True):
 
 
 def _ue3_stream(f, size):
-    """Die entpackten Stücke eines UE3-Pakets mit LZ4-, zlib- oder ungepackten Chunks, der Reihe nach.
-    Wirft ValueError bei einem Block, den keins davon entpackt (Oodle: das macht die Shell)."""
+    """The unpacked pieces of a UE3 package with LZ4, zlib or unpacked chunks, in order.
+    Raises ValueError for a block none of them unpacks (Oodle: the shell does that)."""
     import struct, zlib
     try: import lz4.block as lz4b
     except Exception: lz4b = None
     head = f.read(min(size, 1 << 20))
     i = head.find(_UE3_TAG, 4)
 
-    def plain():   # ungepackt (Engine.xxx, Startup.xxx): die Datei selbst, in Stücken
+    def plain():   # unpacked (Engine.xxx, Startup.xxx): the file itself, in pieces
         f.seek(0)
         while True:
             piece = f.read(32 << 20)
@@ -1182,15 +1182,15 @@ def _map_keys(work):
 
 
 def _stale_library(work, iosout, mod):
-    """nxn_pack hält die Übersetzung für erledigt, sobald b-<Kette>.img im Arbeitsordner liegt – auch wenn die Shader-Tabelle
-    inzwischen neue Shader nennt (Outlast 2: „already there“, 28 ohne Bibliothek, Bau abgebrochen). Fehlen der Bibliothek
-    Schlüssel, die nicht schon einmal unübersetzbar waren, kommt sie weg: dann Cache-Suche oder Übersetzen wie sonst."""
-    # nxn_pack prüft „erledigt“ an work/shader/cache/b-<Kette>.img, das Paket nimmt build/ios/dmsh_b/b-<Kette>.img:
-    # beide müssen weg, sonst „already there“ und danach „no shader library“ (Outlast 2, b157)
+    """nxn_pack considers the translation done as soon as b-<chain>.img is in the work folder, even if the shader table
+    names new shaders by now (Outlast 2: 'already there', 28 without a library, build stopped). If the library lacks
+    keys that were not already untranslatable once, it is removed: then cache search or translation as usual."""
+    # nxn_pack checks 'done' at work/shader/cache/b-<chain>.img, the package takes build/ios/dmsh_b/b-<chain>.img:
+    # both have to go, otherwise 'already there' and then 'no shader library' (Outlast 2, b157)
     dirs = [iosout, work / 'shader' / 'cache']
     imgs = sorted((p for d in dirs if d.is_dir() for p in d.glob('b-*.img')), key=lambda p: p.stat().st_mtime)
     if not imgs: return
-    # geprüft wird die Bibliothek, die ins Paket geht (build/ios); nur ohne sie die im Shader-Cache
+    # the library that goes into the package (build/ios) is checked; only without it the one in the shader cache
     ship = [p for p in imgs if p.parent == iosout]
     have, slice_only = mod.library_presence((ship or imgs)[-1])
     bad_f = work / 'nspios_untranslated.txt'
@@ -1202,13 +1202,13 @@ def _stale_library(work, iosout, mod):
 
 
 def _drop_untranslated(work, iosout, mod):
-    """Shader aus den Spieldateien (rescue_raw_shaders, in static_keys.txt), die der Übersetzer nicht übersetzte:
-    aus der Shader-Tabelle nehmen, statt den ganzen Bau scheitern zu lassen, und im Log sagen, warum."""
+    """Shaders from the game files (rescue_raw_shaders, in static_keys.txt) that the translator did not translate:
+    take them out of the shader table instead of letting the whole build fail, and say why in the log."""
     cap = os.environ.get('NSPIOS_NVN_CAPTURE')
     sk = Path(cap) / 'static_keys.txt' if cap else None
     static = set(sk.read_text().split()) if sk is not None and sk.is_file() else set()
-    # Auch aufgenommene Shader (/nvn_capture/): der UE3-Scan der Shell rät bei Outlast 2 die Lage des Codebereichs, ein
-    # falsch geratenes Paar übersetzt nicht – das darf nicht den ganzen Bau abbrechen (15 von 9238, „have no library“)
+    # Captured shaders too (/nvn_capture/): with Outlast 2 the shell's UE3 scan guesses where the code area is, and a
+    # wrongly guessed pair does not translate; that must not stop the whole build (15 of 9238, "have no library")
     capd = set()
     for m in [m for m in work.rglob('shader_map.tsv') if 'cache' not in m.parts]:
         for l in m.read_text(encoding='utf-8', errors='replace').splitlines():
@@ -1231,7 +1231,7 @@ def _drop_untranslated(work, iosout, mod):
             keep.append(l)
         if len(keep) != len(lines): m.write_text(''.join(keep), encoding='utf-8')
     if not gone: return
-    try:   # beim nächsten Bau kein Grund, die Bibliothek ihretwegen neu zu machen (_stale_library)
+    try:   # no reason to redo the library because of them in the next build (_stale_library)
         bad_f = work / 'nspios_untranslated.txt'
         old = set(bad_f.read_text().split()) if bad_f.is_file() else set()
         bad_f.write_text(''.join(k + '\n' for k in sorted(old | gone)))
@@ -1250,10 +1250,10 @@ def _drop_untranslated(work, iosout, mod):
 
 
 def _calibrate(samples):
-    """Aus beim Spielen aufgenommenen Shadern, die in den Dateien gefunden wurden: wie aus dem gespeicherten Steuerteil
-    der echte wird. Je 4-Byte-Wort des echten Steuerteils: fester Wert, Länge des Codes, oder aus der Datei an einer
-    festen Stelle hinter dem Steuerteil-Anfang. Gilt nur, wenn es alle Beispiele genau wiederherstellt.
-    → (Regel als dict, Logzeile) oder (None, Logzeile)"""
+    """From shaders captured while playing that were found in the files: how the stored control part becomes
+    the real one. Per 4-byte word of the real control part: a fixed value, the length of the code, or taken from the file at
+    a fixed place behind the start of the control part. Only valid if it restores all examples exactly.
+    → (rule as a dict, log line) or (None, log line)"""
     if len(samples) < 3: return None, 'layout: only %d captured shaders found in the files, too few to learn the stored form' % len(samples)
     n = min(len(c) for c, _, _, _ in samples)
     if any(len(c) != n for c, _, _, _ in samples): return None, 'layout: captured control sections differ in length'
@@ -1295,7 +1295,7 @@ def _rebuild_ctl(lay, w, ncode):
 
 
 def _learned_records(d, lay, start=0, final=True):
-    """Shader nach der gelernten Form: Codebereich (Magie), dann gap Bytes, dann der gespeicherte Steuerteil."""
+    """Shaders in the learned form: code area (magic), then gap bytes, then the stored control part."""
     out, c = [], d.find(_CTL_MAGIC, start)
     while c >= 0:
         if c + lay['span'] > len(d):
@@ -1313,9 +1313,9 @@ def _learned_records(d, lay, start=0, final=True):
 
 
 class _LayoutStudy:
-    """Wie liegen die beim Spielen aufgenommenen Shader in den Spieldateien? Sucht deren Codebereiche (an Bytes
-    0x80..0x88 erkannt) und vergleicht die Umgebung mit Steuerteil und Code aus dem Speicher: für ein Spiel, dessen
-    Dateien die Shader anders ablegen als das Spiel sie an NVN gibt (Outlast: Steuerteile nur ~0x240 Bytes)."""
+    """How are the shaders captured while playing stored in the game files? Looks for their code areas (recognised by bytes
+    0x80..0x88) and compares the surroundings with control part and code from memory: for a game whose
+    files store the shaders differently from how the game passes them to NVN (Outlast: control parts of only ~0x240 bytes)."""
     def __init__(self, cap, static, skip=False):
         self.need, self.seen, self.lines, self.total, self.samples = {}, set(), [], 0, []
         for cp in ([] if skip else sorted(cap.glob('*.code'))):
@@ -1340,7 +1340,7 @@ class _LayoutStudy:
         if c >= 0 and len(self.samples) < 64 and bytes(d[a:a + len(code)]) == code:
             w = bytes(d[c:c + 0x1000])
             cut = [k for k in (w.find(_CTL_MAGIC, 4), w.find(_GFX_MAGIC, 4), w.find(_CS_MAGIC, 4)) if k > 0]
-            self.samples.append((ctl, code, c - a, w[:min(cut)] if cut else w))   # nur bis zum nächsten Shader
+            self.samples.append((ctl, code, c - a, w[:min(cut)] if cut else w))   # only up to the next shader
         if len(self.lines) >= 40: return
         same = next((i for i in range(min(len(code), len(d) - a)) if d[a + i] != code[i]), min(len(code), len(d) - a))
         c = d.find(_CTL_MAGIC, a, a + len(code) + 0x2000)
@@ -1366,24 +1366,24 @@ class _LayoutStudy:
 
 
 def rescue_raw_shaders(roots, cap, tools=None, say=None):
-    """Shader aus den Spieldateien, die die Aufteilung nicht übernahm: offen liegende (globaler UE3-Shader-Cache) und
-    solche in UE3-Paketen mit LZ4-Chunks (Outlast), wie aufgenommene in den Aufnahme-Ordner (<key>.ctl/.code,
-    derselbe Schlüssel wie die Shell). Bereits durchsuchte Pakete stehen in <cap>/ue3_lz4_done.txt."""
+    """Shaders from the game files that the split did not take over: open ones (global UE3 shader cache) and
+    those in UE3 packages with LZ4 chunks (Outlast), into the capture folder like captured ones (<key>.ctl/.code,
+    the same key as the shell). Packages already searched are listed in <cap>/ue3_lz4_done.txt."""
     import hashlib
     sys.path.insert(0, str(tools or Path(__file__).resolve().parent.parent / 'packer' / 'dm' / 'tools'))
     import romfs as rfs
     cap.mkdir(parents=True, exist_ok=True)
     done_f = cap / 'ue3_lz4_done.txt'
     sk = cap / 'static_keys.txt'
-    if done_f.is_file() and not sk.is_file(): done_f.unlink()   # ältere Läufe ohne Schlüsselliste: einmal neu durchsuchen
+    if done_f.is_file() and not sk.is_file(): done_f.unlink()   # older runs without a key list: search again once
     done = set(done_f.read_text(encoding='utf-8', errors='replace').splitlines()) if done_f.is_file() else set()
     if sk.is_file() and any(not (cap / (k + '.ctl')).is_file() for k in sk.read_text().split()):
-        done = set()   # ein gefundener Shader fehlt im Ordner: alles noch einmal lesen, statt mit Lücken weiterzubauen
-    read_f = cap / 'reading.txt'   # die einmal bestätigte Lesart (lz4s/dnbc): kein Lernen, kein Neudurchsuchen mehr
+        done = set()   # a shader that was found is missing from the folder: read everything again instead of building on with gaps
+    read_f = cap / 'reading.txt'   # the reading once confirmed (lz4s/dnbc): no more learning, no more searching again
     known = read_f.read_text().strip() if read_f.is_file() else ''
     if known and not sk.is_file(): known = ''
     study = _LayoutStudy(cap, set(sk.read_text().split()) if sk.is_file() else set(), skip=bool(known))
-    if study.need and not (cap / 'layout_study.txt').is_file(): done = set()   # einmal alles durchsuchen, um sie zu finden
+    if study.need and not (cap / 'layout_study.txt').is_file(): done = set()   # search everything once to find it
     import json
     lay_f = cap / 'layout.json'
     lay = None
@@ -1392,7 +1392,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
         except ValueError: lay = None
     st = dict(files=0, found=0, new=0, pk=0, failed=0, mb=0)
     why, bad, new_keys, opened, notes = [], [], set(), [], []
-    skipped = [False]   # ein Paket wurde als erledigt übersprungen: dann ist dies kein vollständiger Lauf
+    skipped = [False]   # a package was skipped as done: then this is not a complete run
     dnbc, guessed, lz4s = [known in ('lz4s', 'dnbc')], set(), [known == 'lz4s']
     captured = {p.stem for p in cap.glob('*.ctl')} - (set(sk.read_text().split()) if sk.is_file() else set())
 
@@ -1413,11 +1413,11 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
             recs, p1 = _lz4_shader_records(d, pos, final)
             if recs: lz4s[0] = True
             if recs or lz4s[0]:
-                dnbc[0] = True   # gleiche Behandlung: nur diese Lesart, frühere Funde aufräumen
+                dnbc[0] = True   # same treatment: only this reading, clean up earlier finds
                 return recs, p1
             recs, p1 = _dnbc_records(d, pos, final)
             if recs: dnbc[0] = True
-            if recs or dnbc[0]: return recs, p1   # das Spiel legt sie als DNBC ab: nur so lesen
+            if recs or dnbc[0]: return recs, p1   # the game stores them as DNBC: only read them that way
             recs, p2 = other(d, pos, final)
             for ctl, code in recs: guessed.add(hashlib.sha256(ctl + code).hexdigest()[:16])
             return recs, p2
@@ -1434,13 +1434,13 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                     with rfs.open(pth, 'rb') as f:
                         if f.read(4) != _UE3_TAG:
                             if size > (128 << 20) or not ('shader' in n.lower() or n.lower().endswith('.bin')):
-                                done.add(mark); continue   # nächster Bau: nicht einmal mehr öffnen
+                                done.add(mark); continue   # next build: do not even open it any more
                             f.seek(0); d = f.read()
                             study.scan(d, rel)
                             recs, _ = extract(d)
                             if recs: st['files'] += 1; save(recs)
                             if d.count(_CTL_MAGIC): opened.append('%s: %d of %d control sections taken' % (rel, len(recs), d.count(_CTL_MAGIC)))
-                            if recs or dnbc[0]: done.add(mark)   # mit einer gelernten Lesart beim nächsten Mal neu
+                            if recs or dnbc[0]: done.add(mark)   # again next time with a learned reading
                             continue
                         f.seek(0)
                         buf, pos, ok = bytearray(), 0, True
@@ -1461,10 +1461,10 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
                         if ok: done.add(mark)
 
     walk(lay, done)
-    if dnbc[0] and (known or skipped[0]):   # Lesart stand schon fest oder nicht alles gelesen: nichts aufräumen
+    if dnbc[0] and (known or skipped[0]):   # the reading was already known or not everything was read: clean up nothing
         lay = known or 'dnbc'
         if not known: read_f.write_text('lz4s\n' if lz4s[0] else 'dnbc\n')
-    elif dnbc[0]:   # DNBC gelesen: was frühere, falsche Lesarten abgelegt hatten, wieder weg
+    elif dnbc[0]:   # DNBC read: remove what earlier, wrong readings had stored
         old = ((set(sk.read_text().split()) if sk.is_file() else set()) | guessed) - (new_keys - guessed) - captured
         new_keys -= guessed
         for k in old:
@@ -1479,7 +1479,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
     if lay is None and study.samples:
         lay, line = _calibrate(study.samples)
         notes.append(line)
-        if lay:   # gelernt: gleich noch einmal alles mit der richtigen Form
+        if lay:   # learned: go through everything again right away in the right form
             lay_f.write_text(json.dumps(lay))
             for k in list(st): st[k] = 0
             opened.clear(); why.clear()
@@ -1503,7 +1503,7 @@ def rescue_raw_shaders(roots, cap, tools=None, say=None):
 
 
 def _sample_block(d):
-    """Erster gepackter Block eines UE3-Pakets: (Kopf hex, gepackt, entpackt, was ihn entpackt)."""
+    """First packed block of a UE3 package: (header hex, packed, unpacked, what unpacks it)."""
     import struct, zlib
     i = d.find(_UE3_TAG, 4)
     if i < 0 or i + 16 > len(d): return None
@@ -1531,9 +1531,9 @@ def _sample_block(d):
 
 
 def shader_probe(roots, cap, cache, split_log, tools=None):
-    """Wo stecken die Shader eines Spiels, in dessen Dateien die Aufteilung keinen fand? Durchsucht die RomFS nach
-    NVN-Steuerteilen/Codebereichen (roh und in zlib-UE3-Paketen) und nach Stücken der beim Spielen aufgenommenen Shader;
-    gibt Logzeilen zurück (nur Dateinamen, Größen und Zählungen). Das Ergebnis bleibt für den nächsten Bau liegen."""
+    """Where are the shaders of a game in whose files the split found none? Searches the RomFS for
+    NVN control parts/code areas (raw and in zlib UE3 packages) and for pieces of the shaders captured while playing;
+    returns log lines (only file names, sizes and counts). The result is kept for the next build."""
     import collections, hashlib
     needles = []
     if cap is not None and cap.is_dir():
@@ -1609,26 +1609,26 @@ def _cap_identity(tb):
     return hashlib.sha256('\n'.join(rows).encode()).hexdigest()[:16] if rows else ''
 
 
-_CAP_DROPPED = {}   # Grund → Schlüssel der Aufnahmen, die der letzte Lauf nicht in die Tabelle nahm (fürs Pack-Log)
+_CAP_DROPPED = {}   # reason → keys of the captures the last run did not put into the table (for the pack log)
 
 
 def _cap_stage(code, ctl=b''):
-    """Stufe wie nxnatives glslc_stage / sph_stage: Typ 0 (VertexA) ist ein Vertex-Shader, und ein Compute-Shader kann
-    ohne Kopf 0x12345679 kommen (GLSLC aus SDK 6 und älter, z. B. Outlast 2 mit SDK 4) – dann verrät ihn nur die
-    Thread-Gruppe im Steuerteil (+0x748). Beide fielen hier früher stumm weg, und das Spiel übersprang ihre Arbeit."""
+    """Stage as in nxnative's glslc_stage / sph_stage: type 0 (VertexA) is a vertex shader, and a compute shader can come
+    without the header 0x12345679 (GLSLC of SDK 6 and older, e.g. Outlast 2 with SDK 4); then only the
+    thread group in the control part (+0x748) gives it away. Both used to be dropped silently here, and the game skipped their work."""
     import struct
     if len(code) < 0x40: return None
     magic = struct.unpack_from('<I', code, 0)[0]
     if magic == 0x12345679: return ('cs', 'compute')
     if magic != 0x12345678:
         if len(ctl) < 0x758: return None
-        x, y, z = struct.unpack_from('<3I', ctl, 0x748)   # Grenzen der Konsole: sonst ist es ein falsch geratenes Paar
+        x, y, z = struct.unpack_from('<3I', ctl, 0x748)   # limits of the console: otherwise it is a wrongly guessed pair
         return ('cs', 'compute') if 0 < x <= 1024 and 0 < y <= 1024 and 0 < z <= 64 and x * y * z <= 2048 else None
     if len(code) < 0x84: return None
     w = struct.unpack_from('<I', code, 0x30)[0]
     if (w >> 10) & 0xf == 0:
         if w & 0x1f != 1: return None
-        if len(ctl) >= 0x760:   # mit VertexB-Teil: dieselben Grenzen wie dmsh_build vertex_ab, das sonst den ganzen Bau abbricht
+        if len(ctl) >= 0x760:   # with a VertexB part: the same limits as dmsh_build vertex_ab, which otherwise stops the whole build
             a, an, _, b, bn, _ = struct.unpack_from('<6I', ctl, 0x748); c1 = struct.unpack_from('<I', ctl, 0x700)[0]
             if any((a, an, b, bn)):
                 bw = struct.unpack_from('<I', code, b)[0] if 0x80 <= b <= len(code) - 0x50 else 0
@@ -1638,7 +1638,7 @@ def _cap_stage(code, ctl=b''):
 
 
 def _cap_record(key, ctl_path, code_path):
-    """Eine Aufnahme → (Grund, Text) = weglassen, oder (Paket, Zeile für shader_map, Zeile für shader_facts, Datensatz)."""
+    """One capture → (reason, text) = leave it out, or (package, line for shader_map, line for shader_facts, record)."""
     import struct
     if not code_path.is_file(): return 'no code area saved', key
     ctl, code = ctl_path.read_bytes(), code_path.read_bytes()
@@ -1654,18 +1654,18 @@ def _cap_record(key, ctl_path, code_path):
         fact = '%s\t{"local": [%d, %d, %d], "shared": %d}\n' % (key, x, y, z, (sh + 15) // 16 * 16)
     name = '%s_nvncap.bin' % st[0]
     rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28)); struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
-    # Index-Spalte fest 0: der Übersetzer (rec_of) und die Shell finden einen Datensatz über seinen Schlüssel. Mit der
-    # laufenden Nummer verschob jeder neu aufgenommene Shader die Zeilen aller folgenden – deren Cache-Schlüssel
-    # (dmsh_build shader_key nimmt die Zeile mit) änderte sich und ALLE wurden neu übersetzt (Outlast 2: 6 min für +13)
+    # Index column fixed at 0: the translator (rec_of) and the shell find a record by its key. With a running
+    # number every newly captured shader shifted the lines of all following ones; their cache keys
+    # (dmsh_build shader_key includes the line) changed and ALL were translated again (Outlast 2: 6 min for +13)
     return name, '%s\t0\t%s\t%s\t%s%s\n' % (name, st[1], key, _CAP_SRC, key), fact, bytes(rec) + code + ctl
 
 
-_CAP_VERSION = 'nvncap-v3'   # hochzählen, wenn _cap_record / _cap_stage anders entscheiden: alte Ergebnisse gelten dann nicht mehr
+_CAP_VERSION = 'nvncap-v3'   # raise this when _cap_record / _cap_stage decide differently: old results are then no longer valid
 
 
 def _cap_known(cdir):
-    """Ergebnisse je Aufnahme aus dem letzten Bau: Schlüssel → [Stand der Dateien, Ergebnis von _cap_record mit (Anfang, Länge)
-    im Paket statt des Datensatzes], dazu die Pakete. Bei neuen Shadern sind so nur die neuen Dateien zu lesen."""
+    """Results per capture from the last build: key → [state of the files, result of _cap_record with (start, length)
+    in the package instead of the record], plus the packages. With new shaders only the new files have to be read."""
     try:
         idx = json.loads((cdir / 'index.json').read_text())
         if idx.get('version') != _CAP_VERSION: return {}, {}
@@ -1683,7 +1683,7 @@ def add_nvn_capture(pkg, tb, cap):
     if smap.is_file():
         keep = [l for l in smap.read_text(encoding='utf-8', errors='replace').splitlines(True) if _CAP_SRC not in l]
         smap.write_text(''.join(keep), encoding='utf-8')
-    mine = tb / 'nvncap_facts.txt'   # die Schlüssel der Fakten-Zeilen, die von hier stammen (beim nächsten Lauf wieder heraus)
+    mine = tb / 'nvncap_facts.txt'   # the keys of the fact lines that come from here (taken out again in the next run)
     if facts.is_file() and mine.is_file():
         old = set(mine.read_text().split())
         keep = [l for l in facts.read_text(encoding='utf-8', errors='replace').splitlines(True) if l.split('\t', 1)[0] not in old]
@@ -1696,8 +1696,8 @@ def add_nvn_capture(pkg, tb, cap):
     for l in smap.read_text(encoding='utf-8', errors='replace').splitlines():
         c = l.split('\t')
         if len(c) >= 4 and not l.startswith('#'): have.add(c[3])
-    # Zehntausende kleine Dateien sind auf dem Telefon das Langsame (Outlast: ~19000 Paare, ~90 s): das Ergebnis bleibt im
-    # Aufnahme-Ordner liegen und gilt, solange dieselben Dateien (Name, Größe, Zeit) und dieselben Tabellen-Schlüssel da sind
+    # Tens of thousands of small files are the slow part on the phone (Outlast: ~19000 pairs, ~90 s): the result stays in
+    # the capture folder and is valid as long as the same files (name, size, time) and the same table keys are there
     import hashlib
     ent, stand = [], {}
     with os.scandir(cap) as it:
@@ -1751,7 +1751,7 @@ def add_nvn_capture(pkg, tb, cap):
     if fact_rows and facts.is_file():
         with open(facts, 'a', encoding='utf-8') as f: f.write(''.join(fact_rows))
         mine.write_text(''.join(r.split('\t', 1)[0] + '\n' for r in fact_rows))
-    try:   # für den nächsten Bau (die Pakete per clonefile: kein zweiter Platz auf dem Telefon)
+    try:   # for the next build (the packages by clonefile: no second copy on the phone)
         shutil.rmtree(cdir, ignore_errors=True); cdir.mkdir()
         for name in recs:
             if not _clone(pkg / name, cdir / name): shutil.copyfile(pkg / name, cdir / name)
@@ -1772,7 +1772,7 @@ def _fix_nxn_pack(src):
 
 
 def _run_python(args, cwd, env, stdout, stderr):
-    """Ein Python-„Prozess“ im selben Interpreter. Gibt (Rückgabewert, stdout, stderr) zurück."""
+    """A Python 'process' in the same interpreter. Returns (return value, stdout, stderr)."""
     code = None
     i = 0
     while i < len(args) and args[i].startswith('-'):
@@ -1837,7 +1837,7 @@ def _run_python(args, cwd, env, stdout, stderr):
         if env is not None:
             os.environ.clear()
             os.environ.update(saved_env)
-        # Hilfsmodule des „Prozesses“ wieder vergessen, damit der nächste sie frisch lädt
+        # forget the helper modules of the 'process' again so that the next one loads them fresh
         for name in list(sys.modules):
             if name not in saved_modules:
                 del sys.modules[name]
@@ -1852,7 +1852,7 @@ def _run_python(args, cwd, env, stdout, stderr):
 
 
 def prepare(args):
-    """Kopiert den gebündelten Packer in einen beschreibbaren Ordner (er schreibt in seine Profile)."""
+    """Copies the bundled packer to a writable folder (it writes into its profiles)."""
     import shutil
     src, dst = Path(args['bundle']), Path(args['dest'])
     tag = (src / 'NSPIOS_PACKER_TAG').read_text().strip() if (src / 'NSPIOS_PACKER_TAG').is_file() else '?'
@@ -1867,8 +1867,8 @@ def prepare(args):
     return {'packer': str(dst), 'tag': tag}
 
 
-# Stand der Shader-Bibliotheken, die NSPiOS selbst richtigstellt (entry_u_side, c1_full/cb_extent nach dem Abbruch in c1_guard).
-# Ein Arbeitsordner von einem älteren Stand wird neu übersetzt (der Shader-Cache bleibt, das geht schnell).
+# State of the shader libraries that NSPiOS corrects itself (entry_u_side, c1_full/cb_extent after the abort in c1_guard).
+# A work folder of an older state is translated again (the shader cache stays, so it is fast).
 SHADER_FIX = '2'
 
 
@@ -1902,8 +1902,8 @@ def _exefs_fingerprint(dump):
 
 
 def _refresh_stale_rewrite(dump):
-    """Der Packer nimmt umgeschriebene Module aus build/patched, ohne ihre Quelle zu prüfen: Code-Mods oder ein anderer
-    Stand würden sonst ignoriert. Fingerabdruck der ExeFS merken und bei Änderung neu umschreiben lassen."""
+    """The packer takes rewritten modules from build/patched without checking their source: code mods or another
+    state would otherwise be ignored. Remember the fingerprint of the ExeFS and have it rewritten when it changes."""
     import shutil
     fp = _exefs_fingerprint(dump)
     for work in Path(dump).glob('*_pack'):
@@ -1926,7 +1926,7 @@ def _mark_shaders(dump):
 
 
 def _gamedec_tools(packer):
-    """Ordner mit einer leeren Datei „gamedec“, wenn JIT läuft (sonst None: der Packer meldet dann, was fehlt)."""
+    """Folder with an empty file 'gamedec' when JIT works (otherwise None: the packer then reports what is missing)."""
     try:
         from . import gamedec
         if not gamedec.available():
@@ -1946,13 +1946,13 @@ def _gamedec_tools(packer):
 
 
 class _PackCancelled(BaseException):
-    """In den Packer-Thread geworfen, wenn NSPiOS „Bau abbrechen“ meldet (Datei args['cancel'])."""
+    """Thrown into the packer thread when NSPiOS reports 'Cancel build' (file args['cancel'])."""
 
 
 @contextlib.contextmanager
 def _cancel_watch(path):
-    """Beobachtet die Abbruch-Datei und wirft _PackCancelled in den aufrufenden Thread (beim nächsten Python-Schritt;
-    laufende C-Aufrufe wie zstd oder SPIRV-Cross enden vorher). Liefert eine Funktion: wurde abgebrochen?"""
+    """Watches the cancel file and throws _PackCancelled into the calling thread (at the next Python step;
+    running C calls such as zstd or SPIRV-Cross finish first). Returns a function: was it cancelled?"""
     import ctypes, threading
     state = {'hit': False}
     if not path:
@@ -1978,16 +1978,16 @@ def _cancel_watch(path):
         stop.set()
         t.join(1)
         if state['hit']:
-            # Ausnahme, die noch nicht zugestellt wurde, zurücknehmen
+            # take back an exception that has not been delivered yet
             ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(target), None)
 
 
 def pack(args):
-    """Packt ein Spiel aus einem entpackten Ordner (base/exefs, base/romfs).
+    """Packs a game from an unpacked folder (base/exefs, base/romfs).
 
-    args: packer (Ordner mit scripts/nxn_pack.py), shell (Shell-ZIP), dump (Spielordner), log (Logdatei),
-          optional no_shaders (bool), vk_capture (Ordner), version (z. B. v0)
-    Rückgabe: {"app": Pfad der fertigen .app, "work": Arbeitsordner, "rc": 0}
+    args: packer (folder with scripts/nxn_pack.py), shell (shell ZIP), dump (game folder), log (log file),
+          optional no_shaders (bool), vk_capture (folder), version (e.g. v0)
+    Returns: {"app": path of the finished .app, "work": work folder, "rc": 0}
     """
     _install()
     try:
@@ -1999,12 +1999,12 @@ def pack(args):
         pass
     packer = Path(args['packer'])
     script = packer / 'scripts' / 'nxn_pack.py'
-    # Der Packer legt seinen Cache (umgeschriebene Module, Shader-Bibliotheken) sonst neben das Arbeitsverzeichnis –
-    # auf dem iPhone ist das „/“ und nicht beschreibbar
+    # The packer otherwise puts its cache (rewritten modules, shader libraries) next to the working directory;
+    # on the iPhone that is "/" and not writable
     cache = packer.parent / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
     os.environ['NXN_SHADER_CACHE'] = str(cache)
-    os.environ.setdefault('NXN_SHADER_CACHE_GB', '2')   # upstream: 12 GB – zu viel für ein iPhone
+    os.environ.setdefault('NXN_SHADER_CACHE_GB', '2')   # upstream: 12 GB, too much for an iPhone
     argv = [str(args['shell']), str(args['dump']), '--stop-after', 'assemble', '--keep-work']
     if args.get('no_shaders'):
         argv.append('--no-shaders')
@@ -2016,7 +2016,7 @@ def pack(args):
         os.environ.pop('NSPIOS_NVN_CAPTURE', None)
     if args.get('version'):
         argv += ['-p', str(args['version'])]
-    # Oodle-Spiele: mit JIT läuft der Decoder des Spiels nativ (gamedec.py). Der Packer sucht „gamedec“ in --tools
+    # Oodle games: with JIT the game's decoder runs natively (gamedec.py). The packer looks for "gamedec" in --tools
     tools = _gamedec_tools(packer)
     if tools:
         argv += ['--tools', tools]
@@ -2051,7 +2051,7 @@ def pack(args):
 
 
 def smoke(args):
-    """CI-Probe im Simulator: Fake-Spielordner (Titel-ID von Galaxy 2), Packer bis nach dem Entpack-Schritt."""
+    """CI test in the simulator: fake game folder (title ID of Galaxy 2), packer until after the unpack step."""
     import struct, tempfile
     _install()
     root = Path(tempfile.mkdtemp(prefix='nspios-smoke-'))
@@ -2082,14 +2082,14 @@ def smoke(args):
     if shutil.which('spirv-cross') != SPIRV:
         return {'rc': 3, 'log': 'spirv-cross is not found through shutil.which'}
     import multiprocessing
-    with multiprocessing.Pool() as pool:   # c1_guard.py: ohne _multiprocessing nur mit dem Thread-Ersatz
+    with multiprocessing.Pool() as pool:   # c1_guard.py: without _multiprocessing only with the thread replacement
         if pool.map(abs, [-1, -2], chunksize=64) != [1, 2]:
             return {'rc': 3, 'log': 'multiprocessing.Pool replacement is broken'}
     v = multiprocessing.get_context('fork').Value('i', 0)
     with v.get_lock():
         v.value += 1
-    # Werkzeugkette des Shader-Baus, so wie nxnative sie aufruft (upstreams eigene Hilfsfunktionen, im Interpreter):
-    # Übersetzer und spirv-cross über dmsh_pch.spawn_run (Popen), tool_lock --check-tools und dmsh_chain unter nometal_run
+    # Tool chain of the shader build as nxnative calls it (upstream's own helper functions, in the interpreter):
+    # translator and spirv-cross through dmsh_pch.spawn_run (Popen), tool_lock --check-tools and dmsh_chain under nometal_run
     gfx = Path(args['packer']) / 'dm' / 'gfx' / 'tools'
     xlate = gfx / 'dmsh_xlate_bin' / 'dmsh_xlate'
     sys.path.insert(0, str(gfx))
@@ -2115,14 +2115,14 @@ def smoke(args):
     if not hasattr(_cf.process, 'BrokenProcessPool'):
         return {'rc': 3, 'log': 'concurrent.futures.process stand-in missing'}
 
-    # zstd (Spieldateien), eingebaute Befehle und ein Skript, das sich per os.execve neu startet
+    # zstd (game files), built-in commands and a script that restarts itself with os.execve
     from backports import zstd
     frame = bytes.fromhex('28b52ffd60e0009d0000604e5350694f53207a737464200100d1574b12')
     if zstd.decompress(frame) != b'NSPiOS zstd ' * 40:
         return {'rc': 3, 'log': 'zstd decompress is broken'}
     if subprocess.run(['zstd', '-d', '-c', '-q'], input=frame, capture_output=True).stdout != b'NSPiOS zstd ' * 40:
         return {'rc': 3, 'log': 'the zstd command is broken'}
-    # Packen: der Shader-Cache (dm/tools/shader_cache.py) speichert jeden Eintrag als zstd-Frame
+    # Compression: the shader cache (dm/tools/shader_cache.py) stores every entry as a zstd frame
     blob = b'NSPiOS shader cache ' * 500
     c = zstd.ZstdCompressor(level=1)
     for _ in range(2):
@@ -2130,7 +2130,7 @@ def smoke(args):
             return {'rc': 3, 'log': 'zstd compress is broken'}
     if zstd.decompress(subprocess.run(['zstd', '-c', '-q'], input=blob, capture_output=True).stdout) != blob:
         return {'rc': 3, 'log': 'the zstd command cannot pack'}
-    # Ordner-Identität (Shader-Caches bei der Dump-Route): nxn_pack.py muss so enden, wie _run_nxn_pack es erwartet
+    # Folder identity (shader caches on the dump route): nxn_pack.py has to end the way _run_nxn_pack expects
     pack_src = (Path(args['packer']) / 'scripts' / 'nxn_pack.py').read_text(encoding='utf-8')
     if pack_src.rstrip().rfind(_MAIN_GUARD) < 0 or 'def romfs_index_identity(' not in pack_src:
         return {'rc': 3, 'log': 'nxn_pack.py changed: the RomFS folder identity hook no longer applies'}
@@ -2165,7 +2165,7 @@ def smoke(args):
     import shutil as _sh
     _sh.rmtree(tdir, ignore_errors=True)
 
-    # Shader-Übersetzung wie im Fertigbau: vk_shaders.py mit einer „Aufnahme“ aus einem Test-Shader
+    # Shader translation as in the finished build: vk_shaders.py with a "capture" from a test shader
     from nspios_engine.selftest import _minimal_compute_spirv
     cap = root / 'vkcap'
     cap.mkdir()

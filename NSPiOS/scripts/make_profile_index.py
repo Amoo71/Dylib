@@ -1,8 +1,8 @@
-"""Spieleliste für NSPiOS aus den nxnative-Profilen (dm/games/<ID>/game.tsv): ID, Name, Grafikweg, Status,
-Version, für die das Profil gemacht ist (dezimal, 0 = Basisspiel) und ihr Anzeigename (z. B. 1.4.0).
+"""Game list for NSPiOS from the nxnative profiles (dm/games/<ID>/game.tsv): ID, name, graphics route, status,
+version the profile was made for (decimal, 0 = base game) and its display name (e.g. 1.4.0).
 
-Status: ok | mac_only (Shader nur mit dem Decoder des Spiels auf einem Mac) | multi_program (Launcher mit mehreren
-Programmen, nicht packbar) | gl (OpenGL-Weg, in NSPiOS noch nicht).
+Status: ok | mac_only (shaders only with the game's decoder on a Mac) | multi_program (launcher with several
+programs, cannot be packed) | gl (OpenGL route, not in NSPiOS yet).
 """
 import pathlib, sys
 
@@ -57,9 +57,9 @@ for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
     ver = version_number(pkg)
     shown = builds(d / 'game.tsv').get(pkg, '') if ver else ''
     if shown.lstrip('vV').isdigit(): shown = ''
-    # Versionen, aus denen die Shader-Tabellen stammen: alle müssen beim Packen vorliegen (Wonder: v0 + v327680)
+    # Versions the shader tables come from: all must be there when packing (Wonder: v0 + v327680)
     shader_versions = ' '.join(str(version_number(v)) for v in r.get('shader_versions', '').split()) or str(ver)
-    # Build-IDs von main aus allen build-Zeilen: dieselbe Version unter anderer Titel-ID (andere Region) erkennt NSPiOS daran
+    # Build IDs of main from all build lines: NSPiOS recognises the same version under another title ID (other region) by them
     mains = []
     for line in (d / 'game.tsv').read_text(encoding='utf-8', errors='replace').splitlines():
         f = line.split('\t')

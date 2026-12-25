@@ -1,9 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// „Update installieren …“: Update auswählen (erkannt, beliebiges Paket, entpackter Ordner oder aus der Dateien-App),
-/// einspielen und das Spiel neu bauen. Spielstände bleiben (gleicher LiveContainer-Datenordner).
-/// Ohne Basispaket kommen die unveränderten Daten aus dem installierten Spiel (geprüft gegen die Prüfsummen des Updates).
+/// "Install update …": choose an update (detected, any package, unpacked folder or from the Files app),
+/// apply it and rebuild the game. Saves stay (same LiveContainer data folder).
+/// Without a base package the unchanged data comes from the installed game (verified against the update's checksums).
 struct InstallUpdateSheet: View {
     let game: GameEntry
     @EnvironmentObject private var store: FileStore
@@ -23,14 +23,14 @@ struct InstallUpdateSheet: View {
     private var titleID: UInt64 { UInt64(game.titleID, radix: 16) ?? 0 }
     private var wanted: UInt32 { game.program.wantedVersion }
 
-    /// RomFS-Ordner des installierten Spiels (Basisdaten, wenn kein Basispaket mehr da ist).
+    /// RomFS folder of the installed game (base data when there is no base package any more).
     private var installedRomFS: URL? { store.baseRomFS(game.titleID) }
 
     private var otherPackages: [FileItem] {
         store.packages.filter { item in !detected.contains { $0.item.url == item.url } && item.url != base?.url }
     }
 
-    /// Entpackte Ordner mit NCA-Dateien (z. B. ein früher entpacktes Update)
+    /// Unpacked folders with NCA files (e.g. an update unpacked earlier)
     private var ncaFolders: [FileItem] {
         store.extracted.filter { $0.isDirectory && !FS.ncaFiles(in: $0.url).ncas.isEmpty }
     }
@@ -186,12 +186,12 @@ struct InstallUpdateSheet: View {
         let tid = game.titleID
         let then: @MainActor @Sendable (URL) -> Void = { [store] folder in store.finishUpdate(tidHex: tid, folder: folder) }
         let isPackage = PackageReader.supportedExtensions.contains(url.pathExtension.lowercased())
-        // Basisspiel als Paket da (auch im selben NSP/XCI wie das Update): daraus zusammenführen – exakt und ohne Prüfsummen-Suche
+        // Base game available as a package (also in the same NSP/XCI as the update): merge from it, exact and without a checksum search
         if isPackage, !securityScoped, let base {
             store.enqueueMerged(base: base.url, update: url, then: then)
         } else if isPackage, securityScoped, base != nil {
-            // Update aus der Dateiauswahl, Basispaket liegt unter Pakete: Update dazu importieren – danach führt
-            // NSPiOS beide automatisch exakt zusammen und baut neu (statt der Prüfsummen-Suche am installierten Spiel)
+            // Update from the file picker, base package under Packages: import the update as well; NSPiOS then
+            // merges both exactly and rebuilds automatically (instead of the checksum search on the installed game)
             store.importFiles([url], extractAfterwards: false)
         } else if let romfs = installedRomFS {
             store.enqueueUpdateOnInstalled(update: url, installedRomFS: romfs, securityScoped: securityScoped, then: then)

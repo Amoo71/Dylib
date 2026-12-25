@@ -1,9 +1,9 @@
-"""Selbsttest der Engine: Python, capstone, lz4 und SPIRV-Cross im Prozess."""
+"""Self-test of the engine: Python, capstone, lz4 and SPIRV-Cross inside the process."""
 import struct, sys
 
 
 def _minimal_compute_spirv():
-    """Kleinster gültiger SPIR-V-Compute-Shader (void main() {})."""
+    """Smallest valid SPIR-V compute shader (void main() {})."""
     def op(code, *words):
         return [((len(words) + 1) << 16) | code, *words]
     main_word = struct.unpack('<I', b'main')[0]

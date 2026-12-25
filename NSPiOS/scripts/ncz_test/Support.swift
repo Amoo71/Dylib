@@ -1,6 +1,6 @@
 import Foundation
 
-// Minimaler Ersatz für App-Typen, damit Sources/NCZ.swift + Crypto.swift + BinaryData.swift allein bauen (CI-Test).
+// Minimal replacement for app types so that Sources/NCZ.swift + Crypto.swift + BinaryData.swift build on their own (CI test).
 
 func L(_ en: String, _ de: String) -> String { en }
 

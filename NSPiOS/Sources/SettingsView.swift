@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Kleine Fenster der Einstellungen. Sie hängen an RootView: ein Themewechsel baut die Tabs neu auf, das Fenster bleibt offen.
+/// Small settings windows. They are attached to RootView: changing the theme rebuilds the tabs, the window stays open.
 enum SettingsPanel: String, Identifiable, CaseIterable {
     case appearance, storage, keys, extraction, games, updates, system, engine
     var id: String { rawValue }
@@ -50,8 +50,8 @@ final class SettingsRouter: ObservableObject {
     static let shared = SettingsRouter()
     @Published var panel: SettingsPanel?
 
-    /// Dateiauswahl, Update-Blatt und Meldungen gehören RootView und gehen nicht auf, solange ein Fenster offen ist:
-    /// erst schließen, dann ausführen.
+    /// File picker, update sheet and messages belong to RootView and do not open while a window is open:
+    /// close first, then run.
     func afterClosing(_ action: @escaping @MainActor () -> Void) {
         guard panel != nil else { action(); return }
         panel = nil
@@ -62,7 +62,7 @@ final class SettingsRouter: ObservableObject {
     }
 }
 
-/// Tab „Settings“: Übersicht mit Kacheln, Details in kleinen Fenstern.
+/// "Settings" tab: overview with tiles, details in small windows.
 struct SettingsView: View {
     @EnvironmentObject private var store: FileStore
     @EnvironmentObject private var updater: UpdateManager
@@ -132,7 +132,7 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Übersicht
+// MARK: - Overview
 
 private struct StorageCard: View {
     @EnvironmentObject private var store: FileStore
@@ -210,7 +210,7 @@ private struct SettingsTile: View {
     }
 }
 
-/// Kachel gibt beim Antippen nach.
+/// A tile gives way when tapped.
 private struct TilePress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -220,9 +220,9 @@ private struct TilePress: ButtonStyle {
     }
 }
 
-// MARK: - Bausteine
+// MARK: - Building blocks
 
-/// Farbiges Symbol wie in den iOS-Einstellungen.
+/// Coloured symbol as in the iOS settings.
 struct SettingIcon: View {
     let icon: String
     let color: Color
@@ -264,7 +264,7 @@ struct CompactLabelStyle: LabelStyle {
     }
 }
 
-/// Vorschau-Kreis für ein Theme.
+/// Preview circle for a theme.
 struct ThemeSwatch: View {
     let theme: AppTheme
     let customHex: String

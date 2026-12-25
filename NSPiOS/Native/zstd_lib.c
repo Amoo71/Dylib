@@ -1,7 +1,7 @@
-/* libzstd (Packen und Entpacken) als eine Übersetzungseinheit (wie zstds build/single_file_libs/zstd-in.c,
- * ohne Multithreading und Wörterbuch-Training). Die Quellen lädt scripts/fetch_deps.sh nach Vendor/zstd;
- * die Pfade werden direkt eingebunden, damit keine andere zstd.h aus SDK oder Suchpfaden dazwischenkommt.
- * Gebraucht von py/backports/zstd.py: der Upstream-Shader-Cache packt seine Einträge mit ZstdCompressor. */
+/* libzstd (compression and decompression) as one translation unit (like zstd's build/single_file_libs/zstd-in.c,
+ * without multithreading and dictionary training). scripts/fetch_deps.sh downloads the sources to Vendor/zstd;
+ * the paths are included directly so that no other zstd.h from the SDK or the search paths gets in the way.
+ * Needed by py/backports/zstd.py: the upstream shader cache packs its entries with ZstdCompressor. */
 #define DEBUGLEVEL 0
 #define MEM_MODULE
 #undef  XXH_NAMESPACE

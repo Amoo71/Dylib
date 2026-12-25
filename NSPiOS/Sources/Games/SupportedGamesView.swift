@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Alle Spiele mit nxnative-Profil (aus dem eingebauten Index): durchsuchbar, mit Status und benötigter Version.
+/// All games with an nxnative profile (from the built-in index): searchable, with status and required version.
 struct SupportedGamesView: View {
     @ObservedObject private var library = GameLibrary.shared
     @State private var query = ""

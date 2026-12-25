@@ -26,7 +26,7 @@ func formatBytes(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 
-/// Dateisystem-Hilfen (nicht an den MainActor gebunden, laufen im Hintergrund).
+/// File system helpers (not bound to the MainActor, run in the background).
 enum FS {
     static var fm: FileManager { .default }
 
@@ -58,7 +58,7 @@ enum FS {
         }
     }
 
-    /// Größe einer Datei oder (rekursiv) eines Ordners.
+    /// Size of a file or (recursively) of a folder.
     static func size(of url: URL) -> Int64 {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey]
         guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
@@ -81,7 +81,7 @@ enum FS {
         return values?.volumeAvailableCapacityForImportantUsage ?? 0
     }
 
-    /// Liefert eine freie URL im Ordner, z. B. "Spiel 2.nsp" falls "Spiel.nsp" existiert.
+    /// Returns a free URL in the folder, e.g. "Game 2.nsp" if "Game.nsp" exists.
     static func uniqueURL(in dir: URL, fileName: String, isDirectory: Bool) -> URL {
         var candidate = dir.appendingPathComponent(fileName, isDirectory: isDirectory)
         guard fm.fileExists(atPath: candidate.path) else { return candidate }
@@ -97,7 +97,7 @@ enum FS {
         return candidate
     }
 
-    /// Kopiert eine (evtl. iCloud-/File-Provider-)Datei koordiniert.
+    /// Copies a file (possibly from iCloud or a file provider) in a coordinated way.
     static func coordinatedCopy(from source: URL, to destination: URL) throws {
         var coordinatorError: NSError?
         var copyError: Error?
@@ -112,8 +112,8 @@ enum FS {
         if let coordinatorError { throw coordinatorError }
     }
 
-    /// NCA- und Ticket-Dateien in einem Ordner (rekursiv, ohne bereits erzeugte romfs/exefs/control)
-    /// bzw. eine einzelne NCA-Datei samt Tickets daneben.
+    /// NCA and ticket files in a folder (recursive, without romfs/exefs/control already created)
+    /// or a single NCA file with the tickets next to it.
     static func ncaFiles(in url: URL) -> (ncas: [URL], tickets: [URL]) {
         var ncas: [URL] = []
         var tickets: [URL] = []
@@ -151,7 +151,7 @@ enum FS {
         return (ncas, tickets)
     }
 
-    /// Führt `body` mit koordiniertem Lesezugriff aus (lädt iCloud-/Provider-Dateien bei Bedarf).
+    /// Runs `body` with coordinated read access (downloads iCloud/provider files if needed).
     static func coordinatedRead<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
         var coordinatorError: NSError?
         var result: Result<T, Error>?
@@ -163,7 +163,7 @@ enum FS {
         throw CocoaError(.fileReadUnknown)
     }
 
-    /// Löscht den Inhalt eines Ordners (nicht den Ordner selbst) und gibt die freigegebenen Bytes zurück.
+    /// Deletes the contents of a folder (not the folder itself) and returns the bytes freed.
     @discardableResult
     static func removeContents(of dir: URL) -> Int64 {
         guard let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return 0 }
@@ -175,7 +175,7 @@ enum FS {
         return freed
     }
 
-    /// Entfernt leere Unterordner. Gibt `true` zurück, wenn `dir` danach leer ist.
+    /// Removes empty subfolders. Returns `true` if `dir` is empty afterwards.
     @discardableResult
     static func removeEmptyDirectories(in dir: URL) -> Bool {
         guard let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else {
@@ -191,7 +191,7 @@ enum FS {
         return remaining == 0
     }
 
-    /// Temp, Cache, Inbox, abgebrochene Entpack-Reste und leere Ordner entfernen.
+    /// Remove temp, cache, inbox, leftovers of cancelled unpacking and empty folders.
     static func cleanTemporaryData(documents: URL, extractedDir: URL) -> Int64 {
         var freed: Int64 = 0
         freed += removeContents(of: fm.temporaryDirectory)
@@ -216,7 +216,7 @@ enum FS {
     }
 }
 
-/// Beobachtet einen Ordner (Anlegen, Löschen, Umbenennen von Einträgen) – z. B. Änderungen aus der Dateien-App.
+/// Watches a folder (entries created, deleted, renamed), e.g. changes from the Files app.
 final class DirectoryWatcher {
     private var source: DispatchSourceFileSystemObject?
 

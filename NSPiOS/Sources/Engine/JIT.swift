@@ -2,9 +2,9 @@ import Foundation
 import MachO
 import UIKit
 
-/// JIT über StikDebug: nötig für Spiele mit Oodle-komprimierten Shadern (z. B. Stray). Den Decoder aus dem Spielcode
-/// führt Native/gamedec.c dann nativ aus. Unter iOS 26 (TXM) gibt das Skript universal.js den ausführbaren Speicher her
-/// (brk #0xf00d) – deshalb wird das Skript nur angenommen, wenn NSPiOS JIT in diesem Prozess selbst angefordert hat.
+/// JIT through StikDebug: needed for games with Oodle-compressed shaders (e.g. Stray). Native/gamedec.c then runs the
+/// decoder from the game's code natively. On iOS 26 (TXM) the script universal.js hands out the executable memory
+/// (brk #0xf00d), so the script is only accepted if NSPiOS itself requested JIT in this process.
 @MainActor
 enum JIT {
     private typealias IntFn = @convention(c) () -> Int32
@@ -20,19 +20,19 @@ enum JIT {
         return dlsym(lib, name).map { unsafeBitCast($0, to: T.self) }
     }
 
-    /// JIT nutzbar: vorbereiteter Speicher von StikDebug liegt bereit, oder ein Debugger hängt am Prozess.
+    /// JIT usable: memory prepared by StikDebug is ready, or a debugger is attached to the process.
     static var enabled: Bool { (sym("nspios_jit_ready", IntFn.self)?() ?? 0) != 0 }
 
-    /// Hängt ein Debugger am Prozess (CS_DEBUGGED)?
+    /// Is a debugger attached to the process (CS_DEBUGGED)?
     static var debugged: Bool { (sym("nspios_jit_debugged", IntFn.self)?() ?? 0) != 0 }
 
     private typealias PoolFn = @convention(c) (Int, Int32, UnsafeMutablePointer<CChar>?, Int) -> Int32
 
-    /// Ausführbarer Speicher für den Oodle-Decoder (main des Spiels + Stubs), gleich nach dem Anhängen geholt.
+    /// Executable memory for the Oodle decoder (the game's main + stubs), fetched right after attaching.
     static let poolBytes = 384 << 20
 
-    /// Gleich nach der Rückkehr von StikDebug: Speicher holen und den Debugger loslassen (StikJIT-Reihenfolge). Danach
-    /// hängt NSPiOS nicht mehr an StikDebug – Minuten später im Bau angefragt, beendete das die App.
+    /// Right after returning from StikDebug: fetch the memory and let go of the debugger (StikJIT order). From then on
+    /// NSPiOS no longer depends on StikDebug; asking minutes later during the build ended the app.
     static func preparePool() -> String? {
         guard let fn = sym("nspios_jit_prepare_pool", PoolFn.self) else { return "nspios_jit_prepare_pool missing" }
         var err = [CChar](repeating: 0, count: 512)
@@ -40,11 +40,11 @@ enum JIT {
         return rc == 0 ? nil : String(cString: err)
     }
 
-    /// Spiel, das nach dem Einschalten von JIT neu gebaut wird.
+    /// Game that is rebuilt after turning JIT on.
     private(set) static var pendingTitle: String?
     private static var requested = false
 
-    /// Bundle-ID der Host-App (LiveContainer), an die sich StikDebug hängt – nicht die von NSPiOS in LiveContainer.
+    /// Bundle ID of the host app (LiveContainer) StikDebug attaches to, not that of NSPiOS inside LiveContainer.
     static var hostBundleID: String? {
         if let name = _dyld_get_image_name(0) {
             let exe = URL(fileURLWithPath: String(cString: name))
@@ -64,7 +64,7 @@ enum JIT {
         return c.url
     }
 
-    /// JIT bei StikDebug anfordern; nach der Rückkehr wird `titleID` neu gebaut.
+    /// Request JIT from StikDebug; `titleID` is rebuilt after returning.
     static func request(rebuild titleID: String?) {
         pendingTitle = titleID
         requested = true
@@ -81,7 +81,7 @@ enum JIT {
         }
     }
 
-    /// App wieder aktiv: sobald JIT läuft, das wartende Spiel neu bauen.
+    /// App active again: rebuild the waiting game as soon as JIT works.
     static func resume() {
         guard requested, let tid = pendingTitle else { return }
         Task { @MainActor in
@@ -100,16 +100,16 @@ enum JIT {
         }
     }
 
-    /// Braucht dieses Spiel JIT? Nur Spiele mit Oodle-komprimierten Shadern: vom Packer gemerkt, aus seiner letzten
-    /// Fehlermeldung oder aus seinem Oodle-Scan (cache/oodle/<Titel-ID>/*.json mit genannten Archiven).
+    /// Does this game need JIT? Only games with Oodle-compressed shaders: remembered by the packer, from its last
+    /// error message or from its Oodle scan (cache/oodle/<title ID>/*.json with archives named).
     nonisolated static func gameNeedsJIT(_ entry: GameEntry) -> Bool {
-        // entry.needsJIT zählt nicht mehr allein: ältere Builds setzten es bei jeder Packer-Meldung mit „Oodle“ darin (die
-        // Info-Zeile „Oodle scan reused … 0 archive(s) named“) – Outlast 2 verlangte dann plötzlich JIT
+        // entry.needsJIT alone no longer counts: older builds set it for every packer message containing "Oodle" (the
+        // info line "Oodle scan reused … 0 archive(s) named"), and Outlast 2 then suddenly asked for JIT
         if needsJIT(entry.lastError) { return true }
         return oodleScanNamesArchives(entry.titleID)
     }
 
-    /// Der Oodle-Scan des Packers (cache/oodle/<Titel-ID>/*.json) nennt Archive, die nur der Decoder des Spiels entpackt.
+    /// The packer's Oodle scan (cache/oodle/<title ID>/*.json) names archives only the game's decoder unpacks.
     nonisolated static func oodleScanNamesArchives(_ titleID: String) -> Bool {
         let dir = GameBuilder.root.appendingPathComponent("cache/oodle/\(titleID)", isDirectory: true)
         for file in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
@@ -121,11 +121,11 @@ enum JIT {
         return false
     }
 
-    /// Fehlertext des Packers: braucht das Spiel den Oodle-Decoder (also JIT)?
+    /// Error text of the packer: does the game need the Oodle decoder (that is, JIT)?
     nonisolated static func needsJIT(_ error: String?) -> Bool {
         guard let error else { return false }
-        // Nur die Abbruchzeile ([x] …) zählt, und nur wenn sie den Decoder des Spiels verlangt. Das Packer-Log davor nennt
-        // „Oodle“ auch bei Spielen, die ihn gar nicht brauchen („Oodle scan reused from the cache: 0 archive(s) named“).
+        // Only the abort line ([x] …) counts, and only if it asks for the game's decoder. The packer log before it mentions
+        // "Oodle" even for games that do not need it at all ("Oodle scan reused from the cache: 0 archive(s) named").
         let lines = error.split(separator: "\n").map(String.init)
         let fatal = lines.filter { $0.contains("[x]") }
         return (fatal.isEmpty ? lines : fatal).contains { line in

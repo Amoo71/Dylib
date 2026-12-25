@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Bricht ab, wenn in einem Ordner etwas auf das Repo hinweist, in dem gebaut wurde (Besitzer, Pfad, Commit).
-#   leak_check.sh <Ordner> [weitere Suchbegriffe …]
+# Fails if anything in a folder points to the repo it was built in (owner, path, commit).
+#   leak_check.sh <folder> [further search terms …]
 set -euo pipefail
 DIR=$1; shift
 REPO=${GITHUB_REPOSITORY:-}
@@ -9,11 +9,11 @@ if [ -n "$REPO" ]; then terms+=("${REPO%%/*}" "${REPO##*/}/${REPO##*/}"); fi
 bad=0
 for t in "${terms[@]}"; do
   [ -n "$t" ] || continue
-  # die Begriffe selbst kommen nicht ins Log
+  # the terms themselves do not go into the log
   hits=$(grep -rlaiF -e "$t" "$DIR" || true)
-  if [ -n "$hits" ]; then echo "::error::Hinweis auf das Repo in:"; echo "$hits" | head -20; bad=1; fi
+  if [ -n "$hits" ]; then echo "::error::points to the repo:"; echo "$hits" | head -20; bad=1; fi
   names=$(cd "$DIR" && find . | grep -iF -e "$t" || true)
-  if [ -n "$names" ]; then echo "::error::Hinweis auf das Repo in einem Dateinamen"; bad=1; fi
+  if [ -n "$names" ]; then echo "::error::a file name points to the repo"; bad=1; fi
 done
 [ "$bad" = 0 ] || exit 1
-echo "leak_check: $(basename "$DIR") sauber (${#terms[@]} Begriffe)"
+echo "leak_check: $(basename "$DIR") clean (${#terms[@]} terms)"

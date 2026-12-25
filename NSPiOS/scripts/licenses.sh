@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kopiert die Lizenztexte von NSPiOS und aller verwendeten Projekte in einen Ordner (nach scripts/fetch_deps.sh).
+# Copies the licence texts of NSPiOS and all projects used into a folder (after scripts/fetch_deps.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=$1; mkdir -p "$OUT"

@@ -15,7 +15,7 @@ enum UnzipError: LocalizedError {
     }
 }
 
-/// Minimaler ZIP-Entpacker (stored + deflate) für IPAs.
+/// Minimal ZIP unpacker (stored + deflate) for IPAs.
 enum Unzip {
     static func extract(_ archive: URL, to destination: URL) throws {
         let zip = try Data(contentsOf: archive, options: .alwaysMapped)
@@ -49,7 +49,7 @@ enum Unzip {
             let name = String(decoding: zip.bytes(p + 46, nameLength), as: UTF8.self)
             p += 46 + nameLength + extraLength + commentLength
 
-            // Pfad-Sicherheit
+            // Path safety
             let parts = name.split(separator: "/")
             guard !name.hasPrefix("/"), !parts.contains("..") else { throw UnzipError.corrupt(name) }
             let target = destination.appendingPathComponent(name)
@@ -58,7 +58,7 @@ enum Unzip {
                 try fm.createDirectory(at: target, withIntermediateDirectories: true)
                 continue
             }
-            // Symlinks überspringen
+            // Skip symlinks
             if mode & 0o170000 == 0o120000 { continue }
 
             guard localOffset + 30 <= zip.count, zip.le32(localOffset) == 0x0403_4B50 else { throw UnzipError.corrupt(name) }
@@ -110,7 +110,7 @@ enum SelfUpdateError: LocalizedError {
     }
 }
 
-/// Ersetzt die eigenen App-Dateien (funktioniert, wenn das Bundle beschreibbar ist – z. B. in LiveContainer).
+/// Replaces the app's own files (works if the bundle is writable, e.g. in LiveContainer).
 enum SelfUpdater {
     static var bundleURL: URL { Bundle.main.bundleURL }
 
@@ -153,7 +153,7 @@ enum SelfUpdater {
             }
         }
 
-        // LiveContainer-Metadaten so anpassen, dass es die neue Binary beim nächsten Start neu vorbereitet
+        // Adjust LiveContainer's metadata so that it prepares the new binary again on the next start
         let lcInfo = target.appendingPathComponent("LCAppInfo.plist")
         if fm.fileExists(atPath: lcInfo.path),
            let data = try? Data(contentsOf: lcInfo),
@@ -165,7 +165,7 @@ enum SelfUpdater {
         }
     }
 
-    /// Neue Datei per atomarem rename über die alte legen (laufende Binary bleibt gültig).
+    /// Put the new file over the old one with an atomic rename (the running binary stays valid).
     private static func replaceAtomically(_ destination: URL, with source: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -180,7 +180,7 @@ enum SelfUpdater {
         }
     }
 
-    /// Neue Info.plist übernehmen, aber Einträge von LiveContainer (LC…) und die Bundle-ID behalten.
+    /// Take over the new Info.plist but keep LiveContainer's entries (LC…) and the bundle ID.
     private static func mergeInfoPlist(new source: URL, into destination: URL) throws {
         let newData = try Data(contentsOf: source)
         guard var merged = try PropertyListSerialization.propertyList(from: newData, format: nil) as? [String: Any] else {
@@ -202,12 +202,12 @@ enum SelfUpdater {
         }
     }
 
-    /// Schlüssel, die LiveContainer beim Vorbereiten/Signieren setzt → entfernen erzwingt Neu-Vorbereitung.
+    /// Keys LiveContainer sets when preparing/signing → removing them forces it to prepare the app again.
     private static func isPreparationKey(_ key: String) -> Bool {
         key == "LCPatchRevision" || key.contains("Sign")
     }
 
-    /// Beendet die App, damit die neue Version beim nächsten Öffnen startet.
+    /// Ends the app so that the new version starts the next time it is opened.
     static func restart() -> Never {
         exit(0)
     }

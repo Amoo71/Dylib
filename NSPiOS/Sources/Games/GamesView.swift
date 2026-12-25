@@ -1,7 +1,7 @@
 import SwiftUI
 import PhotosUI
 
-/// Drei Ansichten derselben Spiele
+/// Three views of the same games
 enum GamesLayout: String, CaseIterable, Identifiable {
     case cases, cards, list
     static let key = "gamesLayout"
@@ -24,7 +24,7 @@ enum GamesLayout: String, CaseIterable, Identifiable {
     }
 }
 
-/// Alles, was im Spiele-Tab als Blatt aufgeht
+/// Everything that opens as a sheet in the Games tab
 private enum GameSheet: Identifiable {
     case add
     case mods(GameEntry), otherFiles(GameEntry), settings(GameEntry), log(GameEntry), installUpdate(GameEntry), tv(GameEntry)
@@ -42,7 +42,7 @@ private enum GameSheet: Identifiable {
     }
 }
 
-/// Tab „Games“: gebaute Spiele starten, verwalten, Einstellungen pro Spiel.
+/// "Games" tab: start and manage built games, settings per game.
 struct GamesView: View {
     @EnvironmentObject private var store: FileStore
     @ObservedObject private var library = GameLibrary.shared
@@ -58,7 +58,7 @@ struct GamesView: View {
     @State private var pickingCover = false
     @State private var pickedCover: PhotosPickerItem?
     @State private var centered: String?
-    /// Hülle, die gerade aufgeht (dreht sich nach vorn) bzw. offen ist
+    /// Case that is opening right now (turns to the front) or is open
     @State private var opening: String?
     @State private var opened: String?
     @State private var openFrom: CGRect?
@@ -127,7 +127,7 @@ struct GamesView: View {
             .task { await library.refresh() }
             .task(id: library.games) { await reloadFacts() }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await reloadFacts() } }   // zurück aus LiveContainer: Spiel jetzt signiert?
+                if phase == .active { Task { await reloadFacts() } }   // back from LiveContainer: is the game signed now?
             }
             .onChange(of: library.message) { _, text in
                 if let text { store.toast = text; library.message = nil }
@@ -171,7 +171,7 @@ struct GamesView: View {
         #endif
     }
 
-    // MARK: Inhalt
+    // MARK: Content
 
     private var liveContainerNotice: some View {
         Label(L("Games run inside LiveContainer – install NSPiOS there.",
@@ -216,7 +216,7 @@ struct GamesView: View {
 
     private var centeredGame: GameEntry? { centered.flatMap { library.game($0) } ?? library.games.first }
 
-    /// Name und Zustand der Hülle in der Mitte
+    /// Name and state of the case in the middle
     private func caption(_ game: GameEntry) -> some View {
         let hints = GameHint.all(game, facts(game), captured: captured(game))
         return VStack(spacing: 8) {
@@ -253,7 +253,7 @@ struct GamesView: View {
         .animation(.smooth(duration: 0.25), value: game.id)
     }
 
-    // MARK: Hülle öffnen
+    // MARK: Opening a case
 
     private func open(_ game: GameEntry) {
         guard opened == nil, opening == nil else { return }
@@ -264,7 +264,7 @@ struct GamesView: View {
                     withAnimation(.smooth(duration: 0.35)) { centered = game.titleID }
                     try? await Task.sleep(for: .milliseconds(360))
                 } else {
-                    try? await Task.sleep(for: .milliseconds(200))   // dreht sich flach nach vorn
+                    try? await Task.sleep(for: .milliseconds(200))   // turns flat to the front
                 }
                 let width = carouselFrame.height / CoverArt.aspect
                 openFrom = carouselFrame.height > 10
@@ -288,12 +288,12 @@ struct GamesView: View {
                              closed: { opened = nil; opening = nil }) { menu(for: game) }
                     .id(id)
             } else {
-                Color.clear.onAppear { opened = nil; opening = nil }   // inzwischen gelöscht
+                Color.clear.onAppear { opened = nil; opening = nil }   // deleted in the meantime
             }
         }
     }
 
-    // MARK: Daten
+    // MARK: Data
 
     private func facts(_ game: GameEntry) -> GameFacts { facts[game.titleID] ?? GameFacts() }
     private func captured(_ game: GameEntry) -> Int { library.captured[game.titleID] ?? 0 }
@@ -305,7 +305,7 @@ struct GamesView: View {
             Dictionary(games.map { ($0.titleID, GameFacts.collect($0)) }, uniquingKeysWith: { first, _ in first })
         }.value
         if fresh != facts { facts = fresh }
-        // Beim ersten Mal liegt das zuletzt gespielte Spiel vorn
+        // The first time, the game played last is at the front
         if centered == nil, let last = fresh.filter({ $0.value.lastPlayed != nil }).max(by: { $0.value.lastPlayed! < $1.value.lastPlayed! }) {
             centered = last.key
         }
@@ -356,7 +356,7 @@ struct GamesView: View {
     }
 
     #if targetEnvironment(simulator)
-    /// Nur für Bildschirmfotos im Simulator (scripts/ui_shots.sh): `-demoOpen YES` klappt die erste Hülle auf.
+    /// Only for simulator screenshots (scripts/ui_shots.sh): `-demoOpen YES` opens the first case.
     private func demoOpen() async {
         if let name = UserDefaults.standard.string(forKey: "demoSheet") {
             try? await Task.sleep(for: .seconds(2))
@@ -370,9 +370,9 @@ struct GamesView: View {
     #endif
 }
 
-// MARK: - Alle Optionen (Hülle, Karte oder Zeile gedrückt halten)
+// MARK: - All options (hold a case, cartridge or row)
 
-/// Eigene View: ihr Inhalt entsteht erst beim Öffnen des Menüs, nicht bei jedem Neuzeichnen der Spielansicht.
+/// A view of its own: its content is only created when the menu opens, not on every redraw of the game view.
 private struct GameMenu: View {
     let game: GameEntry
     let building: Bool
@@ -457,7 +457,7 @@ private struct GameMenu: View {
     }
 }
 
-// MARK: - Ansicht „Liste“
+// MARK: - "List" view
 
 private struct GameRow: View {
     let game: GameEntry
@@ -517,9 +517,9 @@ private struct GameRow: View {
     }
 }
 
-// MARK: - Hinzufügen
+// MARK: - Adding
 
-/// Sucht die entpackten Spiele im Hintergrund und zeigt sie zur Auswahl.
+/// Looks for the unpacked games in the background and shows them for selection.
 private struct GamePicker: View {
     let folder: URL
     var only: String?
@@ -608,13 +608,13 @@ struct AddGameSheet: View {
     }
 }
 
-// MARK: - Einstellungen pro Spiel (Documents/env.txt)
+// MARK: - Settings per game (Documents/env.txt)
 
 struct GameSettingsSheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
-    /// 60-fps-Code (Community) nur für dieses Spiel; nil = wird noch gesucht
+    /// 60 fps code (community) for this game only; nil = still searching
     @State private var ownCheats: [Community.Cheat]?
     @State private var buildID: String?
     @State private var fps60 = false
@@ -629,7 +629,7 @@ struct GameSettingsSheet: View {
         let key: String
         let title: String
         let icon: String
-        let pairs: [(String, String)]   // (Wert, Anzeige)
+        let pairs: [(String, String)]   // (value, label)
         var id: String { key }
         var choices: [Choice] { pairs.map { Choice(value: $0.0, label: $0.1) } }
     }
@@ -641,7 +641,7 @@ struct GameSettingsSheet: View {
         var id: String { title }
     }
 
-    /// Fertige Kombinationen (nxnative v59, settings.tsv): leer = Standard des Spiels.
+    /// Ready-made combinations (nxnative v59, settings.tsv): empty = the game's default.
     private struct Preset: Identifiable {
         let title: String
         let subtitle: String
@@ -858,9 +858,9 @@ struct GameSettingsSheet: View {
         }
     }
 
-    /// DM_PSO_ASYNC gibt es nur in der eigenen Spiel-Shell (ShellPatches/0006): Szenen-Objekte warten nicht auf ihren Shader.
-    /// DM_PRESENT_DRAIN: nach einem Ruckler bleibt sonst dauerhaft ein Bild in der Warteschlange stehen (33 ms bei 30 fps);
-    /// nxnative hat es auf dem Mac an, auf iOS mangels Messung aus – daher hier ein Schalter.
+    /// DM_PSO_ASYNC only exists in our own game shell (ShellPatches/0006): scene objects do not wait for their shader.
+    /// DM_PRESENT_DRAIN: after a stutter one frame otherwise stays in the queue for good (33 ms at 30 fps);
+    /// nxnative has it on for the Mac and off for iOS because it was never measured there, hence a switch here.
     private var smoothSection: some View {
         Section {
             if game.program.isExperimental {
@@ -905,12 +905,12 @@ struct GameSettingsSheet: View {
     }
 }
 
-// MARK: - Build-Log
+// MARK: - Build log
 
 struct GameLogSheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
-    @State private var kind = 0          // 0 = Spiel-Log (log.txt), 1 = Build-Log
+    @State private var kind = 0          // 0 = game log (log.txt), 1 = build log
     @State private var text = ""
     @State private var chunks: [String] = []
     @State private var loading = false
@@ -919,8 +919,8 @@ struct GameLogSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                // Kein Markieren im Text: es reichte nur über ein Stück (60 Zeilen), kopierte Logs hörten mittendrin auf
-                // In Stücken: ein einziger Text mit über 100.000 Zeichen ließ das Blatt beim Öffnen und Scrollen stocken
+                // No text selection: it only covered one piece (60 lines), and copied logs stopped in the middle
+                // In pieces: a single text of over 100,000 characters made the sheet stutter when opening and scrolling
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
                         Text(chunk)
@@ -973,7 +973,7 @@ struct GameLogSheet: View {
         }
     }
 
-    /// Spiel- und Build-Log zusammen, vollständig: das eine erklärt das andere, und beide werden immer gebraucht
+    /// Game and build log together, complete: one explains the other, and both are always needed
     private func copyAll() async {
         let game = game, shown = text, kind = kind
         var all = shown
@@ -989,7 +989,7 @@ struct GameLogSheet: View {
         withAnimation { copied = false }
     }
 
-    /// Lesen, Kürzen und Zerlegen abseits des Hauptthreads (das Spiel-Log hat oft mehrere MB)
+    /// Read, shorten and split off the main thread (the game log is often several MB)
     private func load() async {
         text = ""; chunks = []; loading = true
         let full = await Self.read(game, kind: kind)
@@ -1014,7 +1014,7 @@ struct GameLogSheet: View {
         }.value
     }
 
-    /// log.txt der Spiel-Shell (Documents des Spiels in LiveContainer) plus Shader-Status.
+    /// log.txt of the game shell (the game's Documents in LiveContainer) plus shader status.
     nonisolated static func gameLog(_ start: String, docs: URL?) -> String {
         var header = start
         guard let docs else { return header + "(no LiveContainer data folder)" }
@@ -1022,8 +1022,8 @@ struct GameLogSheet: View {
         if let env = try? String(contentsOf: docs.appendingPathComponent("env.txt"), encoding: .utf8) {
             header += "env.txt:\n\(env)\n"
         }
-        // Ergebnis des einmaligen Shader-Scans der Shell (nvncap/ue3_scan*.txt): steht nur dort, wenn das Log des Laufs
-        // schon überschrieben ist – und erklärt, warum ein späterer Start nicht mehr scannt
+        // Result of the shell's one-time shader scan (nvncap/ue3_scan*.txt): only there if the log of that run has
+        // already been overwritten, and it explains why a later start does not scan any more
         let capDir = docs.appendingPathComponent("nvncap")
         let scanMarks = ((try? FileManager.default.contentsOfDirectory(atPath: capDir.path)) ?? [])
             .filter { $0.hasPrefix("ue3_scan") && $0.hasSuffix(".txt") }.sorted()
@@ -1033,7 +1033,7 @@ struct GameLogSheet: View {
             let body = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             header += "nvncap/\(name) (\(when)): " + body.split(separator: "\n").joined(separator: ", ") + "\n"
         }
-        // Das Protokoll des letzten Shader-Scans (im Spiel-Log steht es mitten drin und fällt beim Kürzen weg)
+        // The log of the last shader scan (in the game log it sits in the middle and is dropped when shortening)
         let scanLogs = ((try? FileManager.default.contentsOfDirectory(atPath: capDir.path)) ?? [])
             .filter { $0.hasPrefix("ue3_scan") && $0.hasSuffix(".log") }.sorted()
         for name in scanLogs {
@@ -1041,8 +1041,8 @@ struct GameLogSheet: View {
             let lines = String(decoding: raw, as: UTF8.self).split(separator: "\n")
             header += "nvncap/\(name):\n" + lines.prefix(60).joined(separator: "\n") + "\n"
         }
-        // Verlustfrei-tolerant lesen: die Shell schreibt mitunter Bytes aus dem Spielcode ins Log (Oodle-Scan); strenges UTF-8
-        // ließ dann die ganze Datei als „fehlt“ erscheinen
+        // Read tolerantly: the shell sometimes writes bytes from the game's code into the log (Oodle scan); strict UTF-8
+        // then made the whole file appear as "missing"
         let logURL = docs.appendingPathComponent("log.txt"), prevURL = docs.appendingPathComponent("log.prev.txt")
         guard let data = (try? Data(contentsOf: logURL)) ?? (try? Data(contentsOf: prevURL)) else {
             return header + "(no log.txt yet – start the game once)"
@@ -1054,7 +1054,7 @@ struct GameLogSheet: View {
         }
         header += "NSPiOS build \(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") · now \(Date()) · log written \(when(logURL)) · \(formatBytes(FS.freeSpace())) free\n"
         var out = header + "\n" + condensed(log)
-        // Kurzes Log: das Spiel kam nicht weit oder wurde gerade erst gestartet – was davor war, steht im Log der Runde davor
+        // Short log: the game did not get far or was only just started; what came before is in the log of the previous run
         if log.utf8.count < 30_000, FileManager.default.fileExists(atPath: logURL.path), let old = try? Data(contentsOf: prevURL), !old.isEmpty {
             out += "\n\n== previous run (log.prev.txt, \(when(prevURL))) ==\n" + condensed(String(decoding: old, as: UTF8.self))
         }
@@ -1063,14 +1063,14 @@ struct GameLogSheet: View {
 
     nonisolated private static func condensed(_ log: String) -> String {
         guard log.count > 80_000 else { return log }
-        // Lang: Anfang (Start, Shader-Vorbereitung), dann jede Fehler-/Warnzeile (je Text einmal, mit Anzahl), dann das Ende –
-        // früher nur das Ende, und genau die Fehler vom Start fehlten
+        // Long: beginning (start, shader preparation), then every error/warning line (each text once, with a count), then the end;
+        // it used to be only the end, and exactly the errors from the start were missing
         let lines = log.split(separator: "\n", omittingEmptySubsequences: false)
         let marks = ["[RED]", "【红】", "RED_", "FATAL", "rror", "cannot", "refused", "no vertex shader", "not translated",
                      "no uniform buffer", "missing", "unsupported", "DM_PSO_ASYNC", "mismatch", "fallback", "invalid", "failed", "編不過", "编不过"]
         var seen: [String: Int] = [:], order: [String] = []
         for line in lines.dropFirst(400) where marks.contains(where: { line.contains($0) }) {
-            // Zahlen weg, damit gleiche Meldungen mit anderen Adressen zusammenfallen
+            // Drop numbers so that the same messages with other addresses are combined
             let key = String(line.prefix(160)).replacingOccurrences(of: "[0-9a-fx]+", with: "#", options: .regularExpression)
             if seen[key] == nil { order.append(String(line.prefix(600))); seen[key] = 0 }
             seen[key]! += 1
@@ -1085,7 +1085,7 @@ struct GameLogSheet: View {
         return out + "…\n" + lines.suffix(300).joined(separator: "\n")
     }
 
-    /// Shader-Split des letzten Baus (<Spiel>/<Ordner>/<ID>_pack/logs/shader_split.log) und das Log des Oodle-Decoders.
+    /// Shader split of the last build (<game>/<folder>/<ID>_pack/logs/shader_split.log) and the log of the Oodle decoder.
     nonisolated static func shaderLog(_ game: GameEntry) -> String {
         let fm = FileManager.default
         let root = GameBuilder.gamesRoot.appendingPathComponent(game.titleID)
@@ -1105,7 +1105,7 @@ struct GameLogSheet: View {
                     guard let s = try? String(contentsOf: logs.appendingPathComponent(name), encoding: .utf8), !s.isEmpty else { continue }
                     text += "\n== \(name) (\(s.count) characters)\n"
                     if s.count <= 60_000 { text += s; continue }
-                    // lang: Anfang, alle roten Zeilen, Ende
+                    // long: beginning, all red lines, end
                     let lines = s.split(separator: "\n", omittingEmptySubsequences: false)
                     text += lines.prefix(150).joined(separator: "\n") + "\n…\n"
                     let red = lines.filter { $0.contains("[RED]") || $0.contains("[x]") || $0.contains("[!]") }

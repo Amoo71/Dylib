@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Packt den Quellcode von NSPiOS (nur versionierte Dateien) samt Lizenztexten und Build-Ständen in ein ZIP, das man so in ein
-# eigenes GitHub-Repo legen kann. Nichts darin weist auf das Repo hin, in dem gebaut wurde (sonst Abbruch).
-# Aufruf nach scripts/fetch_deps.sh: source_zip.sh <Version, z. B. v1.0.0-beta> <Zielordner>
+# Packs the source code of NSPiOS (versioned files only) with licence texts and build states into a ZIP that can be put into
+# a GitHub repo as it is. Nothing in it points to the repo it was built in (otherwise it fails).
+# Usage after scripts/fetch_deps.sh: source_zip.sh <version, e.g. v1.0.0-beta> <target folder>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TAG=$1; mkdir -p "$2"; OUT=$(cd "$2" && pwd)
 NAME="NSPiOS-$TAG-source"; TMP=$(mktemp -d); TOP=$(git rev-parse --show-toplevel); D="$TMP/$NAME"
-[ ! -e "$OUT/$NAME.zip" ] || { echo "::error::source_zip: $OUT/$NAME.zip gibt es schon"; exit 1; }
+[ ! -e "$OUT/$NAME.zip" ] || { echo "::error::source_zip: $OUT/$NAME.zip already exists"; exit 1; }
 mkdir "$D"
 git -C "$TOP" archive HEAD NSPiOS .github/workflows/nspios.yml .github/workflows/nspios-ui.yml | tar -x -C "$D"
-cp README.md LICENSE "$D/"   # GitHub zeigt beide nur im obersten Ordner
+cp README.md LICENSE "$D/"   # GitHub only shows both in the top folder
 bash scripts/licenses.sh "$D/licenses"
 {
   echo "NSPiOS $TAG"

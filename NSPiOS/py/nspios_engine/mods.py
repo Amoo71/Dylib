@@ -1,9 +1,9 @@
-"""Mods für den nxnative-Weg: Code-Patches (IPS, IPS32, pchtxt) in die NSO-Module und RomFS-Ebenen, vor dem Packen.
+"""Mods for the nxnative route: code patches (IPS, IPS32, pchtxt) into the NSO modules and RomFS layers, before packing.
 
-Auf dem iPhone sind die Codeseiten des Spiels signiert: Patches, die Code ändern (60-fps-Mods, Fixes), müssen deshalb
-in die Module, bevor der Packer sie umschreibt. Atmosphère-Konvention: Ein Patch gilt dem Modul, dessen Build-ID
-(Module-ID) mit dem Dateinamen bzw. `@nsobid-` beginnt; IPS-Offsets zählen ab dem Dateianfang des NSO mit seinem
-0x100-Byte-Kopf, pchtxt-Offsets plus `@flag offset_shift` (Standard 0) ebenso.
+On the iPhone the game's code pages are signed: patches that change code (60 fps mods, fixes) therefore have to go
+into the modules before the packer rewrites them. Atmosphère convention: a patch applies to the module whose build ID
+(module ID) begins with the file name or `@nsobid-`; IPS offsets count from the beginning of the NSO file with its
+0x100-byte header, and so do pchtxt offsets plus `@flag offset_shift` (default 0).
 """
 import os, shutil, struct
 
@@ -18,7 +18,7 @@ def _lz4_decompress(data, size):
 
 
 def read_nso(blob):
-    """→ (Kopf-Bytes, Build-ID hex, Speicherabbild, Segmente [(mem_off, size)], bss)"""
+    """→ (header bytes, build ID hex, memory image, segments [(mem_off, size)], bss)"""
     if blob[:4] != b'NSO0':
         raise ValueError('not an NSO')
     flags = struct.unpack_from('<I', blob, 0xC)[0]
@@ -40,9 +40,9 @@ def read_nso(blob):
 
 
 def write_nso(header, image, segs):
-    """Unkomprimiertes NSO: Segmente hintereinander nach dem Kopf, Prüfsummen-Flags aus."""
+    """Uncompressed NSO: segments one after another behind the header, checksum flags off."""
     header = bytearray(header)
-    struct.pack_into('<I', header, 0xC, 0)            # nicht komprimiert, keine Segment-Hash-Prüfung
+    struct.pack_into('<I', header, 0xC, 0)            # not compressed, no segment hash check
     out = bytearray(header)
     for i, (m, s) in enumerate(segs):
         file_off = len(out)
@@ -55,7 +55,7 @@ def write_nso(header, image, segs):
 # ---- Patches ----
 
 def parse_ips(data):
-    """IPS / IPS32 → [(offset, bytes)] (Offsets wie in der Datei: ab NSO-Dateianfang mit Kopf)."""
+    """IPS / IPS32 → [(offset, bytes)] (offsets as in the file: from the beginning of the NSO file with its header)."""
     if data[:5] == b'IPS32':
         pos, width, eof = 5, 4, b'EEOF'
     elif data[:5] == b'PATCH':
@@ -77,7 +77,7 @@ def parse_ips(data):
 
 
 def parse_pchtxt(text):
-    """pchtxt (IPSwitch) → [(build_id_prefix, [(offset, bytes)])]. Nur aktivierte Blöcke (@enabled) zählen."""
+    """pchtxt (IPSwitch) → [(build_id_prefix, [(offset, bytes)])]. Only enabled blocks (@enabled) count."""
     result, current, patches = [], None, []
     shift, enabled, stopped = 0, True, False
 
@@ -128,7 +128,7 @@ def parse_pchtxt(text):
 
 
 def collect_patches(paths):
-    """→ {Build-ID-Präfix: [(offset ab Dateianfang, bytes)]}"""
+    """→ {build ID prefix: [(offset from the beginning of the file, bytes)]}"""
     by_id = {}
     for path in paths:
         name = os.path.basename(path)
@@ -144,7 +144,7 @@ def collect_patches(paths):
 
 
 def patch_exefs(src, out, paths):
-    """Kopiert ExeFS nach out und spielt passende Patches ein. → (Module, angewandte Patches)."""
+    """Copies ExeFS to out and applies matching patches. → (modules, applied patches)."""
     if os.path.isdir(out):
         shutil.rmtree(out)
     os.makedirs(out)
@@ -189,7 +189,7 @@ def _link(src, dst):
 
 
 def layer_romfs(src, out, layers):
-    """Hardlink-Baum von src, darüber die Mod-Ebenen (spätere gewinnen). → überlagerte Dateien."""
+    """Hard-link tree of src with the mod layers on top (later ones win). → overlaid files."""
     if os.path.isdir(out):
         shutil.rmtree(out)
     for base, _dirs, files in os.walk(src, followlinks=True):

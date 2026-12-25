@@ -1,2 +1,2 @@
-"""Platzhalter: fontTools wird nur beim Bauen der Shell gebraucht, nicht beim Packen."""
+"""Placeholder: fontTools is only needed for building the shell, not for packing."""
 version = '0.0-nspios'

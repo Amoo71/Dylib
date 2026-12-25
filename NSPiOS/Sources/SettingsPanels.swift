@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Ein kleines Fenster der Einstellungen: so hoch wie sein Inhalt, sonst scrollbar.
+/// A small settings window: as high as its content, otherwise scrollable.
 struct SettingsPanelSheet: View {
     let panel: SettingsPanel
     @AppStorage(Prefs.theme) private var themeRaw = AppTheme.dark.rawValue
@@ -52,7 +52,7 @@ struct SettingsPanelSheet: View {
     }
 }
 
-/// Gruppe mit Trennlinien zwischen den Zeilen.
+/// Group with separators between the rows.
 struct PanelGroup<Content: View>: View {
     var title: String?
     var footer: String?
@@ -83,7 +83,7 @@ struct PanelGroup<Content: View>: View {
     }
 }
 
-/// Zeile zum Antippen
+/// Row to tap
 private struct PanelButton<Trailing: View>: View {
     let label: SettingLabel
     let action: () -> Void
@@ -124,7 +124,7 @@ private struct PanelPicker<Value: Hashable, Options: View>: View {
     }
 }
 
-// MARK: - Darstellung
+// MARK: - Appearance
 
 private struct AppearancePanel: View {
     @Binding var themeRaw: String
@@ -173,7 +173,7 @@ private struct AppearancePanel: View {
     }
 }
 
-// MARK: - Speicher
+// MARK: - Storage
 
 private struct StoragePanel: View {
     @EnvironmentObject private var store: FileStore
@@ -271,7 +271,7 @@ private struct KeysPanel: View {
     }
 }
 
-// MARK: - Entpacken
+// MARK: - Unpacking
 
 private struct ExtractionPanel: View {
     @AppStorage(FileStore.deleteAfterExtractKey) private var deleteAfterExtract = false
@@ -325,7 +325,7 @@ private struct UpdatesPanel: View {
             PanelButton(label: SettingLabel(title, icon: "arrow.down.app.fill", color: Theme.accent)) {
                 switch updater.phase {
                 case .installed: updater.restart()
-                case .available: updater.showSheet = true   // RootView schließt dieses Fenster zuerst
+                case .available: updater.showSheet = true   // RootView closes this window first
                 default: Task { await updater.check(userInitiated: true) }
                 }
             } trailing: {

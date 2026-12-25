@@ -1,12 +1,12 @@
-"""Vorläufiges nxnative-Profil für ein Spiel ohne Profil – auf dem iPhone, wie upstream es auf dem Mac macht.
+"""Provisional nxnative profile for a game without one, on the iPhone, the way upstream does it on the Mac.
 
-dm/games/profile_guess.py liest aus den Spieldateien, was sich daraus ergibt: welche Module geladen werden, das
-Speicher-Layout, Engine-Voreinstellungen und den Grafikweg (NVN, Vulkan mit SPIR-V, Vulkan mit Aufnahme, OpenGL).
-Das Profil trägt keine Build-Zeile: nxn_pack.py leitet daraus für die vorhandenen Dateien ein Profil ab und nimmt die
-Shader-Tabellen aus genau diesen Dateien (derselbe Weg wie bei einer nicht registrierten Version).
+dm/games/profile_guess.py reads from the game files what can be derived from them: which modules are loaded, the
+memory layout, engine presets and the graphics route (NVN, Vulkan with SPIR-V, Vulkan with capture, OpenGL).
+The profile has no build line: nxn_pack.py derives a profile for the existing files from it and takes the
+shader tables from exactly these files (the same way as for a version that is not registered).
 
-Was nur mit einem Mac geht (Oodle-Archive, Unreal-Paks mit eingebetteten Shadern, zur Laufzeit kompilierte GLSL-Shader,
-OpenGL-Spiele) oder 32-Bit-Code wird vorher erkannt und klar gemeldet, statt mitten im Build zu scheitern.
+What only works with a Mac (Oodle archives, Unreal paks with embedded shaders, GLSL shaders compiled at run time,
+OpenGL games) or 32-bit code is detected beforehand and reported clearly instead of failing in the middle of the build.
 """
 import json, os, re, sys
 from pathlib import Path
@@ -28,10 +28,10 @@ def _ipa_name(name, tid):
 
 
 def make(args):
-    """args: packer, tid, exefs, romfs, name, version (dezimal) → {route, status, reason, profile}"""
+    """args: packer, tid, exefs, romfs, name, version (decimal) → {route, status, reason, profile}"""
     packer = Path(args['packer'])
     from nspios_engine import packer as engine
-    engine._install()            # iOS-Ersatz für Unterprozesse, zstd, multiprocessing – wie beim Packen
+    engine._install()            # iOS replacement for subprocesses, zstd, multiprocessing, as when packing
     _paths(packer)
     import profile_guess as pg
 
@@ -50,8 +50,8 @@ def make(args):
     if (pdir / 'game.tsv').is_file() and not mark.is_file():
         return {'route': '', 'status': 'registered', 'reason': 'the game has a real profile', 'profile': str(pdir)}
 
-    # Virtueller Adressspeicher + eigener Heap: upstream misst das Speicher-Layout mit einem Probelauf im Mac-Host
-    # (build_ipa_from_nsp.py heap_check). Auf dem iPhone bleibt es geraten – oft schwarzer Bildschirm oder Absturz.
+    # Virtual address memory + own heap: upstream measures the memory layout with a test run in the Mac host
+    # (build_ipa_from_nsp.py heap_check). On the iPhone it stays a guess, often a black screen or a crash.
     try:
         heap_check = bool(pg.heap_check_needed(exefs))
     except Exception:
@@ -76,7 +76,7 @@ def make(args):
         return result('gl', 'gl', S['graphics'][1])
     route = 'nvn' if graphics == 'nvn' else ('vulkan-capture' if on('vk_capture') else 'vulkan')
 
-    # game.tsv wie scripts/build_ipa_from_nsp.py write_profile, ohne Build-Zeile (→ abgeleitetes Profil aus den Dateien)
+    # game.tsv as in scripts/build_ipa_from_nsp.py write_profile, without a build line (→ profile derived from the files)
     import shutil
     shutil.rmtree(pdir, ignore_errors=True)
     pdir.mkdir(parents=True, exist_ok=True)
@@ -105,12 +105,12 @@ def make(args):
              '# ---- Files ----', *key('modules'), 'romfs_marker%s%s' % (T, R['biggest'][1]), 'zip_store%s%s' % (T, ':'.join(store + ['.metallib'])), '',
              '# ---- Memory ----', *key('mem_reserve'), *key('mem_alias'), *key('mem_stack'), *key('app_pool'), *key('sys_resource'), '',
              '# ---- Shader split ----', *key('shader_groups', ' '.join(groups) or '/=romfs'), 'shader_note%s%s shaders' % (T, name)]
-    for k, (v, reason) in G.items():   # Engine-Voreinstellungen (profile_guess.engine), die oben nicht stehen
+    for k, (v, reason) in G.items():   # engine presets (profile_guess.engine) that are not above
         if k not in ('modules', 'mem_reserve', 'mem_alias', 'mem_stack', 'app_pool', 'sys_resource', 'shader_groups', 'pad_layout', 'op_mode') and v is not None:
             lines += (['# %s' % reason] if reason else []) + ['%s%s%s' % (k, T, v)]
     (pdir / 'game.tsv').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
-    # Grafikweg so, wie nxn_pack.py graphics_route ihn aus dem Profil liest
+    # graphics route the way nxn_pack.py graphics_route reads it from the profile
     if route == 'vulkan':
         (pdir / 'shader_map.tsv').write_text('# Vulkan game: no NVN shaders (provisional profile)\npackage\tindex\tstage\tdm_ctl_sha16\tsource\n', encoding='utf-8')
     elif route == 'vulkan-capture':

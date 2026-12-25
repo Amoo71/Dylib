@@ -1,1 +1,1 @@
-"""NSPiOS-Engine: Python-Seite der On-Device-Werkzeuge (nxnative-Packer)."""
+"""NSPiOS engine: Python side of the on-device tools (nxnative packer)."""

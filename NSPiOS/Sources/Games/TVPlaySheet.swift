@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// „Auf TV spielen“: Die Spiel-Shell (nxnative) gibt das Bild selbst auf einem Fernseher aus, sobald einer per AirPlay
-/// (Bildschirmsynchronisierung) oder Kabel verbunden ist: 16:9 bis 1080p, Konsolenmodus Docked, das iPhone bleibt Controller.
-/// Hier: Verbindung prüfen, eigene TV-Einstellungen pro Spiel, Start im TV-Modus.
+/// "Play on TV": the game shell (nxnative) puts the picture on a TV itself as soon as one is connected by AirPlay
+/// (screen mirroring) or cable: 16:9 up to 1080p, console mode docked, the iPhone stays the controller.
+/// Here: check the connection, separate TV settings per game, start in TV mode.
 struct TVPlaySheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
@@ -147,7 +147,7 @@ struct TVPlaySheet: View {
 
     private var current: GameEntry { library.game(game.titleID) ?? game }
     static let blackKey = "NSPIOS_TV_BLACK"
-    static let touchSoloKey = "DM_PAD_TOUCH_SOLO"   // Shell-Patch 0004 und NSPiOSTV (kein Schwarz)   // liest NSPiOSTV.framework im Spiel (Documents/env.txt)
+    static let touchSoloKey = "DM_PAD_TOUCH_SOLO"   // shell patch 0004 and NSPiOSTV (no black screen)   // read by NSPiOSTV.framework in the game (Documents/env.txt)
 
     private func step(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -178,8 +178,8 @@ struct TVPlaySheet: View {
     }
 }
 
-/// Ist ein Fernseher verbunden? AirPlay-Synchronisierung oder Kabel spiegeln NSPiOS (die Spiel-Shell übernimmt
-/// den Fernseher dann als eigene Szene).
+/// Is a TV connected? AirPlay mirroring or a cable mirrors NSPiOS (the game shell then takes over
+/// the TV as a scene of its own).
 struct TVConnection: Equatable {
     let isActive: Bool
     let wired: Bool

@@ -1,9 +1,9 @@
-"""Testdaten für den NCZ-Dekoder (Sources/NCZ.swift), ohne Spieldaten: eine künstliche „NCA“ mit verschlüsselten
-Sections (AES-CTR wie in NCAs: Zähler = erste 8 Byte des Section-Zählers + Offset/16, big endian) und daraus NCZ-Dateien
-im Format von nsz – als zstd-Strom (zwei Frames hintereinander) und im Block-Modus (NCZBLOCK, mit unkomprimiert
-gespeicherten Blöcken). Der Swift-Test entpackt sie und vergleicht Byte für Byte mit der Original-NCA.
+"""Test data for the NCZ decoder (Sources/NCZ.swift), without game data: an artificial 'NCA' with encrypted
+sections (AES-CTR as in NCAs: counter = first 8 bytes of the section counter + offset/16, big endian) and NCZ files made
+from it in the format of nsz, as a zstd stream (two frames one after another) and in block mode (NCZBLOCK, with blocks
+stored uncompressed). The Swift test unpacks them and compares them byte for byte with the original NCA.
 
-Benutzung: make_ncz.py <Ordner>   (braucht: cryptography, zstandard)
+Usage: make_ncz.py <folder>   (needs: cryptography, zstandard)
 """
 import os, random, struct, sys
 
@@ -15,7 +15,7 @@ os.makedirs(out, exist_ok=True)
 rnd = random.Random(1234)
 
 HEADER = 0x4000
-# Inhalt ab 0x4000: gut komprimierbare Teile und Zufall gemischt, ungerade Länge, > 2 × 4 MB (Puffergrenzen des Dekoders)
+# Content from 0x4000: well compressible parts mixed with random data, odd length, > 2 × 4 MB (the decoder's buffer limits)
 parts = []
 while sum(map(len, parts)) < 9 * 1024 * 1024 + 4321:
     if rnd.random() < 0.5:
@@ -25,11 +25,11 @@ while sum(map(len, parts)) < 9 * 1024 * 1024 + 4321:
 body_plain = b''.join(parts)[:9 * 1024 * 1024 + 4321]
 total = HEADER + len(body_plain)
 
-# Sections (absolute NCA-Offsets): verschlüsselt (3, 4), unverschlüsselt (1), dazwischen Lücken
+# Sections (absolute NCA offsets): encrypted (3, 4), unencrypted (1), gaps in between
 sections = [
     (HEADER + 0x200, 0x2F0000, 3),
     (HEADER + 0x300000, 0x10, 1),
-    (HEADER + 0x300200, 0x400000 + 0x30, 4),     # endet nicht auf einer Blockgrenze
+    (HEADER + 0x300200, 0x400000 + 0x30, 4),     # does not end on a block boundary
     (HEADER + 0x800000, total - (HEADER + 0x800000), 3),
 ]
 keys = [os.urandom(16) for _ in sections]
@@ -55,13 +55,13 @@ table = b'NCZSECTN' + struct.pack('<Q', len(sections))
 for (off, size, kind), key, counter in zip(sections, keys, counters):
     table += struct.pack('<QQQQ', off, size, kind, 0) + key + counter
 
-# Strom: zwei Frames hintereinander (nsz mit mehreren Threads kann so etwas schreiben)
+# Stream: two frames one after another (nsz with several threads can write something like that)
 cut = len(body_plain) // 3
 cctx = zstandard.ZstdCompressor(level=3)
 stream = cctx.compress(body_plain[:cut]) + cctx.compress(body_plain[cut:])
 open(os.path.join(out, 'stream.ncz'), 'wb').write(header + table + stream)
 
-# Blöcke: 64 KB; was sich nicht verkleinert, liegt roh
+# Blocks: 64 KB; what does not get smaller is stored raw
 exp = 16
 bs = 1 << exp
 blocks = [body_plain[i:i + bs] for i in range(0, len(body_plain), bs)]

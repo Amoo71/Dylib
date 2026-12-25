@@ -1,8 +1,8 @@
 import Foundation
 import Darwin
 
-/// RAR, 7z, tar … entpacken über die libarchive des Systems (iOS bringt sie mit, ohne öffentliche Header:
-/// daher zur Laufzeit geladen). ZIP läuft weiter über `Unzip`.
+/// Unpacks RAR, 7z, tar … through the system's libarchive (iOS ships it without public headers,
+/// so it is loaded at run time). ZIP still goes through `Unzip`.
 enum Archive {
     enum Failure: LocalizedError {
         case unavailable
@@ -64,7 +64,7 @@ enum Archive {
 
     static var isAvailable: Bool { api != nil }
 
-    /// Entpackt alle regulären Dateien nach `destination` (Pfade bleiben darin: kein "..", keine absoluten Pfade).
+    /// Unpacks all regular files to `destination` (paths stay inside it: no "..", no absolute paths).
     static func extract(_ source: URL, to destination: URL) throws {
         guard let api else { throw Failure.unavailable }
         guard let a = api.new() else { throw Failure.unavailable }

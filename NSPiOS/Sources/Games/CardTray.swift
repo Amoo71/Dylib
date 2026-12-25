@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Ansicht „Karten“: alle Spielkarten zusammen in einem Etui – graue Fächer, leere bleiben leer.
+/// "Cartridges" view: all cartridges together in one case, grey slots, empty ones stay empty.
 struct CardTray<MenuContent: View>: View {
     let games: [GameEntry]
     let art: [String: GameArt]
@@ -12,7 +12,7 @@ struct CardTray<MenuContent: View>: View {
     @ViewBuilder let menu: (GameEntry) -> MenuContent
 
     private var columns: Int { max(3, min(8, Int((width - 56) / 116))) }
-    /// Mindestens vier Reihen, sonst wirkt das Etui leer; angebrochene Reihen werden aufgefüllt
+    /// At least four rows, otherwise the case looks empty; started rows are filled up
     private var slots: Int {
         let rows = max(4, (games.count + columns - 1) / columns)
         return rows * columns
@@ -46,7 +46,7 @@ struct CardTray<MenuContent: View>: View {
                 slot
                     .overlay {
                         GeometryReader { geo in
-                            // Karte sitzt im Fach (Maße wie in CoverArt.slot)
+                            // The cartridge sits in the slot (dimensions as in CoverArt.slot)
                             let w = geo.size.width * 284 / 340
                             if let art = art[game.titleID] {
                                 Image(uiImage: art.card)
@@ -113,7 +113,7 @@ struct CardTray<MenuContent: View>: View {
     }
 }
 
-/// Karte hebt sich beim Antippen leicht an.
+/// A cartridge lifts slightly when tapped.
 private struct CardPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

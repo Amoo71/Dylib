@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Startet die Simulator-App mit Beispielspielen (gezeichnete Titelbilder, keine Spieldaten) und fotografiert die Ansichten.
-# Aufruf: ui_shots.sh <NSPiOS.app> <Zielordner>
+# Starts the simulator app with sample games (drawn title pictures, no game data) and photographs the views.
+# Usage: ui_shots.sh <NSPiOS.app> <target folder>
 set -euo pipefail
 APP=$1; OUT=$2; ID=app.nspios.NSPiOS
 mkdir -p "$OUT"
@@ -50,15 +50,15 @@ for i, (name, _, a, b) in enumerate(games[:4]):
     open(f"{docs}/NSP/{name} [0100%012X][v0].nsp" % (0xABC0000 + i * 0x2000), "wb").write(b"\0" * 5000)
     c = f"{docs}/Entpackt/{name}/control"; os.makedirs(c, exist_ok=True); png(f"{c}/icon_AmericanEnglish.dat", a, b, 128)
 PY
-# Blue Harbor: vor zwei Stunden gespielt, zusammen 3 Std. 20 Min. (PlayTime.swift)
+# Blue Harbor: played two hours ago, 3 hr 20 min in total (PlayTime.swift)
 PLAYED="-playStart-010000000ABC2000 $(($(date +%s) - 978307200 - 7200)) -playTotal-010000000ABC2000 12000"
-shot() {   # shot <Name> <Wartezeit> <Startargumente …>
+shot() {   # shot <name> <waiting time> <launch arguments …>
   local name=$1 wait=$2; shift 2
   xcrun simctl terminate "$DEVICE" $ID 2>/dev/null || true
   xcrun simctl launch "$DEVICE" $ID -appLanguage de -updateAutoCheck NO $PLAYED "$@" >/dev/null
   sleep "$wait"
   xcrun simctl io "$DEVICE" screenshot "$OUT/$name.png" >/dev/null 2>&1 || true
-  xcrun simctl spawn "$DEVICE" launchctl list 2>/dev/null | grep "$ID" >/dev/null || echo "::warning::$name: App läuft nicht mehr"
+  xcrun simctl spawn "$DEVICE" launchctl list 2>/dev/null | grep "$ID" >/dev/null || echo "::warning::$name: the app is no longer running"
 }
 shot 00-warmup 12 -demoTab games
 shot 01-cases 7 -demoTab games -gamesLayout cases

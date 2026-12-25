@@ -1,7 +1,7 @@
 import Foundation
 
-/// Ein Mod eines Spiels: romfs/ (Dateien ersetzen/ergänzen), exefs/ (Code-Patches: .pchtxt, .ips – z. B. 60-fps-Mods),
-/// cheats/ (Atmosphère-Cheats, <BuildID>.txt).
+/// A mod of a game: romfs/ (replace/add files), exefs/ (code patches: .pchtxt, .ips, e.g. 60 fps mods),
+/// cheats/ (Atmosphère cheats, <BuildID>.txt).
 struct GameMod: Identifiable, Hashable {
     let name: String
     var enabled: Bool
@@ -27,9 +27,9 @@ enum ModStoreError: LocalizedError {
     }
 }
 
-/// Mods pro Spiel: <Games>/<ID>/mods/<Name>/{romfs,exefs,cheats}, aktiv/inaktiv in mods.json.
-/// nxnative: romfs und Code-Patches fließen beim Bauen ein (Code ist auf dem iPhone signiert, Patches also vorher),
-/// Cheats beim Start nach Documents/ns2ios/cheats.
+/// Mods per game: <Games>/<ID>/mods/<name>/{romfs,exefs,cheats}, active/inactive in mods.json.
+/// nxnative: romfs and code patches go in when building (code is signed on the iPhone, so patches come before that),
+/// cheats go to Documents/ns2ios/cheats at the start.
 enum ModStore {
     static func root(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid, isDirectory: true).appendingPathComponent("mods", isDirectory: true)
@@ -91,7 +91,7 @@ enum ModStore {
 
     // MARK: - Import
 
-    /// Importiert ZIP, Ordner oder einzelne Patch-/Cheat-Datei. Ein Archiv mit mehreren Mods ergibt mehrere Einträge.
+    /// Imports a ZIP, a folder or a single patch/cheat file. An archive with several mods results in several entries.
     @discardableResult
     static func importMod(_ tid: String, from source: URL) throws -> [String] {
         let fm = FileManager.default
@@ -114,14 +114,14 @@ enum ModStore {
             try fm.createDirectory(at: input, withIntermediateDirectories: true)
             try fm.copyItem(at: source, to: input.appendingPathComponent(source.lastPathComponent))
         }
-        // Ein einzelner Ordner im Archiv: der ist der Mod
+        // A single folder in the archive: that is the mod
         let top = (try? fm.contentsOfDirectory(at: input, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
         if top.count == 1, (try? top[0].resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true,
            !["romfs", "exefs", "cheats", "atmosphere", "contents"].contains(top[0].lastPathComponent.lowercased()) {
             input = top[0]
         }
 
-        // Mod-Wurzeln: Ordner, die romfs/exefs/cheats enthalten (Atmosphère, Ryujinx, Yuzu – egal wie tief)
+        // Mod roots: folders containing romfs/exefs/cheats (Atmosphère, Ryujinx, Yuzu, however deep)
         var roots: [URL] = []
         if let walker = fm.enumerator(at: input, includingPropertiesForKeys: [.isDirectoryKey]) {
             for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
@@ -145,7 +145,7 @@ enum ModStore {
             }
             created.append(name)
         }
-        // Lose Patch- und Cheat-Dateien (z. B. eine .pchtxt allein, oder im Archiv ohne exefs/-Ordner)
+        // Loose patch and cheat files (e.g. a .pchtxt alone, or in the archive without an exefs/ folder)
         let loosePatches = files(in: input) { isPatch($0) && !$0.path.lowercased().contains("/exefs/") }
         let looseCheats = roots.isEmpty
             ? files(in: input) { $0.pathExtension.lowercased() == "txt" && $0.deletingPathExtension().lastPathComponent.count == 16 }
@@ -177,25 +177,25 @@ enum ModStore {
         return name
     }
 
-    // MARK: - Anwenden
+    // MARK: - Applying
 
     static func enabled(_ tid: String) -> [URL] {
         list(tid).filter(\.enabled).map { root(tid).appendingPathComponent($0.name, isDirectory: true) }
     }
 
-    /// romfs-Ordner aktiver Mods, für DM_ROMFS_OVERLAY: nxnative liest beim Start zuerst dort (erster Mod gewinnt),
-    /// sonst aus dem RomFS des Spiels – romfs-Mods brauchen so keinen Neubau.
+    /// romfs folders of active mods, for DM_ROMFS_OVERLAY: nxnative looks there first at the start (the first mod wins),
+    /// then in the game's RomFS, so romfs mods need no rebuild.
     static func romfsOverlays(_ tid: String) -> [URL] {
         enabled(tid).map { $0.appendingPathComponent("romfs", isDirectory: true) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// Hat der Mod Code-Patches (die müssen weiter ins Spiel eingebaut werden)?
+    /// Does the mod have code patches (those still have to be built into the game)?
     static func hasCodePatches(_ tid: String, _ name: String) -> Bool {
         !files(in: root(tid).appendingPathComponent(name, isDirectory: true).appendingPathComponent("exefs"), where: isPatch).isEmpty
     }
 
-    /// Hardlink-Kopie eines Ordners (Mods belegen keinen doppelten Speicher).
+    /// Hard-link copy of a folder (mods do not take up storage twice).
     static func linkTree(_ source: URL, to target: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: target, withIntermediateDirectories: true)
@@ -209,7 +209,7 @@ enum ModStore {
         }
     }
 
-    /// nxnative: Cheats aktiver Mods nach Documents/ns2ios/cheats (die Shell liest <BuildID>.txt beim Start).
+    /// nxnative: cheats of active mods go to Documents/ns2ios/cheats (the shell reads <BuildID>.txt at the start).
     static func syncCheats(_ entry: GameEntry, documents: URL?) {
         guard let documents else { return }
         let fm = FileManager.default
@@ -225,8 +225,8 @@ enum ModStore {
                 try? fm.removeItem(at: dir.appendingPathComponent(name))
                 guard (try? fm.copyItem(at: file, to: dir.appendingPathComponent(name))) != nil else { continue }
                 written.append(name)
-                // Die Shell schaltet Cheats erst ein, wenn ihr Name in <BuildID>.enabled steht. In NSPiOS ausgewählte
-                // Cheats sind alle gewollt; importierte Dateien (oft Dutzende Cheats) bleiben dem Menü der Shell überlassen.
+                // The shell only turns cheats on if their name is in <BuildID>.enabled. Cheats selected in NSPiOS
+                // are all wanted; imported files (often dozens of cheats) are left to the shell's menu.
                 if mod.lastPathComponent == Community.cheatModName {
                     let on = Community.parse((try? String(contentsOf: file, encoding: .utf8)) ?? "").map(\.title)
                     let state = name.replacingOccurrences(of: ".txt", with: ".enabled")
@@ -242,9 +242,9 @@ enum ModStore {
         }
     }
 
-    /// nxnative: Programm mit aktiven Code-Patches (Ordner unter <Games>/<ID>/modded, Hardlinks). romfs-Mods werden nicht
-    /// mehr eingebaut: die lädt das Spiel beim Start über DM_ROMFS_OVERLAY (env.txt) – an/aus ohne Neubau.
-    /// Ohne Code-Patches bleibt das Programm unverändert.
+    /// nxnative: program with active code patches (folder under <Games>/<ID>/modded, hard links). romfs mods are no longer
+    /// built in: the game loads them at the start through DM_ROMFS_OVERLAY (env.txt), on/off without a rebuild.
+    /// Without code patches the program stays unchanged.
     static func applyForBuild(_ program: GameProgram) async throws -> (program: GameProgram, report: String?) {
         let mods = enabled(program.titleID)
         let layers: [URL] = []

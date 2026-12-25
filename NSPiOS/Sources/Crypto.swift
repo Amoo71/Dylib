@@ -12,7 +12,7 @@ enum CryptoError: LocalizedError {
 }
 
 enum AES {
-    /// AES-128-ECB (Key-Area, Titlekeys, XTS-Tweaks).
+    /// AES-128-ECB (key area, title keys, XTS tweaks).
     static func ecb(_ data: Data, key: Data, decrypt: Bool) throws -> Data {
         var output = Data(count: data.count)
         var moved = 0
@@ -36,7 +36,7 @@ enum AES {
         return output
     }
 
-    /// AES-128-XTS mit Nintendos Tweak (Sektornummer big-endian), wie im NCA-Header.
+    /// AES-128-XTS with Nintendo's tweak (big-endian sector number), as in the NCA header.
     static func xtsDecryptNintendo(_ data: Data, key: Data, sectorSize: Int = 0x200, firstSector: UInt64 = 0) throws -> Data {
         let dataKey = Data(key.prefix(16))
         let tweakKey = Data(key.suffix(16))
@@ -84,7 +84,7 @@ enum AES {
     }
 }
 
-/// AES-128-CTR als Stream (hardwarebeschleunigt über CommonCrypto).
+/// AES-128-CTR as a stream (hardware accelerated through CommonCrypto).
 final class AESCTR {
     private let cryptor: CCCryptorRef
 

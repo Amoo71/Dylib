@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Tab „Entpackt“: alle entpackten Ordner.
+/// "Unpacked" tab: all unpacked folders.
 struct ExtractedView: View {
     @EnvironmentObject private var store: FileStore
     @State private var query = ""
@@ -54,7 +54,7 @@ struct ExtractedView: View {
     }
 }
 
-/// Durchsucht einen entpackten Ordner (inkl. Unterordner).
+/// Browses an unpacked folder (including subfolders).
 struct FolderView: View {
     @EnvironmentObject private var store: FileStore
     @Environment(\.dismiss) private var dismiss
@@ -70,7 +70,7 @@ struct FolderView: View {
 
     private var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
 
-    /// Ordner hat NCAs (auch in Partition-Unterordnern), aber noch keinen romfs-Ordner.
+    /// The folder has NCAs (also in partition subfolders) but no romfs folder yet.
     private var canMakeRomFS: Bool {
         let names = items.map { $0.name.lowercased() }
         let hasRomFS = names.contains { $0.hasPrefix("romfs") }
@@ -165,13 +165,13 @@ struct FolderView: View {
         }
         .refreshable { await load() }
         .onAppear {
-            // Änderungen in diesem Ordner (auch aus der Dateien-App) sofort übernehmen
+            // Pick up changes in this folder at once (also from the Files app)
             watcher = DirectoryWatcher(url: url) { store.scheduleRefresh() }
         }
         .onDisappear { watcher = nil }
         .task(id: store.revision) {
             await load()
-            // Ordner wurde verschoben oder gelöscht → zurück
+            // Folder was moved or deleted → go back
             if !FileManager.default.fileExists(atPath: url.path) { dismiss() }
         }
         .jobInset()
@@ -190,7 +190,7 @@ struct FolderView: View {
     }
 }
 
-/// Zeigt den Inhalt einer NSP/XCI-Datei, ohne sie zu entpacken (XCI nach Partition gruppiert).
+/// Shows the contents of an NSP/XCI file without unpacking it (XCI grouped by partition).
 struct PackageContentsView: View {
     let url: URL
 
@@ -214,7 +214,7 @@ struct PackageContentsView: View {
             if map[key] == nil { order.append(entry.folder) }
             map[key, default: []].append(entry)
         }
-        // "secure" (Spieldaten) zuerst
+        // "secure" (game data) first
         order.sort { a, b in a == "secure" && b != "secure" }
         return order.map { Partition(name: $0, entries: map[$0 ?? ""] ?? []) }
     }

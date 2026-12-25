@@ -1,22 +1,22 @@
 import Foundation
 import Darwin
 
-/// Eine (entschlüsselbare) Section innerhalb einer NCA.
+/// A (decryptable) section inside an NCA.
 struct NCASection: Sendable {
-    /// Absoluter Offset der NCA in der Container-Datei.
+    /// Absolute offset of the NCA in the container file.
     let ncaOffset: UInt64
-    /// Start der Section innerhalb der NCA.
+    /// Start of the section inside the NCA.
     let offset: UInt64
     let size: UInt64
-    /// `true` = AES-CTR, `false` = unverschlüsselt.
+    /// `true` = AES-CTR, `false` = unencrypted.
     let encrypted: Bool
     let key: Data
-    /// Obere 8 Byte des CTR-Zählers.
+    /// Upper 8 bytes of the CTR counter.
     let counterHigh: [UInt8]
-    /// Update-Patch-Section (AES-CTR-Ex + BKTR): nur zusammen mit dem Basisspiel lesbar.
+    /// Update patch section (AES-CTR-Ex + BKTR): only readable together with the base game.
     var isPatch = false
 
-    /// IV für eine (16-Byte-ausgerichtete) Position innerhalb der NCA.
+    /// IV for a (16-byte aligned) position inside the NCA.
     func iv(atNCAOffset position: UInt64) -> [UInt8] {
         var block = position >> 4
         var low = [UInt8](repeating: 0, count: 8)
@@ -27,7 +27,7 @@ struct NCASection: Sendable {
         return counterHigh + low
     }
 
-    /// Liest entschlüsselte Bytes (für Metadaten wie RomFS-Tabellen).
+    /// Reads decrypted bytes (for metadata such as RomFS tables).
     func read(fd: Int32, at position: UInt64, count: Int) throws -> Data {
         guard count > 0 else { return Data() }
         guard position &+ UInt64(count) <= size else { throw PackageError.truncated }
@@ -48,19 +48,19 @@ struct NCASection: Sendable {
     }
 }
 
-/// Eine Datei, die beim Entpacken geschrieben wird.
+/// A file written while unpacking.
 struct CopyJob: Sendable {
     enum Source: Sendable {
-        /// Rohdaten ab absolutem Offset in der Container-Datei.
+        /// Raw data from an absolute offset in the container file.
         case raw(UInt64)
-        /// Entschlüsselte Daten ab Offset innerhalb einer NCA-Section.
+        /// Decrypted data from an offset inside an NCA section.
         case section(NCASection, UInt64)
-        /// Daten des gepatchten RomFS (Basisspiel + Update) ab virtuellem Offset.
+        /// Data of the patched RomFS (base game + update) from a virtual offset.
         case patched(PatchedSection, UInt64)
-        /// Komprimierte Section (LZ4-Blöcke) ab virtuellem Offset.
+        /// Compressed section (LZ4 blocks) from a virtual offset.
         case compressed(CompressedSection, UInt64)
 
-        /// Die ersten Bytes (für kleine Metadaten wie CNMT).
+        /// The first bytes (for small metadata such as CNMT).
         func read(fds: [Int32], file: Int, count: Int) throws -> Data {
             switch self {
             case .raw(let offset):
@@ -78,9 +78,9 @@ struct CopyJob: Sendable {
     let path: String
     let size: UInt64
     let source: Source
-    /// Pfad des Container-Eintrags (nur bei Rohdaten).
+    /// Path of the container entry (raw data only).
     var origin: String? = nil
-    /// Index der Quelldatei (mehrere lose NCA-Dateien).
+    /// Index of the source file (several loose NCA files).
     var file: Int = 0
 
     init(path: String, size: UInt64, source: Source, origin: String? = nil, file: Int = 0) {
@@ -134,7 +134,7 @@ enum NCAError: LocalizedError {
 struct NCAHeader {
     let contentType: UInt8
     let titleID: UInt64
-    /// (Section-Index, FS-Header, Section)
+    /// (section index, FS header, section)
     let sections: [(index: Int, fsHeader: Data, section: NCASection)]
     var warnings: [String]
 
@@ -146,7 +146,7 @@ struct NCAHeader {
 enum NCAReader {
     // MARK: - Tickets
 
-    /// Liest Rights-ID und (common) Titlekey aus einem Ticket.
+    /// Reads the rights ID and (common) title key from a ticket.
     static func parseTicket(_ ticket: Data) throws -> (rightsID: Data, encryptedTitleKey: Data) {
         guard ticket.count >= 8 else { throw PackageError.truncated }
         let signatureBlock: Int
@@ -154,7 +154,7 @@ enum NCAReader {
         case 0x10000, 0x10003: signatureBlock = 0x200 + 0x3C
         case 0x10001, 0x10004: signatureBlock = 0x100 + 0x3C
         case 0x10002, 0x10005: signatureBlock = 0x3C + 0x40
-        default: throw PackageError.corruptHeader("unbekannter Ticket-Signaturtyp")
+        default: throw PackageError.corruptHeader("unknown ticket signature type")
         }
         let base = 4 + signatureBlock
         guard ticket.count >= base + 0x170 else { throw PackageError.truncated }
@@ -164,8 +164,8 @@ enum NCAReader {
 
     // MARK: - Header
 
-    /// Nur Inhaltstyp und Titel-ID aus dem Header (braucht allein header_key, keine Key-Area-/Titel-Keys).
-    /// Funktioniert auch für NCZ (der Header bleibt dort unverändert).
+    /// Only the content type and title ID from the header (needs just header_key, no key area or title keys).
+    /// Also works for NCZ (the header stays unchanged there).
     static func peek(fd: Int32, ncaOffset: UInt64, keys: KeySet) -> (contentType: UInt8, titleID: UInt64)? {
         guard let headerKey = keys.headerKey else { return nil }
         var raw = Data(count: 0x400)
@@ -187,7 +187,7 @@ enum NCAReader {
         var header = try AES.xtsDecryptNintendo(raw, key: headerKey)
         let magic = String(decoding: header.bytes(0x200, 4), as: UTF8.self)
         if magic == "NCA2" {
-            // NCA2: jeder FS-Header ist einzeln mit Sektor 0 verschlüsselt
+            // NCA2: every FS header is encrypted separately with sector 0
             for i in 0..<4 {
                 let start = 0x400 + i * 0x200
                 let fs = try AES.xtsDecryptNintendo(raw.bytes(start, 0x200), key: headerKey)
@@ -204,7 +204,7 @@ enum NCAReader {
         let titleID = header.le64(0x210)
         let rightsID = header.bytes(0x230, 16)
 
-        // Inhalts-Schlüssel bestimmen
+        // Determine the content key
         let contentKey: Data
         if rightsID.allSatisfy({ $0 == 0 }) {
             let kak = keys.keyAreaKey(index: keyAreaIndex, revision: revision)
@@ -271,7 +271,7 @@ enum NCAReader {
                              source: { .section(section, $0) })
     }
 
-    /// Gepatchtes RomFS (Basisspiel + Update): Tabellen und Dateien kommen aus dem zusammengesetzten Strom.
+    /// Patched RomFS (base game + update): tables and files come from the combined stream.
     static func planRomFS(patched: PatchedSection, fds: [Int32], fsHeader fs: Data, root: String) throws -> [CopyJob] {
         if hasSparseLayer(fs) { throw NCAError.sparseSection }
         let region = try romfsRegion(fs)
@@ -290,23 +290,23 @@ enum NCAReader {
         d.count >= 0x50 && d.le64(0) == 0x50 && d.le64(72) >= 0x50
     }
 
-    /// Wo das RomFS (letztes Hash-Level) in der Section beginnt.
+    /// Where the RomFS (last hash level) starts in the section.
     static func romfsRegion(_ fs: Data) throws -> UInt64 {
         switch fs[fs.startIndex + 3] {
         case 3: // HierarchicalIntegrity (IVFC)
             guard String(decoding: fs.bytes(0x8, 4), as: UTF8.self) == "IVFC" else {
-                throw PackageError.corruptHeader("IVFC fehlt")
+                throw PackageError.corruptHeader("IVFC missing")
             }
             let levels = Int(fs.le32(0x8 + 0xC))
             let last = min(levels - 2, 5)
-            guard last >= 0 else { throw PackageError.corruptHeader("IVFC-Level") }
+            guard last >= 0 else { throw PackageError.corruptHeader("IVFC level") }
             return fs.le64(0x8 + 0x10 + last * 0x18)
         case 2: // HierarchicalSha256
             let layers = Int(fs.le32(0x2C))
-            guard (1...5).contains(layers) else { throw PackageError.corruptHeader("Hash-Layer") }
+            guard (1...5).contains(layers) else { throw PackageError.corruptHeader("hash layer") }
             return fs.le64(0x30 + (layers - 1) * 0x10)
         default:
-            throw PackageError.corruptHeader("unbekannter RomFS-Hashtyp \(fs[fs.startIndex + 3])")
+            throw PackageError.corruptHeader("unknown RomFS hash type \(fs[fs.startIndex + 3])")
         }
     }
 
@@ -318,7 +318,7 @@ enum NCAReader {
         let fileMetaOffset = header.le64(56), fileMetaSize = header.le64(64)
         let fileDataOffset = header.le64(72)
         let limit: UInt64 = 256 * 1024 * 1024
-        guard dirMetaSize < limit, fileMetaSize < limit else { throw PackageError.corruptHeader("RomFS-Tabellen zu groß") }
+        guard dirMetaSize < limit, fileMetaSize < limit else { throw PackageError.corruptHeader("RomFS tables too large") }
 
         let dirs = try read(romfsOffset + dirMetaOffset, Int(dirMetaSize))
         let files = try read(romfsOffset + fileMetaOffset, Int(fileMetaSize))
@@ -340,7 +340,7 @@ enum NCAReader {
             guard visited.insert(dirOffset).inserted, Int(dirOffset) + 0x18 <= dirs.count else { continue }
             let d = Int(dirOffset)
 
-            // Dateien dieses Ordners
+            // Files of this folder
             var fileOffset = dirs.le32(d + 12)
             var guardCount = 0
             while fileOffset != none, Int(fileOffset) + 0x20 <= files.count, guardCount < 1_000_000 {
@@ -358,7 +358,7 @@ enum NCAReader {
                 guardCount += 1
             }
 
-            // Unterordner
+            // Subfolders
             var childOffset = dirs.le32(d + 8)
             guardCount = 0
             while childOffset != none, Int(childOffset) + 0x18 <= dirs.count, guardCount < 1_000_000 {
@@ -376,10 +376,10 @@ enum NCAReader {
     // MARK: - ExeFS
 
     static func planExeFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
-        guard fs[fs.startIndex + 3] == 2 else { throw PackageError.corruptHeader("ExeFS-Hashtyp") }
+        guard fs[fs.startIndex + 3] == 2 else { throw PackageError.corruptHeader("ExeFS hash type") }
         if hasSparseLayer(fs) { throw NCAError.sparseSection }
         let layers = Int(fs.le32(0x2C))
-        guard (1...5).contains(layers) else { throw PackageError.corruptHeader("Hash-Layer") }
+        guard (1...5).contains(layers) else { throw PackageError.corruptHeader("hash layer") }
         let region = fs.le64(0x30 + (layers - 1) * 0x10)
         if compressionInfo(fs) != nil {
             let (c, start) = try compressed(under: .section(section), fs: fs, region: region, fds: [fd], file: 0) {

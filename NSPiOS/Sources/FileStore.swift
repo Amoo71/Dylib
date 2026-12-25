@@ -11,13 +11,13 @@ struct ExtractionJob {
 
     var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
 
-    /// Bytes pro Sekunde seit Start.
+    /// Bytes per second since the start.
     var speed: Double {
         let elapsed = Date().timeIntervalSince(startedAt)
         return elapsed > 0.25 ? Double(done) / elapsed : 0
     }
 
-    /// Geschätzte Restzeit in Sekunden.
+    /// Estimated time left in seconds.
     var remainingSeconds: Double? {
         let s = speed
         guard s > 0, total > done else { return nil }
@@ -52,7 +52,7 @@ final class FileStore: ObservableObject {
     nonisolated static let decryptKey = "decryptRomFS"
     nonisolated static let keepNCAKey = "keepNCA"
 
-    /// Anzahl geladener Schlüssel aus prod.keys (0 = keine).
+    /// Number of keys loaded from prod.keys (0 = none).
     @Published private(set) var keyCount = 0
 
     @Published private(set) var packages: [FileItem] = []
@@ -60,9 +60,9 @@ final class FileStore: ObservableObject {
     @Published private(set) var usedBytes: Int64 = 0
     @Published private(set) var freeBytes: Int64 = 0
     @Published private(set) var queuedCount = 0
-    /// Wird bei jedem Refresh erhöht, damit Ordneransichten neu laden.
+    /// Raised with every refresh so that folder views reload.
     @Published private(set) var revision = 0
-    /// Zähler für Haptik-Feedback nach erfolgreichem Entpacken.
+    /// Counter for haptic feedback after successful unpacking.
     @Published private(set) var completedCount = 0
 
     @Published var job: ExtractionJob?
@@ -71,10 +71,10 @@ final class FileStore: ObservableObject {
     @Published var alert: AlertMessage?
     @Published var exportRequest: ExportRequest?
     @Published var inspected: FileItem?
-    /// Basisspiel, zu dem gerade ein Update ausgewählt wird („Mit Update entpacken …“).
+    /// Base game an update is being chosen for ("Unpack with update …").
     @Published var mergeBase: FileItem?
 
-    // Import-Dialog
+    // Import dialog
     @Published var showImporter = false
     private(set) var importMode: ImportMode = .copy
 
@@ -87,15 +87,15 @@ final class FileStore: ObservableObject {
         let securityScoped: Bool
         let deleteSource: Bool
         let options: PackageReader.ExtractOptions
-        /// `true` = RomFS nachträglich aus NCA-Datei/Ordner erzeugen.
+        /// `true` = create the RomFS afterwards from an NCA file/folder.
         var romfsOnly = false
-        /// Update-Paket: Basisspiel + Update zu einem Ordner im Update-Stand zusammenführen.
+        /// Update package: merge base game + update into one folder at the update's state.
         var update: URL? = nil
-        /// Nach erfolgreichem Zusammenführen: Ordner des Ergebnisses (z. B. Spiel neu bauen).
+        /// After a successful merge: folder of the result (e.g. rebuild the game).
         var then: (@MainActor @Sendable (URL) -> Void)? = nil
-        /// Ohne Basispaket: unveränderte Daten aus dem RomFS-Ordner des installierten Spiels.
+        /// Without a base package: unchanged data from the RomFS folder of the installed game.
         var installedRomFS: URL? = nil
-        /// DLC: (Spiel-ID, DLC-ID) – Inhalt nach Games/<ID>/dlc/<DLC-ID>/romfs.
+        /// DLC: (game ID, DLC ID), content goes to Games/<ID>/dlc/<DLC ID>/romfs.
         var dlc: (game: String, ids: [String])? = nil
     }
 
@@ -103,9 +103,9 @@ final class FileStore: ObservableObject {
     private var watchers: [DirectoryWatcher] = []
     private var refreshTask: Task<Void, Never>?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
-    /// Updates, die in dieser Sitzung schon eingeplant sind ("<TID>-<Version>")
+    /// Updates already scheduled in this session ("<TID>-<version>")
     private var updatesInFlight: Set<String> = []
-    /// Updates, deren Basisspiel vielleicht noch entpackt wird: sobald die Warteschlange leer ist, erneut einspielen.
+    /// Updates whose base game may still be unpacking: try again as soon as the queue is empty.
     private var deferredUpdates: Set<URL> = []
 
     private var lastProgress = Date.distantPast
@@ -121,7 +121,7 @@ final class FileStore: ObservableObject {
         refresh()
     }
 
-    // MARK: - Laden
+    // MARK: - Loading
 
     private func ensureDirectories() {
         var created = false
@@ -132,14 +132,14 @@ final class FileStore: ObservableObject {
         if created || watchers.isEmpty { startWatching() }
     }
 
-    /// Ordner beobachten → Löschen/Verschieben (auch in der Dateien-App) wird sofort überall sichtbar.
+    /// Watch folders → deleting/moving (also in the Files app) shows up everywhere at once.
     private func startWatching() {
         watchers = [documents, packagesDir, extractedDir].compactMap { url in
             DirectoryWatcher(url: url) { [weak self] in self?.scheduleRefresh() }
         }
     }
 
-    /// Fasst schnelle Änderungsfolgen zu einem Refresh zusammen.
+    /// Combines quick series of changes into one refresh.
     func scheduleRefresh() {
         refreshTask?.cancel()
         refreshTask = Task {
@@ -150,7 +150,7 @@ final class FileStore: ObservableObject {
     }
 
     func refresh() {
-        // Läuft schon eine Zählung (alle Dateien, bei Outlast Zehntausende), danach genau einmal neu statt mehrere nebeneinander
+        // If a count is already running (all files, tens of thousands for Outlast), redo it exactly once afterwards instead of several at a time
         if refreshing { refreshAgain = true; return }
         refreshing = true
         ensureDirectories()
@@ -179,7 +179,7 @@ final class FileStore: ObservableObject {
         if usedBytes != used { usedBytes = used }
         if freeBytes != free { freeBytes = free }
         self.revision += 1
-        // Offene Ansichten auf gelöschte Dateien schließen
+        // Close open views of deleted files
         if let inspected, !FileManager.default.fileExists(atPath: inspected.url.path) {
             self.inspected = nil
         }
@@ -210,7 +210,7 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// Kopiert NSP/XCI-Dateien in den App-Ordner "NSP" (auf APFS als sofortiger Clone).
+    /// Copies NSP/XCI files into the app folder "NSP" (an instant clone on APFS).
     func importFiles(_ urls: [URL], extractAfterwards: Bool) {
         guard !urls.isEmpty else { return }
         let dir = packagesDir
@@ -252,14 +252,14 @@ final class FileStore: ObservableObject {
                 }
                 for url in imported where !updates.contains(url)
                     && PackageReader.contents(of: url, keys: keys).contains(where: { meta in
-                        // Basisspiel mit Update: nicht einzeln entpacken – außer das Profil braucht es zusätzlich (Wonder)
+                        // Base game with update: do not unpack it separately, unless the profile needs it as well (Wonder)
                         meta.type == 0x80 && updatedTitles.contains(meta.titleID)
                             && !Self.profileNeedsBaseToo(meta.titleID)
                     }) {
                     skip.insert(url)
                 }
-                // Basisspiel allein, Profil ist aber für ein Update gemacht: nicht bauen, sondern auf das Update warten
-                // (Paket bleibt unter Pakete; kommt das Update, werden beide automatisch zusammengeführt und gebaut)
+                // Base game alone, but the profile was made for an update: do not build, wait for the update
+                // (the package stays under Packages; when the update arrives, both are merged and built automatically)
                 for url in imported where !skip.contains(url) {
                     if let wait = Self.waitsForUpdate(url, keys: keys, updatedTitles: updatedTitles) {
                         skip.insert(url)
@@ -280,8 +280,8 @@ final class FileStore: ObservableObject {
         } else if !imported.isEmpty {
             toast = L("\(imported.count) imported", "\(imported.count) importiert")
         }
-        // Automatisch: Spiele entpacken (danach baut NSPiOS jedes, das nativ laufen kann). Updates allein zu entpacken
-        // bringt nichts (nur Änderungen): die spielt autoInstallUpdates ein
+        // Automatic: unpack games (NSPiOS then builds each one that can run natively). Unpacking updates alone is
+        // pointless (changes only): autoInstallUpdates applies those
         let auto = keyCount > 0 && UserDefaults.standard.bool(forKey: GameLibrary.autoBuildKey)
         if extract || auto {
             for url in imported where !updates.contains(url) { enqueueExtraction(of: url) }
@@ -290,14 +290,14 @@ final class FileStore: ObservableObject {
         autoInstallUpdates(touching: imported)
     }
 
-    /// Basisspiel ohne Update im Paket, dessen Profil für ein Update gemacht ist (und das Update liegt noch nirgends):
-    /// Hinweistext, sonst nil. Gilt nur fürs automatische Entpacken – „Entpacken“ von Hand geht weiterhin.
+    /// Base game without an update in the package whose profile was made for an update (and the update is nowhere yet):
+    /// note text, otherwise nil. Only for automatic unpacking; "Unpack" by hand still works.
     nonisolated static func waitsForUpdate(_ url: URL, keys: KeySet, updatedTitles: Set<UInt64>) -> String? {
         let metas = PackageReader.contents(of: url, keys: keys)
         for meta in metas where meta.type == 0x80 && !updatedTitles.contains(meta.titleID)
             && !metas.contains(where: { $0.isUpdate && $0.baseTitleID == meta.titleID }) {
             let tidHex = String(format: "%016llX", meta.titleID)
-            // Braucht das Profil auch das Basisspiel selbst (Wonder), wird es wie bisher gleich entpackt
+            // If the profile also needs the base game itself (Wonder), it is unpacked right away as before
             guard let profile = GameBuilder.profileIndex[tidHex], profile.version > 0,
                   !profileNeedsBaseToo(meta.titleID) else { continue }
             let wanted = profile.versionName.isEmpty ? "v\(profile.version)" : "\(profile.versionName) (v\(profile.version))"
@@ -307,8 +307,8 @@ final class FileStore: ObservableObject {
         return nil
     }
 
-    /// „Direkt entpacken“: Updates, DLC und Basisspiele, die auf ihr Update warten, brauchen eine Kopie unter Pakete
-    /// (zum Zusammenführen) – die laufen über den normalen Import. Alles andere wird direkt entpackt.
+    /// "Unpack directly": updates, DLC and base games waiting for their update need a copy under Packages
+    /// (for merging) and go through the normal import. Everything else is unpacked directly.
     func extractDirect(_ urls: [URL]) {
         guard keyCount > 0 else {
             for url in urls { enqueueExtraction(of: url, securityScoped: true) }
@@ -344,24 +344,24 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// Braucht das Profil Basisspiel UND Update gleichzeitig (Shader-Tabellen aus beiden, z. B. Super Mario Bros. Wonder)?
+    /// Does the profile need base game AND update at the same time (shader tables from both, e.g. Super Mario Bros. Wonder)?
     nonisolated static func profileNeedsBaseToo(_ titleID: UInt64) -> Bool {
         let versions = GameBuilder.profileIndex[String(format: "%016llX", titleID)]?.shaderVersions ?? []
         return versions.count > 1 && versions.contains(0)
     }
 
-    /// Ist das Paket ein Update oder DLC (CNMT-Typ Patch / AddOnContent)? Liest nur die kleine CNMT-NCA.
+    /// Is the package an update or DLC (CNMT type Patch / AddOnContent)? Only reads the small CNMT NCA.
     nonisolated static func isAddOnPackage(_ url: URL) -> Bool {
         guard let keys = KeyStore.load() else { return false }
         let contents = PackageReader.contents(of: url, keys: keys)
         return !contents.isEmpty && contents.allSatisfy { $0.isUpdate || $0.isDLC }
     }
 
-    // MARK: - Updates automatisch einspielen
+    // MARK: - Applying updates automatically
 
-    /// Nach einem Import: Gibt es für ein Spiel ein neueres Update und das Basisspiel unter Pakete, werden beide
-    /// zusammengeführt und das Spiel neu gebaut (Spielstände bleiben). Noch nicht im Games-Tab → wird hinzugefügt.
-    /// `force`: auch zusammenführen, wenn das Spiel laut Bibliothek schon diesen Stand hat (Nutzer hat „Entpacken“ gewählt).
+    /// After an import: if there is a newer update for a game and the base game is under Packages, both are
+    /// merged and the game is rebuilt (saves stay). Not in the Games tab yet → it is added.
+    /// `force`: merge even if the library says the game already has this state (the user chose "Unpack").
     func autoInstallUpdates(touching urls: [URL], force: Bool = false) {
         guard keyCount > 0, !urls.isEmpty else { return }
         let all = Array(Set(packages.map(\.url) + urls))
@@ -373,8 +373,8 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// Beim Öffnen der App: Liegt unter Pakete ein Update (auch im selben NSP/XCI wie das Spiel), das neuer ist als der
-    /// Stand eines Spiels im Games-Tab, wird es eingespielt – auch ohne neuen Import.
+    /// When the app opens: if an update under Packages (also in the same NSP/XCI as the game) is newer than the state
+    /// of a game in the Games tab, it is applied, even without a new import.
     func checkUpdatesForInstalledGames() {
         guard keyCount > 0, !packages.isEmpty else { return }
         let games = Dictionary(GameLibrary.shared.games.map { ($0.titleID, $0.version ?? 0) }, uniquingKeysWith: max)
@@ -397,7 +397,7 @@ final class FileStore: ObservableObject {
 
     private func applyUpdates(touching urls: [URL], metas: [URL: [ContentMeta.Info]], force: Bool = false,
                               onlyUpdates: Bool = false) {
-        // DLC: Inhalt unter dem Spiel ablegen, Spiel neu bauen (oder beim Hinzufügen mitnehmen)
+        // DLC: store the content under the game, rebuild the game (or take it along when adding)
         for url in urls where !onlyUpdates {
             let dlcs = (metas[url] ?? []).filter(\.isDLC)
             for (base, group) in Dictionary(grouping: dlcs, by: \.baseTitleID) {
@@ -413,7 +413,7 @@ final class FileStore: ObservableObject {
             for info in metas[url] ?? [] where info.type == 0x80 || info.isUpdate { touched.insert(info.baseTitleID) }
         }
         guard !touched.isEmpty else { return }
-        // „Unterwegs“ gilt nur, solange wirklich etwas läuft: nach einem Fehler oder Abbruch darf es erneut versucht werden
+        // "On its way" only counts while something is really running: after an error or cancellation it may be tried again
         if job == nil, pending.isEmpty, !GameBuilder.shared.running { updatesInFlight.removeAll() }
         for tid in touched {
             var updates: [(URL, ContentMeta.Info)] = []
@@ -426,7 +426,7 @@ final class FileStore: ObservableObject {
             let tidHex = String(format: "%016llX", tid)
             let library = GameLibrary.shared
             if !force, let game = library.game(tidHex), (game.version ?? 0) >= update.version { continue }
-            // schon unterwegs (z. B. beim erneuten Öffnen der App)
+            // already on its way (e.g. when the app is opened again)
             let key = "\(tidHex)-\(update.version)"
             guard !updatesInFlight.contains(key) || force else { continue }
             updatesInFlight.insert(key)
@@ -435,16 +435,16 @@ final class FileStore: ObservableObject {
                 self.finishUpdate(tidHex: tidHex, folder: folder)
             }
             guard let baseURL = metas.first(where: { $0.value.contains { $0.type == 0x80 && $0.titleID == tid } })?.key else {
-                // Kein Basispaket mehr: ein vorhandenes RomFS des Basisspiels liefert die unveränderten Daten (geprüft per
-                // Prüfsummen) – zuerst ein entpackter Basis-Ordner (v0), dann der Quellordner des Spiels, dann die installierte App
+                // No base package any more: an existing RomFS of the base game provides the unchanged data (verified by
+                // checksums): first an unpacked base folder (v0), then the game's source folder, then the installed app
                 if let romfs = baseRomFS(tidHex) {
                     toast = L("Update v\(update.version) for \(name) – installing on the existing game files",
                               "Update v\(update.version) für \(name) – wird auf die vorhandenen Spieldateien gespielt")
                     enqueueUpdateOnInstalled(update: updateURL, installedRomFS: romfs, then: then)
                     continue
                 }
-                updatesInFlight.remove(key)   // nichts gestartet: kommt das Basisspiel, geht es sofort weiter
-                // Läuft gerade noch ein Entpacken (z. B. das Basisspiel als NUP oder direkt entpackt): danach erneut prüfen
+                updatesInFlight.remove(key)   // nothing started: when the base game arrives, it continues at once
+                // If something is still unpacking (e.g. the base game as NUP or directly): check again afterwards
                 if job != nil || !pending.isEmpty {
                     deferredUpdates.insert(updateURL)
                     continue
@@ -455,7 +455,7 @@ final class FileStore: ObservableObject {
                                "\(name) v\(update.version): Das Basisspiel fehlt. Importiere auch das NSP/XCI des Basisspiels – dann macht NSPiOS automatisch weiter."))
                 continue
             }
-            // Braucht das Profil Shader aus weiteren Updates, die hier liegen: die zuerst zusammenführen (nur bereitstellen)
+            // If the profile needs shaders from further updates that are here: merge those first (only make them available)
             let needed = GameBuilder.profileIndex[tidHex]?.shaderVersions ?? []
             let have = Set(GameLibrary.availablePrograms(in: extractedDir, allVersions: true).filter { $0.titleID == tidHex }.map(\.version))
             for (otherURL, other) in updates where other.version != update.version && needed.contains(other.version) && !have.contains(other.version) {
@@ -466,7 +466,7 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// Unverändertes RomFS des Basisspiels, falls das Paket fehlt (bevorzugt Version 0).
+    /// Unchanged RomFS of the base game if the package is missing (preferably version 0).
     func baseRomFS(_ tidHex: String) -> URL? {
         let fm = FileManager.default
         func usable(_ url: URL) -> Bool {
@@ -487,7 +487,7 @@ final class FileStore: ObservableObject {
         return candidates.first(where: usable)
     }
 
-    /// Nach dem Zusammenführen: Spiel neu bauen (Spielstände bleiben) bzw. hinzufügen, alten Ordner aufräumen.
+    /// After merging: rebuild the game (saves stay) or add it, clean up the old folder.
     func finishUpdate(tidHex: String, folder: URL) {
         let library = GameLibrary.shared
         let extracted = extractedDir
@@ -499,9 +499,9 @@ final class FileStore: ObservableObject {
             if let game = library.game(tidHex) {
                 let oldFolder = URL(fileURLWithPath: game.exefsPath).deletingLastPathComponent().standardizedFileURL
                 await library.update(game, with: program)
-                // alten Ordner aufräumen, wenn das Spiel jetzt aus dem neuen gebaut ist
+                // clean up the old folder once the game is built from the new one
                 if library.game(tidHex)?.state != .failed,
-                   !program.extraVersions.contains(game.version ?? 0),   // das Profil braucht diese Version weiter
+                   !program.extraVersions.contains(game.version ?? 0),   // the profile still needs this version
                    UserDefaults.standard.bool(forKey: GameLibrary.cleanAfterBuildKey),
                    oldFolder != folder.standardizedFileURL,
                    oldFolder.deletingLastPathComponent().standardizedFileURL == extracted.standardizedFileURL {
@@ -520,7 +520,7 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// Datei, die über „Öffnen in …“ / Teilen an die App übergeben wurde.
+    /// File handed to the app through "Open in …" / sharing.
     func handleOpenedURL(_ url: URL) {
         guard url.isFileURL else { return }
         let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
@@ -566,7 +566,7 @@ final class FileStore: ObservableObject {
         toast = L("Keys removed", "Keys entfernt")
     }
 
-    // MARK: - Entpacken
+    // MARK: - Unpacking
 
     func enqueueExtraction(of url: URL, securityScoped: Bool = false) {
         if !securityScoped, keyCount > 0, packages.contains(where: { $0.url == url }) {
@@ -574,8 +574,8 @@ final class FileStore: ObservableObject {
                 autoInstallUpdates(touching: [url])
                 return
             }
-            // Spiel + Update im selben NSP/XCI: im Update-Stand entpacken (sonst käme nur das Basisspiel v0 heraus).
-            // Braucht das Profil auch das Basisspiel, wird es zusätzlich einzeln entpackt
+            // Game + update in the same NSP/XCI: unpack at the update's state (otherwise only base game v0 would come out).
+            // If the profile also needs the base game, it is unpacked separately as well
             if let keys = KeyStore.load() {
                 let metas = PackageReader.contents(of: url, keys: keys)
                 let combined = metas.filter { $0.type == 0x80 }.map(\.titleID).filter { tid in
@@ -589,7 +589,7 @@ final class FileStore: ObservableObject {
         }
         let isOwnCopy = url.deletingLastPathComponent().resolvingSymlinksInPath().path
             == packagesDir.resolvingSymlinksInPath().path
-        // Basisspiel, dessen Profil ein Update braucht: Paket behalten (das Update wird später damit zusammengeführt)
+        // Base game whose profile needs an update: keep the package (the update is merged with it later)
         let keepForUpdate = keyCount > 0 && KeyStore.load().map { keys in
             PackageReader.contents(of: url, keys: keys).contains { meta in
                 meta.type == 0x80 && (GameBuilder.profileIndex[String(format: "%016llX", meta.titleID)]?.version ?? 0) > 0
@@ -607,7 +607,7 @@ final class FileStore: ObservableObject {
         startNextIfIdle()
     }
 
-    /// RomFS/ExeFS nachträglich aus einer NCA-Datei oder einem entpackten Ordner erzeugen.
+    /// Create RomFS/ExeFS afterwards from an NCA file or an unpacked folder.
     func extractRomFS(from url: URL) {
         guard keyCount > 0 else {
             alert = AlertMessage(
@@ -624,8 +624,8 @@ final class FileStore: ObservableObject {
         startNextIfIdle()
     }
 
-    /// Basisspiel + Update entpacken: RomFS mit eingespieltem Update, ExeFS aus dem Update.
-    /// Update direkt auf das installierte Spiel (ohne Basispaket).
+    /// Unpack base game + update: RomFS with the update applied, ExeFS from the update.
+    /// Apply an update directly to the installed game (without the base package).
     func enqueueUpdateOnInstalled(update: URL, installedRomFS: URL, securityScoped: Bool = false,
                                   then: (@MainActor @Sendable (URL) -> Void)? = nil) {
         guard keyCount > 0 else {
@@ -643,7 +643,7 @@ final class FileStore: ObservableObject {
         startNextIfIdle()
     }
 
-    /// DLC-Paket entpacken und beim Spiel ablegen; danach wird das Spiel neu gebaut.
+    /// Unpack a DLC package and store it with the game; the game is rebuilt afterwards.
     func enqueueDLC(_ url: URL, gameTitleID: String, dlcTitleIDs: [String]) {
         guard keyCount > 0, !dlcTitleIDs.isEmpty else { return }
         var options = PackageReader.ExtractOptions()
@@ -682,7 +682,7 @@ final class FileStore: ObservableObject {
         if job == nil, pending.isEmpty, !deferredUpdates.isEmpty {
             let urls = Array(deferredUpdates)
             deferredUpdates.removeAll()
-            // kurz warten: das gerade entpackte Spiel wird erst noch hinzugefügt
+            // wait a moment: the game just unpacked is still being added
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
                 self.autoInstallUpdates(touching: urls)
@@ -739,7 +739,7 @@ final class FileStore: ObservableObject {
                 try? FileManager.default.removeItem(at: partURL)
                 let result: PackageReader.ExtractResult
                 if next.securityScoped {
-                    // Externe Dateien (iCloud, USB, SMB) koordiniert lesen → werden ggf. erst geladen.
+                    // Read external files (iCloud, USB, SMB) in a coordinated way → they may have to be downloaded first.
                     result = try FS.coordinatedRead(next.source) { url in
                         try PackageReader.extract(url, to: partURL, options: options, cancel: flag, progress: report)
                     }
@@ -755,13 +755,13 @@ final class FileStore: ObservableObject {
             }
             await self.finishJob(name: next.source.lastPathComponent, folder: finalURL.lastPathComponent, outcome: outcome)
             if case .success = outcome {
-                await MainActor.run { GameLibrary.shared.autoAdd(folder: finalURL) }   // nativ möglich → automatisch bauen
+                await MainActor.run { GameLibrary.shared.autoAdd(folder: finalURL) }   // can run natively → build automatically
             }
         }
     }
 
-    /// NUP-Container (Basisspiel, Updates, DLC, unverschlüsselt): neueste Version lose entpacken, weitere Versionen, die das
-    /// Profil für seine Shader braucht, daneben; DLC direkt unter das Spiel. Danach automatisch hinzufügen/bauen.
+    /// NUP container (base game, updates, DLC, unencrypted): unpack the newest version as loose files, further versions the
+    /// profile needs for its shaders next to it, DLC directly under the game. Then add/build automatically.
     private func startNUPJob(_ next: PendingExtraction, flag: CancelFlag) {
         let source = next.source
         let extracted = extractedDir
@@ -772,7 +772,7 @@ final class FileStore: ObservableObject {
             defer { try? fm.removeItem(at: work) }
             let progressFile = work.appendingPathComponent("progress").path
             let cancelFile = work.appendingPathComponent("cancel").path
-            // Fortschritt aus der Datei, die nup.py schreibt; Abbrechen über eine Datei, die nup.py prüft
+            // Progress comes from the file nup.py writes; cancelling works through a file nup.py checks
             let watcher = Task { @MainActor in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(400))
@@ -798,7 +798,7 @@ final class FileStore: ObservableObject {
                 let hasBase = info["has_base"] as? Bool ?? false
                 let dlc = info["dlc"] as? [String] ?? []
                 let newest = versions.max() ?? 0
-                // Weitere Versionen für die Shader-Tabellen des Profils (z. B. Basisspiel + Update)
+                // Further versions for the profile's shader tables (e.g. base game + update)
                 let wanted = Set(GameBuilder.profileIndex[tid]?.shaderVersions ?? [])
                 var picks: [UInt32] = [newest]
                 for v in wanted.sorted() where v != newest && (v == 0 ? hasBase : versions.contains(v)) { picks.append(v) }
@@ -832,7 +832,7 @@ final class FileStore: ObservableObject {
             }
             self.finishJob(name: source.lastPathComponent, folder: folders.first?.lastPathComponent ?? "", outcome: outcome)
             if case .success = outcome, let first = folders.first {
-                GameLibrary.shared.autoAdd(folder: first)   // nativ möglich → automatisch bauen
+                GameLibrary.shared.autoAdd(folder: first)   // can run natively → build automatically
             }
         }
     }
@@ -854,7 +854,7 @@ final class FileStore: ObservableObject {
                 guard let keys = KeyStore.load() else { throw NCAError.missingKey("header_key") }
                 options.keys = keys
                 let result = try PackageReader.extract(source, to: partURL, options: options, cancel: flag, progress: report)
-                // Je DLC: romfs_<DLC-ID> → Games/<ID>/dlc/<DLC-ID>/romfs
+                // Per DLC: romfs_<DLC ID> → Games/<ID>/dlc/<DLC ID>/romfs
                 let children = (try? fm.contentsOfDirectory(at: partURL, includingPropertiesForKeys: nil)) ?? []
                 for id in ids {
                     guard let romfs = children.first(where: { $0.lastPathComponent.lowercased() == "romfs_\(id.lowercased())" }) else { continue }
@@ -942,7 +942,7 @@ final class FileStore: ObservableObject {
                     ncaFiles: ncas, ticketFiles: tickets, to: partURL,
                     keys: keys, cancel: flag, progress: report
                 )
-                // Ergebnis (romfs/, exefs/, control/ …) in den Zielordner verschieben
+                // Move the result (romfs/, exefs/, control/ …) to the target folder
                 let fm = FileManager.default
                 for child in try fm.contentsOfDirectory(at: partURL, includingPropertiesForKeys: nil) {
                     let destination = FS.uniqueURL(in: targetDir, fileName: child.lastPathComponent, isDirectory: true)
@@ -963,7 +963,7 @@ final class FileStore: ObservableObject {
 
     private func updateProgress(flag: CancelFlag, done: UInt64, total: UInt64, file: String) {
         guard var current = job, current.cancel === flag else { return }
-        // Höchstens fünfmal pro Sekunde anzeigen: jede Änderung zeichnet alle Tabs neu
+        // Show at most five times per second: every change redraws all tabs
         let now = Date()
         guard done >= total || now.timeIntervalSince(lastProgress) > 0.2 else { return }
         lastProgress = now
@@ -1020,7 +1020,7 @@ final class FileStore: ObservableObject {
         }
     }
 
-    // MARK: - Verwalten
+    // MARK: - Managing
 
     private var isExtracting: Bool {
         if job != nil {
@@ -1030,7 +1030,7 @@ final class FileStore: ObservableObject {
         return false
     }
 
-    /// Führt Dateiarbeit im Hintergrund aus und zeigt danach eine Meldung.
+    /// Does file work in the background and shows a message afterwards.
     private func perform(_ message: String, _ work: @escaping @Sendable () throws -> String?) {
         busy = message
         Task.detached(priority: .userInitiated) {
@@ -1087,7 +1087,7 @@ final class FileStore: ObservableObject {
         let inUse = GameLibrary.shared.foldersInUse, building = GameLibrary.shared.isBuilding
         perform(L("Cleaning …", "Bereinige …")) {
             let freed = FS.cleanTemporaryData(documents: documents, extractedDir: extractedDir)
-            // Doppelte Pakete und Ordner (Byte für Byte gleich): eins bleibt immer
+            // Duplicate packages and folders (identical byte for byte): one always stays
             let packages = Duplicates.remove(in: packagesDir)
             let folders = building ? (count: 0, freed: Int64(0)) : Duplicates.remove(in: extractedDir, inUse: inUse)
             let count = packages.count + folders.count, all = formatBytes(freed + packages.freed + folders.freed)
@@ -1096,7 +1096,7 @@ final class FileStore: ObservableObject {
         }
     }
 
-    // MARK: - In „Dateien“ verschieben / kopieren
+    // MARK: - Move / copy to "Files"
 
     func export(_ urls: [URL], asCopy: Bool) {
         guard !urls.isEmpty, !isExtracting else { return }

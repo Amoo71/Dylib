@@ -21,7 +21,7 @@ extension Data {
         return value
     }
 
-    /// Teilbereich mit neuem Startindex 0.
+    /// Part of the data with a new start index of 0.
     func bytes(_ offset: Int, _ count: Int) -> Data {
         Data(self[(startIndex + offset)..<(startIndex + offset + count)])
     }

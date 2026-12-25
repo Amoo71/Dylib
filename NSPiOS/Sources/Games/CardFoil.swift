@@ -1,17 +1,17 @@
 import CoreMotion
 import SwiftUI
 
-/// Neigung des Handys (Schwerkraft, geglättet) für die Glitzerfolie. Läuft nur, solange eine Hülle offen ist.
+/// Tilt of the phone (gravity, smoothed) for the glitter foil. Only runs while a case is open.
 @MainActor
 final class PhoneTilt: ObservableObject {
-    /// x: nach links/rechts gekippt, y: nach vorn/hinten; je −1 … 1
-    /// Nicht @Published: die Folie zeichnet sich ohnehin laufend neu und liest den Wert dabei
+    /// x: tilted left/right, y: forwards/backwards; −1 … 1 each
+    /// Not @Published: the foil redraws itself all the time anyway and reads the value while doing so
     private(set) var value = CGPoint(x: 0, y: -0.7)
     private let motion = CMMotionManager()
 
     func start() {
         #if targetEnvironment(simulator)
-        value = CGPoint(x: 0.22, y: -0.62)   // kein Bewegungssensor
+        value = CGPoint(x: 0.22, y: -0.62)   // no motion sensor
         #else
         guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30
@@ -32,9 +32,9 @@ final class PhoneTilt: ObservableObject {
     }
 }
 
-/// Glitzerfolie auf der Spielkarte: Regenbogenstreifen, ein Lichtstreif und Funken. Sie funkelt von selbst; die Neigung des
-/// Handys verschiebt das Licht nur ein wenig.
-/// Wo kein Licht ist, ist sie durchsichtig – sie darf die Karte nie abdunkeln, egal wie sie überblendet wird.
+/// Glitter foil on the cartridge: rainbow stripes, a streak of light and sparks. It sparkles by itself; tilting the
+/// phone only moves the light a little.
+/// Where there is no light it is transparent; it must never darken the cartridge, however it is blended.
 struct CardFoil: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -59,9 +59,9 @@ struct CardFoil: View {
         }
     }
 
-    // MARK: Streifen
+    // MARK: Stripes
 
-    /// Zwei volle Durchläufe; dazwischen klar, damit das Titelbild erkennbar bleibt.
+    /// Two full cycles; clear in between so that the title picture stays recognisable.
     private static let stripes: [Gradient.Stop] = {
         let hues: [Double?] = [nil, 0.92, 0.08, 0.16, nil, 0.40, 0.52, 0.62, nil, 0.76]
         let count = hues.count * 2
@@ -71,7 +71,7 @@ struct CardFoil: View {
         }
     }()
 
-    /// Der Verlauf ist doppelt so lang wie nötig und wiederholt sich: verschoben um den Nachkommateil läuft er endlos weiter.
+    /// The gradient is twice as long as needed and repeats: shifted by the fractional part it runs on endlessly.
     private func rainbow(_ time: Double, _ t: CGPoint) -> some View {
         let shift = Self.fraction(time / 14 + t.x * 0.12 + t.y * 0.09)
         return LinearGradient(stops: Self.stripes,
@@ -79,7 +79,7 @@ struct CardFoil: View {
                               endPoint: UnitPoint(x: 2.4 - shift * 1.2, y: 2 - shift))
     }
 
-    /// Lichtstreif, der alle paar Sekunden über die Karte zieht
+    /// Streak of light that passes over the cartridge every few seconds
     private func sheen(_ time: Double, _ t: CGPoint) -> some View {
         let at = Self.fraction(time / 6.5 + t.x * 0.07 + t.y * 0.05 + 0.2) * 2.6 - 0.8
         return LinearGradient(colors: [.white.opacity(0), .white, .white.opacity(0)],
@@ -88,13 +88,13 @@ struct CardFoil: View {
 
     private static func fraction(_ v: CGFloat) -> CGFloat { v - v.rounded(.down) }
 
-    // MARK: Funken
+    // MARK: Sparks
 
     private struct Spark {
         let x, y, size, phase, period, dx, dy, hue: CGFloat
     }
 
-    /// Feste, gleichmäßig wirkende Verteilung (immer dieselbe Folie)
+    /// Fixed distribution that looks even (always the same foil)
     private static let sparks: [Spark] = {
         var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
         func next() -> CGFloat {
@@ -110,7 +110,7 @@ struct CardFoil: View {
     private func sparkles(_ time: Double, _ t: CGPoint) -> some View {
         Canvas { context, size in
             for spark in Self.sparks {
-                // Jeder Funke blitzt in seinem eigenen Takt kurz auf
+                // Every spark flashes briefly in its own rhythm
                 let angle = cos(Self.fraction(time / spark.period + spark.phase) * 2 * .pi + t.x * spark.dx + t.y * spark.dy)
                 guard angle > 0.7 else { continue }
                 let light = pow(angle, 12)
@@ -124,7 +124,7 @@ struct CardFoil: View {
         }
     }
 
-    /// Vierzackiger Stern
+    /// Four-pointed star
     private static func star(_ c: CGPoint, _ r: CGFloat) -> Path {
         var path = Path()
         let waist = r * 0.10

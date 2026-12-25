@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Ein Release von GitHub (Tag `nspios-b<build>` mit angehängter IPA).
+/// A GitHub release (tag `nspios-b<build>` with an IPA attached).
 struct AppRelease: Equatable, Sendable {
     let build: Int
     let version: String
@@ -11,8 +11,8 @@ struct AppRelease: Equatable, Sendable {
     let date: Date?
 }
 
-/// Wie das Update installiert wird. iOS erlaubt keine Selbst-Installation –
-/// TrollStore / SideStore / AltStore übernehmen das Ersetzen der App.
+/// How the update is installed. iOS does not allow an app to install itself;
+/// TrollStore / SideStore / AltStore take over replacing the app.
 enum InstallMethod: String, CaseIterable, Identifiable, Sendable {
     case selfUpdate, trollStore, sideStore, altStore, share
 
@@ -82,7 +82,7 @@ final class UpdateManager: ObservableObject {
 
     let currentBuild: Int
     let currentVersion: String
-    /// GitHub-Repo mit den Updates (Info.plist); leer = Ausgabe ohne In-App-Updates
+    /// GitHub repo with the updates (Info.plist); empty = edition without in-app updates
     let repo: String
     var isEnabled: Bool { !repo.isEmpty }
 
@@ -91,7 +91,7 @@ final class UpdateManager: ObservableObject {
     init() {
         let info = Bundle.main.infoDictionary ?? [:]
         currentBuild = Int(info["CFBundleVersion"] as? String ?? "") ?? 0
-        currentVersion = (info["CFBundleShortVersionString"] as? String ?? "?") + " Beta"   // Info.plist erlaubt nur Zahlen
+        currentVersion = (info["CFBundleShortVersionString"] as? String ?? "?") + " Beta"   // Info.plist only allows numbers
         let configured = (info["NSPiOSUpdateRepo"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         repo = configured.isEmpty || configured.hasPrefix("$(") ? "" : configured
         defaults.register(defaults: [Self.autoCheckKey: true, Self.autoInstallKey: false])
@@ -101,7 +101,7 @@ final class UpdateManager: ObservableObject {
         InstallMethod.allCases.filter { $0.isAvailable }
     }
 
-    /// Gewählte Methode, sonst die erste installierte (TrollStore > SideStore > AltStore).
+    /// Chosen method, otherwise the first installed one (TrollStore > SideStore > AltStore).
     var preferredMethod: InstallMethod {
         let available = availableMethods
         if let stored = InstallMethod(rawValue: defaults.string(forKey: Self.methodKey) ?? ""), available.contains(stored) {
@@ -110,9 +110,9 @@ final class UpdateManager: ObservableObject {
         return available.first ?? .share
     }
 
-    // MARK: - Prüfen
+    // MARK: - Checking
 
-    /// Beim Start / Aktivieren: prüft höchstens alle 3 Stunden.
+    /// At launch / when becoming active: checks at most every 3 hours.
     func checkIfDue() {
         guard isEnabled, defaults.bool(forKey: Self.autoCheckKey), phase != .checking else { return }
         let last = defaults.double(forKey: Self.lastCheckKey)
@@ -153,7 +153,7 @@ final class UpdateManager: ObservableObject {
         showSheet = false
     }
 
-    // MARK: - Installieren
+    // MARK: - Installing
 
     func install(with method: InstallMethod) {
         guard let release = latest else { return }
@@ -196,7 +196,7 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    /// Lädt die IPA und ersetzt die eigenen App-Dateien (LiveContainer).
+    /// Downloads the IPA and replaces the app's own files (LiveContainer).
     private func selfUpdate(_ release: AppRelease) async {
         guard phase != .installing, let ipa = await download(release) else { return }
         phase = .installing
@@ -271,7 +271,7 @@ final class UpdateManager: ObservableObject {
     }
 }
 
-/// Download mit Fortschritt.
+/// Download with progress.
 private final class IPADownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
     private let onProgress: @Sendable (Double) -> Void
@@ -327,7 +327,7 @@ private final class IPADownloader: NSObject, URLSessionDownloadDelegate, @unchec
 
 
 extension UpdateManager {
-    /// Release-Text ohne Commit-Trailer (Co-Authored-By, Session-Links).
+    /// Release text without commit trailers (Co-Authored-By, session links).
     nonisolated static func cleanNotes(_ body: String) -> String {
         body.components(separatedBy: .newlines)
             .filter { line in

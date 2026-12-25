@@ -1,9 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Mods eines Spiels: importieren (ZIP, Ordner, .pchtxt/.ips, Cheat-.txt), an/aus, löschen.
-/// nxnative: romfs-Mods und Cheats gelten beim nächsten Start (romfs über DM_ROMFS_OVERLAY), nur Code-Patches
-/// brauchen einen Neubau (Code ist signiert).
+/// Mods of a game: import (ZIP, folder, .pchtxt/.ips, cheat .txt), on/off, delete.
+/// nxnative: romfs mods and cheats take effect on the next start (romfs through DM_ROMFS_OVERLAY), only code patches
+/// need a rebuild (code is signed).
 struct ModsSheet: View {
     let game: GameEntry
     @Environment(\.dismiss) private var dismiss
@@ -97,7 +97,7 @@ struct ModsSheet: View {
 
     private func reload() { mods = ModStore.list(game.titleID) }
 
-    /// Nach jeder Änderung: env.txt (romfs-Overlay) und Cheats sofort schreiben; Neubau nur bei Code-Patches.
+    /// After every change: write env.txt (romfs overlay) and cheats at once; rebuild only for code patches.
     private func changed(_ name: String?, code: Bool = false) {
         reload()
         library.applyModsWithoutRebuild(library.game(game.titleID) ?? game)

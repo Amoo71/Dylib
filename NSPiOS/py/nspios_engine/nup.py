@@ -1,13 +1,13 @@
-"""NUP-Container (.nup, SPEC v1: https://github.com/a55uka/nup) → das Layout, das NSPiOS sonst aus NSP/XCI entpackt.
+"""NUP container (.nup, SPEC v1: https://github.com/a55uka/nup) → the layout NSPiOS otherwise unpacks from NSP/XCI.
 
-Eine .nup enthält Basisspiel, Updates (je Version der vollständige, gepatchte Stand) und DLC, unverschlüsselt (keine
-prod.keys nötig). Gelesen wird mit upstreams eigenem Reader (scripts/pack_nup.py im gebündelten nxnative-Packer), der
-jede Datei gegen ihre SHA-256 prüft. Geschrieben wird lose, wie beim Entpacken eines NSP:
+A .nup contains base game, updates (the complete, patched state per version) and DLC, unencrypted (no prod.keys
+needed). It is read with upstream's own reader (scripts/pack_nup.py in the bundled nxnative packer), which checks
+every file against its SHA-256. It is written as loose files, as when unpacking an NSP:
 
-    <out>/exefs/, <out>/romfs/, <out>/control/control.nacp (+ icon), <out>/nspios-version.txt (bei Updates)
-    <dlc_root>/<DLC-ID>/romfs/
+    <out>/exefs/, <out>/romfs/, <out>/control/control.nacp (+ icon), <out>/nspios-version.txt (for updates)
+    <dlc_root>/<DLC ID>/romfs/
 
-So gelten Mods, Profile, Shader-Aufteilung und Neubau unverändert.
+So mods, profiles, shader split and rebuild work unchanged.
 """
 import os, sys, threading, time
 from pathlib import Path
@@ -54,7 +54,7 @@ class _Progress:
 
 
 class _Counting:
-    """Datei-Ziel, das geschriebene Bytes meldet (pack_nup.Nup.copy schreibt blockweise)."""
+    """File target that reports the bytes written (pack_nup.Nup.copy writes block by block)."""
     def __init__(self, f, progress, name):
         self.f, self.progress, self.name = f, progress, name
 
@@ -82,11 +82,11 @@ def _walk(n, d, dst, rel, files):
 
 
 def _tree(n, d, dst, progress, rel=''):
-    """Ordner d des Containers lose nach dst (Inhalt gegen SHA-256 geprüft) – mehrere Dateien gleichzeitig:
-    der Reader liest nur aus seiner mmap, zstd/SHA-256/Schreiben geben die GIL frei."""
+    """Folder d of the container as loose files to dst (content checked against SHA-256), several files at once:
+    the reader only reads from its mmap; zstd/SHA-256/writing release the GIL."""
     files = []
     _walk(n, d, dst, rel, files)
-    files.sort(key=lambda f: -n.files[f[0]][1])   # große zuerst: am Ende wartet kein Thread auf eine einzelne große Datei
+    files.sort(key=lambda f: -n.files[f[0]][1])   # large ones first: at the end no thread waits for a single large file
 
     def one(item):
         i, path, name = item
@@ -105,7 +105,7 @@ def _tree(n, d, dst, progress, rel=''):
             for fut in cf.as_completed(futures):
                 fut.result()
         except BaseException:
-            progress.stopped = True        # laufende Kopien brechen beim nächsten Block ab
+            progress.stopped = True        # running copies stop at the next block
             for fut in futures:
                 fut.cancel()
             raise
@@ -117,7 +117,7 @@ def _info(pn, n):
 
 
 def info(args):
-    """{nup, packer} → Titel-ID, Versionen, Basis vorhanden, DLC-IDs, Name aus der NACP."""
+    """{nup, packer} → title ID, versions, base present, DLC IDs, name from the NACP."""
     pn = _reader(args['packer'])
     with pn.Nup(args['nup']) as n:
         app, base, vers, dlc = _info(pn, n)
@@ -143,7 +143,7 @@ def info(args):
 
 
 def _nacp_name(raw):
-    # ApplicationControlProperty: 16 Titel zu 0x300 (Name 0x200, Herausgeber 0x100); Englisch (US) zuerst
+    # ApplicationControlProperty: 16 titles of 0x300 (name 0x200, publisher 0x100); English (US) first
     for lang in (0, 1) + tuple(range(2, 16)):
         b = raw[lang * 0x300: lang * 0x300 + 0x200].split(b'\0', 1)[0]
         if b:
@@ -152,8 +152,8 @@ def _nacp_name(raw):
 
 
 def extract(args):
-    """{nup, packer, out, version (0 = Basisspiel, None = neueste), dlc_root, progress, cancel, with_dlc}
-    → {title_id, version, out, dlc}. out wird als <out>.part geschrieben und erst am Ende umbenannt (macht der Aufrufer)."""
+    """{nup, packer, out, version (0 = base game, None = newest), dlc_root, progress, cancel, with_dlc}
+    → {title_id, version, out, dlc}. out is written as <out>.part and only renamed at the end (the caller does that)."""
     pn = _reader(args['packer'])
     out = Path(args['out'])
     with pn.Nup(args['nup']) as n:

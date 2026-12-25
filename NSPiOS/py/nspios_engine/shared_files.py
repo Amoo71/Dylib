@@ -1,14 +1,14 @@
-"""Gemeinsam genutzte Dateien für die Thread-Worker des Packers.
+"""Shared files for the packer's thread workers.
 
-Upstream laufen die Worker von shader_split.py als eigene Prozesse, jeder mit eigenen Dateiobjekten. Bei uns sind es
-Threads in einem Prozess – und Caches auf Modulebene (shader_split._PAKS, Toc/Pak-Objekte, …) teilen ein einziges
-geöffnetes Dateiobjekt zwischen allen Workern. Deren Muster `f.seek(off); f.read(n)` ist dann nicht mehr atomar: ein
-anderer Thread setzt die Position dazwischen um, der Block kommt mit falschen Bytes an (Oodle „returned 0“, zlib
-„unknown compression method“, 0 → n Byte-Anfragen) – je Lauf andere ~1 % der Dateien, bei jedem Spiel mit Paks.
+Upstream, the workers of shader_split.py run as processes, each with file objects of its own. Here they are
+threads in one process, and module-level caches (shader_split._PAKS, Toc/Pak objects, …) share a single
+open file object between all workers. Their pattern `f.seek(off); f.read(n)` is then no longer atomic: another
+thread moves the position in between and the block arrives with wrong bytes (Oodle 'returned 0', zlib
+'unknown compression method', 0 → n byte requests), another ~1 % of the files per run, in every game with paks.
 
-install() ersetzt open()/io.open() für reines binäres Lesen ('rb') durch einen BufferedReader, der die Position pro
-Thread führt und jedes Lesen unter einer Sperre an dieser Position ausführt. Für einen einzelnen Thread ändert sich
-nichts; alle anderen Modi gehen unverändert an das originale open().
+install() replaces open()/io.open() for purely binary reading ('rb') with a BufferedReader that keeps the position per
+thread and does every read under a lock at that position. For a single thread nothing changes;
+all other modes go unchanged to the original open().
 """
 import builtins, io, threading
 
@@ -20,9 +20,9 @@ class SharedReader(io.BufferedReader):
     def __init__(self, raw, buffer_size=io.DEFAULT_BUFFER_SIZE):
         super().__init__(raw, buffer_size)
         self._lk = threading.RLock()
-        self._pos = {}          # Thread-ID → Position dieses Threads
+        self._pos = {}          # thread ID → position of that thread
 
-    # Ein Thread, der die Datei noch nie positioniert hat, macht dort weiter, wo die Datei gerade steht (Übergabe)
+    # A thread that has never positioned the file continues where the file currently is (handover)
     def _go(self):
         t = threading.get_ident()
         p = self._pos.get(t)

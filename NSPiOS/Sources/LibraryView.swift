@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Tab „Packages“: importierte NSP/XCI-Dateien.
+/// "Packages" tab: imported NSP/XCI files.
 struct LibraryView: View {
     @EnvironmentObject private var store: FileStore
     @State private var query = ""
@@ -67,7 +67,7 @@ struct LibraryView: View {
     }
 }
 
-/// „Mit Update entpacken …“: Update-Paket zum gewählten Basisspiel aussuchen.
+/// "Unpack with update …": choose the update package for the selected base game.
 struct UpdatePickerSheet: View {
     @EnvironmentObject private var store: FileStore
     @Environment(\.dismiss) private var dismiss

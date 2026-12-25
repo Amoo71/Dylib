@@ -36,14 +36,14 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: AppTab = Self.startTab
 
-    // Theme/Sprache: Änderungen bauen die Oberfläche einmal neu auf
+    // Theme/language: changes rebuild the interface once
     @AppStorage(Prefs.theme) private var themeRaw = AppTheme.dark.rawValue
     @AppStorage(Prefs.language) private var language = AppLanguage.en.rawValue
     @AppStorage(Prefs.customColor) private var customHex = Theme.defaultCustomHex
-    /// Eigene Farbe, mit der die Tabs aufgebaut sind: folgt dem Farbwähler erst, wenn er kurz stillsteht
+    /// Custom colour the tabs are built with: only follows the colour picker once it rests for a moment
     @State private var builtHex = Theme.customColor.hexString
 
-    /// Wer schon Spiele hat, will meistens spielen: dann startet die App im Spiele-Tab.
+    /// People who already have games usually want to play: the app then starts in the Games tab.
     private static var startTab: AppTab {
         let usual: AppTab = GameLibrary.shared.games.isEmpty ? .library : .games
         #if targetEnvironment(simulator)
@@ -109,7 +109,7 @@ struct RootView: View {
         .sheet(item: $router.panel) { panel in
             SettingsPanelSheet(panel: panel)
         }
-        // Zwei Blätter gleichzeitig gehen nicht: offenes Einstellungsfenster zuerst schließen
+        // Two sheets at once do not work: close an open settings window first
         .onChange(of: updater.showSheet) { _, show in
             guard show, router.panel != nil else { return }
             updater.showSheet = false
@@ -142,19 +142,19 @@ struct RootView: View {
         .sensoryFeedback(.success, trigger: store.completedCount)
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
-                JIT.resume()             // JIT bei StikDebug angefordert? → wartendes Spiel neu bauen
-                Task { await GameLibrary.shared.refresh() }   // Shader-Aufnahme fertig? → automatisch fertig bauen
-                store.refresh()          // Änderungen aus der Dateien-App übernehmen
-                store.checkUpdatesForInstalledGames()   // Update liegt schon da (auch im NSP/XCI des Spiels)? → einspielen
+                JIT.resume()             // JIT requested from StikDebug? → rebuild the waiting game
+                Task { await GameLibrary.shared.refresh() }   // Shader capture done? → finish the build automatically
+                store.refresh()          // Pick up changes from the Files app
+                store.checkUpdatesForInstalledGames()   // Is an update already there (also in the game's NSP/XCI)? → apply it
                 updater.checkIfDue()
             }
         }
     }
 }
 
-/// `-nspios-selftest`: Engine-Selbsttest ausgeben und beenden (für CI im Simulator).
+/// `-nspios-selftest`: print the engine self-test and exit (for CI in the simulator).
 enum EngineSelfTest {
-    /// Mods aus RAR/7z: libarchive des Systems laden und ein kleines tar damit entpacken.
+    /// Mods from RAR/7z: load the system's libarchive and unpack a small tar with it.
     static func archiveSelfTest() throws -> String {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("archive-selftest-\(UUID().uuidString)", isDirectory: true)

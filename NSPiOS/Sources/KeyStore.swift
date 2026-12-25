@@ -1,6 +1,6 @@
 import Foundation
 
-/// Schlüssel aus einer prod.keys-Datei (Format: `name = HEX`).
+/// Keys from a prod.keys file (format: `name = HEX`).
 struct KeySet: Sendable {
     let keys: [String: Data]
 
@@ -46,7 +46,7 @@ enum KeyStoreError: LocalizedError {
     }
 }
 
-/// Speichert die prod.keys privat im App-Container (nicht im sichtbaren Dateien-Ordner).
+/// Stores prod.keys privately in the app container (not in the visible Files folder).
 enum KeyStore {
     static var url: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

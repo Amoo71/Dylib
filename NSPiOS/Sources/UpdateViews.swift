@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Sheet mit Release-Infos und Installations-Optionen.
+/// Sheet with release information and install options.
 struct UpdateSheet: View {
     @EnvironmentObject private var updater: UpdateManager
     @Environment(\.dismiss) private var dismiss

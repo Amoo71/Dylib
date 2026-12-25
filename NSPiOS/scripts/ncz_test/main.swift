@@ -1,6 +1,6 @@
 import Foundation
 
-// ncztest <Ordner mit orig.nca, stream.ncz, block.ncz>: entpackt beide NCZ und vergleicht mit der Original-NCA.
+// ncztest <folder with orig.nca, stream.ncz, block.ncz>: unpacks both NCZ files and compares them with the original NCA.
 let dir = URL(fileURLWithPath: CommandLine.arguments[1])
 let expected = try Data(contentsOf: dir.appendingPathComponent("orig.nca"))
 var failed = false

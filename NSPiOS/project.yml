@@ -11,11 +11,11 @@ settings:
     SWIFT_OPTIMIZATION_LEVEL: "-O"
     SWIFT_COMPILATION_MODE: wholemodule
     ENABLE_TESTABILITY: NO
-    # GitHub-Repo (Besitzer/Name), aus dessen Releases sich die App aktualisiert; leer = ohne In-App-Updates
+    # GitHub repo (owner/name) whose releases the app updates itself from; empty = without in-app updates
     NSPIOS_UPDATE_REPO: ""
 targets:
-  # Native Werkzeuge für die Engine: capstone (AArch64), SPIRV-Cross (CLI als Funktion), lz4, zstd.
-  # Quellen lädt scripts/fetch_deps.sh nach Vendor/.
+  # Native tools for the engine: capstone (AArch64), SPIRV-Cross (CLI as a function), lz4, zstd.
+  # scripts/fetch_deps.sh downloads the sources to Vendor/.
   NSPiOSNative:
     type: framework
     platform: iOS
@@ -28,7 +28,7 @@ targets:
         includes: [lz4.c]
       - path: Native
         includes: [zstd_lib.c, gamedec.c]
-        # zstd bringt eine module.modulemap mit; als Modul importiert fehlte ZSTD_STATIC_LINKING_ONLY
+        # zstd ships a module.modulemap; imported as a module, ZSTD_STATIC_LINKING_ONLY was missing
         compilerFlags: ["-fno-modules", "-DZSTD_STATIC_LINKING_ONLY"]
     settings:
       base:
@@ -38,7 +38,7 @@ targets:
         DEFINES_MODULE: NO
         SKIP_INSTALL: YES
         CLANG_CXX_LANGUAGE_STANDARD: gnu++17
-        # reines C/C++ ohne @import: ohne Clang-Module kann ccache in der CI die Kompilate wiederverwenden
+        # pure C/C++ without @import: without Clang modules, ccache can reuse the compiled files in CI
         CLANG_ENABLE_MODULES: NO
         GCC_OPTIMIZATION_LEVEL: "2"
         GCC_PREPROCESSOR_DEFINITIONS: [CAPSTONE_HAS_ARM64, CAPSTONE_USE_SYS_DYN_MEM]
@@ -48,7 +48,7 @@ targets:
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
 
-  # Wird nicht von NSPiOS geladen: NSPiOS legt sie in jede Spiel-App (TV + Controller → iPhone-Bildschirm schwarz)
+  # Not loaded by NSPiOS: NSPiOS puts it into every game app (TV + controller → iPhone screen black)
   NSPiOSTV:
     type: framework
     platform: iOS
@@ -73,7 +73,7 @@ targets:
     sources:
       - path: Sources
       - path: Resources
-      # Python-Code der Engine → App-Bundle/py
+      # Python code of the engine → app bundle/py
       - path: py
         type: folder
         buildPhase: resources
@@ -99,7 +99,7 @@ targets:
           fi
           ARCH=$(echo $ARCHS | awk '{print $1}')
           mkdir -p "$CODESIGNING_FOLDER_PATH/python/lib"
-          # Gemeinsame Standardbibliothek + architekturspezifische Module (lib-<arch>)
+          # Shared standard library + architecture-specific modules (lib-<arch>)
           if [ -d "$XCF/lib" ]; then
             rsync -au --delete "$XCF/lib/" "$CODESIGNING_FOLDER_PATH/python/lib/" --exclude 'libpython*.dylib'
             rsync -au "$XCF/$SLICE/lib-$ARCH/" "$CODESIGNING_FOLDER_PATH/python/lib/" --exclude 'libpython*.dylib'
@@ -176,13 +176,13 @@ targets:
         UILaunchScreen:
           UIColorName: LaunchBackground
         NSPiOSUpdateRepo: $(NSPIOS_UPDATE_REPO)
-        # Sideload-Apps, an die Updates übergeben werden können
+        # Sideloading apps that updates can be handed to
         LSApplicationQueriesSchemes:
           - apple-magnifier
           - sidestore
           - altstore
           - stikdebug
-        # Documents-Ordner der App in der Dateien-App sichtbar machen
+        # Make the app's Documents folder visible in the Files app
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UISupportedInterfaceOrientations:
@@ -209,7 +209,7 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [nsp]
           - UTTypeIdentifier: app.nspios.nspios.nsz
-            UTTypeDescription: Komprimiertes Nintendo Switch Package
+            UTTypeDescription: Compressed Nintendo Switch Package
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [nsz]
@@ -219,7 +219,7 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension: [xci]
           - UTTypeIdentifier: app.nspios.nspios.xcz
-            UTTypeDescription: Komprimiertes Nintendo Switch Gamecard Image
+            UTTypeDescription: Compressed Nintendo Switch Gamecard Image
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [xcz]

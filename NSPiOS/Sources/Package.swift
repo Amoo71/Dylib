@@ -1,17 +1,17 @@
 import Foundation
 import Darwin
 
-/// Erkanntes Container-Format.
+/// Detected container format.
 enum PackageFormat: String, Sendable {
     case nsp = "NSP"
     case xci = "XCI"
 }
 
-/// Eine Datei innerhalb eines NSP/XCI-Containers.
+/// A file inside an NSP/XCI container.
 struct PackageEntry: Identifiable, Hashable, Sendable {
-    /// Relativer Pfad, bei XCI mit Partition, z. B. "secure/abc.nca".
+    /// Relative path, for XCI with the partition, e.g. "secure/abc.nca".
     let path: String
-    /// Absoluter Offset der Daten in der Datei.
+    /// Absolute offset of the data in the file.
     let dataOffset: UInt64
     let size: UInt64
 
@@ -51,7 +51,7 @@ enum PackageError: LocalizedError {
     }
 }
 
-/// Threadsicheres Abbruch-Flag für laufende Entpack-Vorgänge.
+/// Thread-safe cancel flag for running unpack jobs.
 final class CancelFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -66,27 +66,27 @@ final class CancelFlag: @unchecked Sendable {
     }
 }
 
-/// Liest und entpackt NSP/NSZ (PFS0) und XCI/XCZ (Gamecard-Header + HFS0-Partitionen).
+/// Reads and unpacks NSP/NSZ (PFS0) and XCI/XCZ (gamecard header + HFS0 partitions).
 ///
 /// PFS0 / HFS0:
 ///   0x00  Magic "PFS0" / "HFS0"
-///   0x04  UInt32  Anzahl Dateien
-///   0x08  UInt32  Größe der String-Tabelle
-///   0x0C  UInt32  reserviert
-///   0x10  Einträge (PFS0: 0x18 Byte, HFS0: 0x40 Byte): UInt64 Offset, UInt64 Größe, UInt32 Namens-Offset, …
-///   ...   String-Tabelle, danach Dateidaten
+///   0x04  UInt32  number of files
+///   0x08  UInt32  size of the string table
+///   0x0C  UInt32  reserved
+///   0x10  entries (PFS0: 0x18 bytes, HFS0: 0x40 bytes): UInt64 offset, UInt64 size, UInt32 name offset, …
+///   ...   string table, then the file data
 ///
 /// XCI:
-///   0x100 Magic "HEAD" (bei Dumps mit Key-Area +0x1000)
-///   0x130 UInt64 Offset der Root-HFS0 → Partitionen update / normal / secure / logo,
-///         jede Partition ist wieder eine HFS0.
+///   0x100 magic "HEAD" (+0x1000 in dumps with a key area)
+///   0x130 UInt64 offset of the root HFS0 → partitions update / normal / secure / logo,
+///         each partition is an HFS0 again.
 enum PackageReader {
-    /// 16 MiB – große Blöcke = wenige Syscalls, volle Flash-Bandbreite.
+    /// 16 MiB: large blocks = few syscalls, full flash bandwidth.
     static let bufferSize = 16 * 1024 * 1024
 
     static let supportedExtensions: Set<String> = ["nsp", "nsz", "xci", "xcz"]
 
-    // MARK: - Header lesen
+    // MARK: - Reading headers
 
     static func entries(of url: URL) throws -> [PackageEntry] {
         try inspect(url).entries
@@ -109,11 +109,11 @@ enum PackageReader {
                     size: item.size
                 )
             }
-            guard !entries.isEmpty else { throw PackageError.corruptHeader("keine Dateien") }
+            guard !entries.isEmpty else { throw PackageError.corruptHeader("no files") }
             return PackageInfo(format: .nsp, entries: entries)
         }
 
-        // XCI / XCZ (mit oder ohne vorangestellte Key-Area)
+        // XCI / XCZ (with or without a key area in front)
         for base: UInt64 in [0, 0x1000] {
             guard try magic(handle, at: base + 0x100, fileSize: fileSize) == "HEAD" else { continue }
             let rootOffset = try base &+ readUInt64(handle, at: base + 0x130, fileSize: fileSize)
@@ -122,7 +122,7 @@ enum PackageReader {
             var entries: [PackageEntry] = []
             for (pIndex, partition) in partitions.enumerated() where partition.size > 0 {
                 let partitionName = sanitize(partition.name, index: pIndex)
-                // Leere/ungewöhnliche Partitionen (z. B. "logo" bei älteren Dumps) überspringen
+                // Skip empty/unusual partitions (e.g. "logo" in older dumps)
                 guard let files = try? parseTable(handle, at: partition.offset, magic: "HFS0", entrySize: 0x40, fileSize: fileSize) else {
                     continue
                 }
@@ -135,23 +135,23 @@ enum PackageReader {
                     ))
                 }
             }
-            guard !entries.isEmpty else { throw PackageError.corruptHeader("keine Partitionen mit Dateien") }
+            guard !entries.isEmpty else { throw PackageError.corruptHeader("no partitions with files") }
             return PackageInfo(format: .xci, entries: entries)
         }
 
         throw PackageError.invalidMagic
     }
 
-    // MARK: - Entpacken
+    // MARK: - Unpacking
 
     struct ExtractOptions: Sendable {
-        /// Nur bei XCI – z. B. "secure": nur Spieldaten direkt ohne Unterordner. `nil` = alle Partitionen.
+        /// XCI only, e.g. "secure": just the game data, directly without subfolders. `nil` = all partitions.
         var partition: String? = nil
-        /// RomFS / ExeFS aus den NCAs entschlüsseln (benötigt `keys`).
+        /// Decrypt RomFS / ExeFS from the NCAs (needs `keys`).
         var decrypt = false
-        /// Entschlüsselte NCAs zusätzlich als Datei behalten.
+        /// Also keep decrypted NCAs as files.
         var keepNCA = false
-        /// Nur die Inhalte dieser DLCs (Titel-IDs, hex): kein Spiel, keine Container-Dateien – auch aus großen Kombi-Paketen.
+        /// Only the contents of these DLCs (title IDs, hex): no game, no container files, also from large combined packages.
         var onlyDLC: [String]? = nil
         var keys: KeySet? = nil
     }
@@ -159,12 +159,12 @@ enum PackageReader {
     struct ExtractResult: Sendable {
         let fileCount: Int
         let decryptedCount: Int
-        /// Anzahl NCAs im Paket (für den Hinweis „Keys laden für RomFS“).
+        /// Number of NCAs in the package (for the note "Load keys for RomFS").
         let ncaCount: Int
         let warnings: [String]
     }
 
-    /// Eine NCA-Quelle: Datei-Index (in `fds`), Offset, Größe.
+    /// An NCA source: file index (in `fds`), offset, size.
     struct NCACandidate {
         let name: String
         let path: String
@@ -173,8 +173,8 @@ enum PackageReader {
         let size: UInt64
     }
 
-    /// NSZ/XCZ: jede .ncz zur Original-NCA entpacken (Temp-Ordner `temp`, gleiches Volume wie das Ziel) und als normale
-    /// NCA-Kandidatin weiterreichen (neuer Eintrag in `fds`, Pfad bleibt der des Containers).
+    /// NSZ/XCZ: unpack every .ncz to the original NCA (temp folder `temp`, same volume as the target) and pass it on as a
+    /// normal NCA candidate (new entry in `fds`, the path stays that of the container).
     static func resolveNCZ(_ candidates: [NCACandidate], fds: inout [Int32], temp: URL, cancel: CancelFlag,
                            progress: @escaping (_ done: UInt64, _ total: UInt64, _ currentFile: String) -> Void) throws -> [NCACandidate] {
         let compressed = candidates.filter { NCZ.isNCZ($0.name) }
@@ -208,10 +208,10 @@ enum PackageReader {
         destination.deletingLastPathComponent().appendingPathComponent(".nspios-ncz-\(UUID().uuidString)", isDirectory: true)
     }
 
-    /// Entpackt den Container nach `destination` – optional inkl. RomFS/ExeFS.
+    /// Unpacks the container to `destination`, optionally including RomFS/ExeFS.
     ///
-    /// Nutzt POSIX `pread`/`write` mit festen 16-MiB-Puffern und hardwarebeschleunigtem AES-CTR:
-    /// keine Allokationen pro Block, kein Foundation-Overhead, konstanter RAM-Verbrauch.
+    /// Uses POSIX `pread`/`write` with fixed 16 MiB buffers and hardware-accelerated AES-CTR:
+    /// no allocations per block, no Foundation overhead, constant RAM use.
     @discardableResult
     static func extract(
         _ source: URL,
@@ -232,7 +232,7 @@ enum PackageReader {
             try? FileManager.default.removeItem(at: nczTemp)
         }
 
-        // 1) Container-Dateien
+        // 1) container files
         var entries = info.entries.map { (path: $0.path, entry: $0) }
         if info.format == .xci, let partition = options.partition {
             let prefix = partition + "/"
@@ -248,7 +248,7 @@ enum PackageReader {
         var warnings: [String] = []
         var decryptedNCAs = Set<String>()
 
-        // NCAs (bei XCI nur aus der secure-Partition)
+        // NCAs (for XCI only from the secure partition)
         let relevant = info.entries.filter { info.format == .nsp || $0.path.hasPrefix("secure/") }
         var candidates = relevant
             .filter { entry in
@@ -257,7 +257,7 @@ enum PackageReader {
             }
             .map { NCACandidate(name: $0.name, path: $0.path, file: 0, offset: $0.dataOffset, size: $0.size) }
 
-        // 2) RomFS / ExeFS aus den NCAs
+        // 2) RomFS / ExeFS from the NCAs
         if options.decrypt, let keys = options.keys {
             var tickets: [Data: Data] = [:]
             for entry in relevant where entry.name.lowercased().hasSuffix(".tik") && entry.size <= 0x10000 {
@@ -266,7 +266,7 @@ enum PackageReader {
                     tickets[ticket.rightsID] = ticket.encryptedTitleKey
                 }
             }
-            // NSZ/XCZ: .ncz erst zur Original-NCA (nur Inhalte, die nicht ausgeschlossen sind)
+            // NSZ/XCZ: .ncz to the original NCA first (only contents that are not excluded)
             candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
             let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
             jobs += plan.jobs
@@ -285,7 +285,7 @@ enum PackageReader {
         return ExtractResult(fileCount: jobs.count, decryptedCount: decryptedNCAs.count, ncaCount: candidates.count, warnings: warnings)
     }
 
-    /// RomFS / ExeFS / Control nachträglich aus bereits entpackten NCA-Dateien erzeugen.
+    /// Create RomFS / ExeFS / control afterwards from NCA files that are already unpacked.
     static func extractRomFS(
         ncaFiles: [URL],
         ticketFiles: [URL],
@@ -331,7 +331,7 @@ enum PackageReader {
         return ExtractResult(fileCount: plan.jobs.count, decryptedCount: plan.decryptedNCAs.count, ncaCount: candidates.count, warnings: plan.warnings)
     }
 
-    /// Was ein Paket enthält (aus seinen CNMT-NCAs): Spiel, Update oder DLC mit Titel-ID und Version.
+    /// What a package contains (from its CNMT NCAs): game, update or DLC with title ID and version.
     static func contents(of url: URL, keys: KeySet) -> [ContentMeta.Info] {
         guard keys.headerKey != nil, let info = try? inspect(url) else { return [] }
         let fd = open(url.path, O_RDONLY)
@@ -348,9 +348,9 @@ enum PackageReader {
                 unreadable.append(entry)
             }
         }
-        // Rückfall, wenn ein CNMT nicht lesbar ist (fehlender Key einer neueren Generation, ungewöhnlicher Aufbau,
-        // anders benannte Meta-NCA): Titel-ID aus dem NCA-Header (braucht nur header_key), Typ aus der Titel-ID,
-        // Version aus dem Dateinamen ([v123]). So wird ein Update nie fälschlich als Basisspiel entpackt.
+        // Fallback if a CNMT is not readable (missing key of a newer generation, unusual structure,
+        // meta NCA with another name): title ID from the NCA header (needs only header_key), type from the title ID,
+        // version from the file name ([v123]). An update is then never unpacked as a base game by mistake.
         if result.isEmpty || !unreadable.isEmpty {
             let fileVersion = ContentMeta.versionFromFileName(url.lastPathComponent)
             var seen = Set(result.map(\.titleID))
@@ -362,7 +362,7 @@ enum PackageReader {
                       seen.insert(peek.titleID).inserted else { continue }
                 result.append(ContentMeta.guess(titleID: peek.titleID, fileVersion: fileVersion))
             }
-            // Gar keine Meta-NCA: Programm-NCAs verraten die Titel-ID ebenso (Update-Programm: …800)
+            // No meta NCA at all: program NCAs reveal the title ID as well (update program: …800)
             if result.isEmpty {
                 for entry in entries where ["nca", "ncz"].contains((entry.name as NSString).pathExtension.lowercased()) {
                     guard let peek = NCAReader.peek(fd: fd, ncaOffset: entry.dataOffset, keys: keys), peek.contentType == 0,
@@ -374,10 +374,10 @@ enum PackageReader {
         return result
     }
 
-    /// Name der Datei, in der ein mit Update entpackter Ordner seine Titelversion vermerkt (dezimal, z. B. 327680).
+    /// Name of the file in which a folder unpacked with an update records its title version (decimal, e.g. 327680).
     static let versionMarker = "nspios-version.txt"
 
-    /// Basisspiel + Update zu einem Ordner im Update-Stand entpacken (ExeFS/Control aus dem Update, RomFS gepatcht).
+    /// Unpack base game + update into one folder at the update's state (ExeFS/control from the update, RomFS patched).
     static func extractMerged(
         base baseURL: URL,
         update updateURL: URL,
@@ -409,7 +409,7 @@ enum PackageReader {
                 .filter { $0.name.lowercased().hasSuffix(".nca") || NCZ.isNCZ($0.name) }
                 .map { NCACandidate(name: $0.name, path: $0.path, file: file, offset: $0.dataOffset, size: $0.size) }
         }
-        // NSZ/XCZ: .ncz zur Original-NCA (eigene Datei-Einträge in fds)
+        // NSZ/XCZ: .ncz to the original NCA (separate file entries in fds)
         let baseCandidates = try resolveNCZ(candidates(baseInfo, file: 0), fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         let updateCandidates = try resolveNCZ(candidates(updateInfo, file: 1), fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         var tickets: [Data: Data] = [:]
@@ -423,7 +423,7 @@ enum PackageReader {
         }
 
         var warnings: [String] = []
-        // RomFS-Sections der Basis-Programme
+        // RomFS sections of the base programs
         var baseRomFS: [UInt64: (section: NCASection, file: Int)] = [:]
         for c in baseCandidates where !c.name.lowercased().hasSuffix(".cnmt.nca") {
             do {
@@ -445,8 +445,8 @@ enum PackageReader {
         var version: UInt32?
         var updateVersion: UInt32?
         var programIndex = 0
-        // Alle NCAs des Updates öffnen. Liegt das Basisspiel im selben Paket (XCI/NSP mit Spiel + Update), gehört dessen
-        // ungepatchtes Programm nicht zum Ergebnis: nur das Programm mit Update-Patch zählt
+        // Open all NCAs of the update. If the base game is in the same package (XCI/NSP with game + update), its
+        // unpatched program is not part of the result: only the program with the update patch counts
         var updateNCAs: [(candidate: NCACandidate, header: NCAHeader)] = []
         for c in updateCandidates {
             do {
@@ -463,7 +463,7 @@ enum PackageReader {
                 continue
             }
             if c.name.lowercased().hasSuffix(".cnmt.nca") {
-                // Paket mit Spiel + Update hat zwei CNMTs: maßgeblich ist das Update (Typ Patch), nicht das Basisspiel (v0)
+                // A package with game + update has two CNMTs: the update (type Patch) is decisive, not the base game (v0)
                 if let meta = ContentMeta.info(fd: fds[c.file], header: header) {
                     if meta.isUpdate {
                         updateVersion = max(updateVersion ?? 0, meta.version)
@@ -508,7 +508,7 @@ enum PackageReader {
 
         try run(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
         if updateVersion == nil, !patchedTitles.isEmpty {
-            // CNMT des Updates nicht lesbar: Version aus Header/Dateiname (sonst gälte der Ordner als Basisspiel v0)
+            // CNMT of the update not readable: version from header/file name (otherwise the folder would count as base game v0)
             updateVersion = contents(of: updateURL, keys: keys).filter(\.isUpdate).map(\.version).max() ?? 1
         }
         if let version = updateVersion ?? version {
@@ -517,13 +517,13 @@ enum PackageReader {
         return ExtractResult(fileCount: jobs.count, decryptedCount: programIndex, ncaCount: jobs.count, warnings: warnings)
     }
 
-    /// Für andere Dateien (Update auf installiertes Spiel).
+    /// For other files (update on an installed game).
     static func runJobs(_ jobs: [CopyJob], fds: [Int32], destination: URL, cancel: CancelFlag,
                         progress: @escaping (_ done: UInt64, _ total: UInt64, _ currentFile: String) -> Void) throws {
         try run(jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
     }
 
-    // MARK: - Ausführen
+    // MARK: - Running
 
     private static func run(
         _ jobs: [CopyJob],
@@ -544,10 +544,10 @@ enum PackageReader {
             try fm.createDirectory(at: destination.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
         }
 
-        // Große Dateien vorab anlegen (volle Größe), dann parallel füllen: kleine Dateien je ein Stück, große in 32-MB-Stücken.
-        // Alle Leser sind zustandslos bzw. gesperrt (AES-CTR pro Stück, LZ4-Cache mit Lock) – so arbeiten alle Kerne.
-        // Dateien aus nur einem Stück legt der Kern an, der sie füllt: Spiele mit zehntausenden kleinen Dateien öffneten
-        // sonst jede zweimal, das erste Mal nacheinander auf einem Kern
+        // Create large files in advance (full size), then fill them in parallel: small files one piece each, large ones in 32 MB pieces.
+        // All readers are stateless or locked (AES-CTR per piece, LZ4 cache with a lock), so all cores can work.
+        // Files made of a single piece are created by the core that fills them: games with tens of thousands of small files
+        // otherwise opened each one twice, the first time one after another on a single core
         let pieceSize: UInt64 = 32 << 20
         let folder = destination.path + "/"
         for job in jobs where job.size == 0 || job.size > pieceSize {
@@ -569,7 +569,7 @@ enum PackageReader {
                 o += n
             } while o < job.size
         }
-        // Große Stücke zuerst: am Ende wartet kein Kern auf eine einzelne große Datei
+        // Large pieces first: at the end no core waits for a single large file
         pieces.sort { $0.count > $1.count }
 
         let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 6))
@@ -601,7 +601,7 @@ enum PackageReader {
                         state.lock()
                         done += n
                         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-                        if now &- lastTick >= 80_000_000 {   // max. ~12 UI-Updates pro Sekunde
+                        if now &- lastTick >= 80_000_000 {   // at most ~12 UI updates per second
                             lastTick = now
                             progress(done, totalBytes, jobs[piece.job].path)
                         }
@@ -619,19 +619,19 @@ enum PackageReader {
         progress(totalBytes, totalBytes, "")
     }
 
-    /// Ein Stück einer Datei: `count` Bytes ab `start` (innerhalb der Datei) lesen, ggf. entschlüsseln, an die Stelle schreiben.
+    /// One piece of a file: read `count` bytes from `start` (inside the file), decrypt if needed, write to the right place.
     private static func copyPiece(_ job: CopyJob, from start: UInt64, count: UInt64, fds: [Int32], folder: String,
                                   buffer: UnsafeMutableRawPointer, plain: UnsafeMutableRawPointer, chunkSize: Int,
                                   cancel: CancelFlag, advanced: (UInt64) -> Void) throws {
         guard count > 0 else { return }
-        // Ganze Datei in einem Stück: hier erst anlegen (siehe run)
+        // Whole file in one piece: only create it here (see run)
         let whole = start == 0 && count == job.size
         let outFD = open(folder + job.path, whole ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY, 0o644)
         guard outFD >= 0 else { throw posixError() }
         defer { close(outFD) }
         let inFD = fds[job.file]
 
-        var position = start          // Position in der Ausgabedatei
+        var position = start          // Position in the output file
         var remaining = count
         while remaining > 0 {
             if cancel.isCancelled { throw PackageError.cancelled }
@@ -700,7 +700,7 @@ enum PackageReader {
         return got == count ? data : nil
     }
 
-    /// Plant RomFS/ExeFS/Control für die übergebenen NCAs.
+    /// Plans RomFS/ExeFS/control for the given NCAs.
     private static func planDecryption(
         fds: [Int32],
         candidates: [NCACandidate],
@@ -749,7 +749,7 @@ enum PackageReader {
                 var hasPatch = false
                 for (index, fs, section) in header.sections {
                     if section.isPatch {
-                        // Die NCA bleibt erhalten: mit ihr lässt sich das Update später einspielen (Games › Update installieren)
+                        // The NCA is kept: the update can be applied with it later (Games › Install update)
                         hasPatch = true
                         _ = index
                         continue
@@ -779,11 +779,11 @@ enum PackageReader {
         return (jobs, warnings, decrypted)
     }
 
-    // MARK: - Tabellen (PFS0 / HFS0)
+    // MARK: - Tables (PFS0 / HFS0)
 
     private struct RawEntry {
         let name: String
-        let offset: UInt64   // absolut
+        let offset: UInt64   // absolute
         let size: UInt64
     }
 
@@ -795,8 +795,8 @@ enum PackageReader {
 
         let count = Int(header.le32(4))
         let stringTableSize = Int(header.le32(8))
-        guard count <= 65_536 else { throw PackageError.corruptHeader("ungültige Dateianzahl (\(count))") }
-        guard stringTableSize <= 16 * 1024 * 1024 else { throw PackageError.corruptHeader("String-Tabelle zu groß") }
+        guard count <= 65_536 else { throw PackageError.corruptHeader("invalid number of files (\(count))") }
+        guard stringTableSize <= 16 * 1024 * 1024 else { throw PackageError.corruptHeader("string table too large") }
 
         let table = try readExactly(handle, count: count * entrySize)
         let strings = try readExactly(handle, count: stringTableSize)
@@ -810,7 +810,7 @@ enum PackageReader {
             let size = table.le64(at + 8)
             let nameOffset = Int(table.le32(at + 16))
             guard nameOffset < max(strings.count, 1) else {
-                throw PackageError.corruptHeader("Namens-Offset außerhalb der Tabelle")
+                throw PackageError.corruptHeader("name offset outside the table")
             }
             let nameBytes = strings.isEmpty ? Data() : strings[(strings.startIndex + nameOffset)...].prefix { $0 != 0 }
 
@@ -823,7 +823,7 @@ enum PackageReader {
         return result
     }
 
-    // MARK: - Hilfsfunktionen
+    // MARK: - Helpers
 
     private static func magic(_ handle: FileHandle, at offset: UInt64, fileSize: UInt64) throws -> String? {
         guard offset + 4 <= fileSize else { return nil }
@@ -875,7 +875,7 @@ enum PackageReader {
         return candidate
     }
 
-    /// Verhindert Pfad-Tricks wie "../" in Dateinamen.
+    /// Prevents path tricks such as "../" in file names.
     private static func sanitize(_ name: String, index: Int) -> String {
         var cleaned = name
             .replacingOccurrences(of: "/", with: "_")

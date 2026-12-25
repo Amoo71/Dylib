@@ -1,7 +1,7 @@
-name: NSPiOS UI-Fotos (Simulator)
+name: NSPiOS UI screenshots (simulator)
 
-# Nur für Commits mit [ui-test] in der Nachricht: App im Simulator starten und Bildschirmfotos/Videos mit Beispieldaten machen.
-# Solche Commits veröffentlichen keine IPA (nspios.yml überspringt sie).
+# Only for commits with [ui-test] in the message: starts the app in the simulator and takes screenshots/videos with sample data.
+# Such commits do not publish an IPA (nspios.yml skips them).
 on:
   push:
     branches: ["**"]
@@ -29,18 +29,18 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
-      - name: Werkzeuge
+      - name: Tools
         run: |
           if ! command -v xcodegen >/dev/null; then
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
             unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
             echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"
           fi
-      - name: Abhängigkeiten
+      - name: Dependencies
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/fetch_deps.sh
-      - name: App für den Simulator bauen
+      - name: Build the app for the simulator
         run: |
           set -o pipefail
           xcodegen generate
@@ -50,7 +50,7 @@ jobs:
             SWIFT_COMPILATION_MODE=singlefile SWIFT_OPTIMIZATION_LEVEL=-Onone COMPILER_INDEX_STORE_ENABLE=NO \
             build 2>&1 | tee build-sim.log | grep -E "error:|\.swift:[0-9]+:[0-9]+: warning:|BUILD (SUCCEEDED|FAILED)" | sort -u || true
           grep -q "BUILD SUCCEEDED" build-sim.log
-      - name: Bildschirmfotos
+      - name: Screenshots
         run: ./scripts/ui_shots.sh build-sim/Build/Products/Release-iphonesimulator/NSPiOS.app shots
       - uses: actions/upload-artifact@v4
         if: always()

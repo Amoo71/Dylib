@@ -1,13 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// Echte 3D-Hülle aus Core-Animation-Flächen (Vorderseite, Rücken, Kante) mit gemeinsamer Perspektive. Beim Scrollen
-/// ändert sich nur die Drehung der fertigen Bitmaps: das macht der Grafikchip, ohne dass SwiftUI etwas neu zeichnet.
+/// Real 3D case made of Core Animation surfaces (front, spine, edge) with a shared perspective. While scrolling
+/// only the rotation of the finished bitmaps changes: the graphics chip does that without SwiftUI redrawing anything.
 final class CaseBoxView: UIView {
     private let world = CATransformLayer()
     private let front = CALayer(), spine = CALayer(), edge = CAGradientLayer(), gloss = CAGradientLayer(), shadow = CAGradientLayer()
     private var shown: ObjectIdentifier?
-    /// Drehung in Ruhe: ein Stück Rücken ist immer zu sehen
+    /// Rotation at rest: a bit of the spine is always visible
     private static let rest: CGFloat = 0.30
     var flat = false {
         didSet { if flat != oldValue { updatePose(animated: true) } }
@@ -68,8 +68,8 @@ final class CaseBoxView: UIView {
         spine.transform = CATransform3DRotate(CATransform3DMakeTranslation(-w / 2, 0, 0), -.pi / 2, 0, 1, 0)
         edge.bounds = spine.bounds
         edge.transform = CATransform3DRotate(CATransform3DMakeTranslation(w / 2, 0, 0), .pi / 2, 0, 1, 0)
-        // Hinter der Hülle: sonst schneidet die gedrehte Vorderseite durch den Schatten (Kante unten rechts). Größe und Lage
-        // gleichen aus, dass Entferntes kleiner erscheint
+        // Behind the case: otherwise the rotated front cuts through the shadow (bottom right edge). Size and position
+        // make up for distant things looking smaller
         let back = w * 0.75, far = 1 + back / (h * 3.2)
         shadow.zPosition = -back
         shadow.bounds = CGRect(x: 0, y: 0, width: w * 1.25 * far, height: h * 0.10 * far)
@@ -83,7 +83,7 @@ final class CaseBoxView: UIView {
         updatePose()
     }
 
-    /// Drehung aus der Lage im Karussell: die Mitte schaut nach vorn, die Nachbarn drehen sich zur Mitte.
+    /// Rotation from the position in the carousel: the middle one faces forwards, the neighbours turn towards the middle.
     func updatePose(animated: Bool = false) {
         guard let window, bounds.width > 1 else { return }
         let x = convert(CGPoint(x: bounds.midX, y: 0), to: window).x
@@ -102,7 +102,7 @@ final class CaseBoxView: UIView {
             CATransaction.setDisableActions(true)
         }
         world.transform = pose
-        // Lichtstreifen wandert mit der Drehung
+        // The streak of light moves with the rotation
         let shine = 0.5 + angle * 0.9
         gloss.startPoint = CGPoint(x: shine - 0.45, y: 0)
         gloss.endPoint = CGPoint(x: shine + 0.35, y: 0.7)
@@ -110,7 +110,7 @@ final class CaseBoxView: UIView {
     }
 }
 
-/// Meldet den sichtbaren Hüllen jede Scroll-Bewegung, ohne den Umweg über SwiftUI-Zustände.
+/// Reports every scroll movement to the visible cases without going through SwiftUI state.
 @MainActor
 final class CarouselDriver {
     private let boxes = NSHashTable<CaseBoxView>.weakObjects()
@@ -135,17 +135,17 @@ private struct CaseBox: UIViewRepresentable {
     }
 }
 
-/// Ansicht „Hüllen“: waagerechtes Karussell. Tippen öffnet, Halten zeigt alle Optionen.
+/// "Cases" view: horizontal carousel. Tapping opens, holding shows all options.
 struct CaseCarousel<MenuContent: View>: View {
     let games: [GameEntry]
     let art: [String: GameArt]
     let caseSize: CGSize
-    /// Breite des Bildschirmbereichs (für den Rand links und rechts)
+    /// Width of the screen area (for the left and right margin)
     let width: CGFloat
     @Binding var centered: String?
-    /// Diese Hülle ist gerade offen (die Attrappe im Karussell macht solange Platz)
+    /// This case is open right now (the dummy in the carousel makes room meanwhile)
     let opened: String?
-    /// Gleich geht sie auf: dreht sich flach nach vorn
+    /// It is about to open: turns flat to the front
     let opening: String?
     let tap: (GameEntry) -> Void
     @ViewBuilder let menu: (GameEntry) -> MenuContent
@@ -186,7 +186,7 @@ struct CaseCarousel<MenuContent: View>: View {
     }
 }
 
-/// Was beim Gedrückthalten groß erscheint: die geschlossene Hülle von vorn.
+/// What appears large when holding: the closed case from the front.
 struct CasePreview: View {
     let game: GameEntry
     let art: GameArt?

@@ -1,9 +1,9 @@
-"""compression.zstd (Python 3.14) / backports.zstd über libzstd in NSPiOSNative.framework.
+"""compression.zstd (Python 3.14) / backports.zstd on top of libzstd in NSPiOSNative.framework.
 
-Entpacken: decompress(), ZstdDecompressor (Streaming mit max_length, eof, needs_input, unused_data).
-Packen: compress(), ZstdCompressor (compress(data, mode), flush(mode), CONTINUE/FLUSH_BLOCK/FLUSH_FRAME) –
-der Shader-Cache des Packers (shader_cache.py) speichert seine Einträge damit.
-Dazu ZstdDict, ZstdError, CompressionParameter, DecompressionParameter, Strategy.
+Decompression: decompress(), ZstdDecompressor (streaming with max_length, eof, needs_input, unused_data).
+Compression: compress(), ZstdCompressor (compress(data, mode), flush(mode), CONTINUE/FLUSH_BLOCK/FLUSH_FRAME);
+the packer's shader cache (shader_cache.py) stores its entries with it.
+Also ZstdDict, ZstdError, CompressionParameter, DecompressionParameter, Strategy.
 """
 import ctypes, enum, os
 
@@ -79,7 +79,7 @@ zstd_version = '%d.%d.%d' % zstd_version_info
 COMPRESSION_LEVEL_DEFAULT = int(_lib.ZSTD_defaultCLevel())
 
 
-class CompressionParameter(enum.IntEnum):   # Werte wie ZSTD_cParameter in zstd.h
+class CompressionParameter(enum.IntEnum):   # values as ZSTD_cParameter in zstd.h
     compression_level = 100
     window_log = 101
     hash_log = 102
@@ -130,7 +130,7 @@ class ZstdDict:
     def __len__(self):
         return len(self.dict_content)
 
-    # wie im Original: als Entpack-Wörterbuch einsetzbar
+    # as in the original: usable as a decompression dictionary
     @property
     def as_digested_dict(self):
         return (self, 0)
@@ -155,7 +155,7 @@ def _dict_of(zstd_dict):
 
 
 class ZstdDecompressor:
-    """Entpackt genau einen Frame; danach ist eof wahr und unused_data hält die Bytes dahinter."""
+    """Unpacks exactly one frame; after that eof is true and unused_data holds the bytes behind it."""
 
     def __init__(self, zstd_dict=None, options=None):
         self._ctx = _lib.ZSTD_createDCtx()
@@ -165,7 +165,7 @@ class ZstdDecompressor:
         d = _dict_of(zstd_dict)
         if d is not None:
             _check(_lib.ZSTD_DCtx_loadDictionary(self._ctx, d.dict_content, len(d.dict_content)))
-        self._pending = b''        # Eingabe, die noch nicht verbraucht ist
+        self._pending = b''        # input not consumed yet
         self._eof = False
         self._unused = b''
         self._needs_input = True
@@ -206,17 +206,17 @@ class ZstdDecompressor:
             if outb.pos:
                 parts.append(dst.raw[:outb.pos])
                 total += outb.pos
-            if ret == 0:                       # Frame vollständig
+            if ret == 0:                       # frame complete
                 self._eof = True
                 self._unused = data[inb.pos:]
                 self._needs_input = False
                 return b''.join(parts)
             if outb.pos < room and inb.pos >= inb.size:
-                break                          # Eingabe aufgebraucht, keine Ausgabe mehr möglich
+                break                          # input used up, no more output possible
             if outb.pos == 0 and inb.pos >= inb.size:
                 break
         self._pending = data[inb.pos:]
-        # Weitere Eingabe nötig, wenn alles verbraucht ist und die Ausgabe nicht am Limit hängt
+        # more input is needed if everything is consumed and the output is not at the limit
         self._needs_input = not self._pending and (limit is None or total < limit)
         return b''.join(parts)
 
@@ -225,7 +225,7 @@ _COUT = max(int(_lib.ZSTD_CStreamOutSize()), 1 << 17)
 
 
 class ZstdCompressor:
-    """Streaming-Packer wie compression.zstd.ZstdCompressor (ohne Worker-Threads: nb_workers wird ignoriert)."""
+    """Streaming compressor like compression.zstd.ZstdCompressor (without worker threads: nb_workers is ignored)."""
     CONTINUE = 0       # ZSTD_e_continue
     FLUSH_BLOCK = 1    # ZSTD_e_flush
     FLUSH_FRAME = 2    # ZSTD_e_end
@@ -240,14 +240,14 @@ class ZstdCompressor:
             _check(_lib.ZSTD_CCtx_setParameter(self._ctx, 100, int(level)), 'compress')
         for k, v in (options or {}).items():
             k = int(k)
-            if k in (400, 401, 402):           # Multithreading ist nicht eingebaut
+            if k in (400, 401, 402):           # multithreading is not built in
                 continue
             _check(_lib.ZSTD_CCtx_setParameter(self._ctx, k, int(v)), 'compress')
         self._dict = None
         if zstd_dict is not None:
             mode = zstd_dict[1] if isinstance(zstd_dict, tuple) else 0
             d = _dict_of(zstd_dict)
-            self._dict = d.dict_content        # muss leben, solange der Kontext es braucht (Prefix)
+            self._dict = d.dict_content        # must live as long as the context needs it (prefix)
             if mode == 2:
                 _check(_lib.ZSTD_CCtx_refPrefix(self._ctx, self._dict, len(self._dict)), 'compress')
             else:
@@ -290,7 +290,7 @@ class ZstdCompressor:
 
 
 def compress(data, level=None, options=None, zstd_dict=None):
-    """Ein vollständiger Frame (wie compression.zstd.compress)."""
+    """One complete frame (like compression.zstd.compress)."""
     return ZstdCompressor(level=level, options=options, zstd_dict=zstd_dict).compress(data, mode=ZstdCompressor.FLUSH_FRAME)
 
 
@@ -301,7 +301,7 @@ def _skippable(data, pos):
 
 
 def decompress(data, zstd_dict=None, options=None):
-    """Alle Frames hintereinander (wie compression.zstd.decompress); Skippable-Frames werden übersprungen."""
+    """All frames one after another (like compression.zstd.decompress); skippable frames are skipped."""
     data = bytes(data)
     out, pos = [], 0
     while pos < len(data):

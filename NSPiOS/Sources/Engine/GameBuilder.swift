@@ -2,22 +2,22 @@ import Foundation
 import CryptoKit
 import UIKit
 
-/// Ein Programm (Spiel) in einem entpackten Ordner: exefs/ + romfs/ (bei Doppel-Cartridges exefs_<ID>/romfs_<ID>).
+/// A program (game) in an unpacked folder: exefs/ + romfs/ (double cartridges: exefs_<ID>/romfs_<ID>).
 struct GameProgram: Identifiable, Hashable, Sendable {
     let titleID: String
     let exefs: URL
     let romfs: URL
-    /// Titelversion der Dateien (0 = Basisspiel; „Mit Update entpacken“ vermerkt die Update-Version).
+    /// Title version of the files (0 = base game; "Unpack with update" records the update version).
     var version: UInt32 = 0
     var id: String { titleID }
 
-    /// Version, für die das nxnative-Profil gemacht und getestet ist.
+    /// Version the nxnative profile was made for and tested with.
     var wantedVersion: UInt32 { profile?.version ?? 0 }
-    /// Weitere Versionen, die das Profil beim Packen zusätzlich braucht (Basisspiel und/oder ein anderes Update).
+    /// Further versions the profile also needs when packing (base game and/or another update).
     var extraVersions: [UInt32] { (profile?.shaderVersions ?? []).filter { $0 != version } }
     var versionMatches: Bool { wantedVersion == 0 || version == wantedVersion }
 
-    /// Hinweis, wenn die Dateien nicht der Version des Profils entsprechen (sonst oft Grafikfehler).
+    /// Note when the files are not the version of the profile (otherwise often graphics errors).
     var versionHint: String? {
         guard !versionMatches, let profile else { return nil }
         let wanted = profile.versionName.isEmpty ? "v\(profile.version)" : "\(profile.versionName) (v\(profile.version))"
@@ -26,19 +26,19 @@ struct GameProgram: Identifiable, Hashable, Sendable {
                  "Profil ist für Update \(wanted) gemacht, deine Dateien: \(have). Nutze „Mit Update entpacken …“ beim Basisspiel, sonst kann die Grafik kaputt sein.")
     }
 
-    /// Titel-ID des echten nxnative-Profils: die eigene, sonst die eines Profils, das genau diesen main-Build registriert
-    /// (dieselbe Version unter anderer Titel-ID, z. B. eine andere Region – der Packer packt sie mit diesem Profil).
+    /// Title ID of the real nxnative profile: the game's own, otherwise that of a profile that registers exactly this main build
+    /// (the same version under another title ID, e.g. another region; the packer packs it with that profile).
     var profileTitleID: String? {
         if GameBuilder.profileIndex[titleID] != nil { return titleID }
         return GameBuilder.mainBuildID(exefs: exefs).flatMap { GameBuilder.buildIndex[$0] }
     }
-    /// Echtes Profil (Index), sonst ein vorläufiges, das NSPiOS aus den Spieldateien erzeugt hat.
+    /// Real profile (index), otherwise a provisional one that NSPiOS made from the game files.
     var profile: GameProfileInfo? { profileTitleID.flatMap { GameBuilder.profileIndex[$0] } ?? GameBuilder.provisionalInfo(titleID) }
     var name: String { profile.flatMap { $0.name.isEmpty || $0.name == titleID ? nil : $0.name } ?? GameBuilder.controlName(exefs.deletingLastPathComponent()) ?? titleID }
-    /// Ohne echtes Profil: experimentell (vorläufiges Profil aus den Dateien).
+    /// Without a real profile: experimental (provisional profile from the files).
     var isExperimental: Bool { profileTitleID == nil }
     var isSupported: Bool { profile == nil || profile?.status == "ok" || profile?.status == "provisional" }
-    /// Grafikweg „vulkan-capture“: das Spiel erzeugt seine Shader erst beim Laufen (Aufnahme nötig).
+    /// Graphics route "vulkan-capture": the game only creates its shaders while running (capture needed).
     var needsCapture: Bool { profile?.route == "vulkan-capture" }
 
     var unsupportedReason: String? {
@@ -57,15 +57,15 @@ struct GameProfileInfo: Sendable {
     let name: String
     let route: String
     let status: String
-    /// Titelversion, für die das Profil gemacht ist (0 = Basisspiel), und ihr Anzeigename (z. B. 1.4.0).
+    /// Title version the profile was made for (0 = base game) and its display name (e.g. 1.4.0).
     var version: UInt32 = 0
     var versionName: String = ""
-    /// Versionen, aus denen die Shader-Tabellen stammen – alle müssen beim Packen da sein (meist nur `version`).
+    /// Versions the shader tables come from; all of them must be there when packing (usually just `version`).
     var shaderVersions: [UInt32] = []
-    /// Build-IDs von main, die das Profil registriert (Kleinbuchstaben, 32 Hex-Ziffern).
+    /// Build IDs of main that the profile registers (lower case, 32 hex digits).
     var mainBuilds: [String] = []
-    /// Vorläufiges Profil eines Spiels mit virtuellem Adressspeicher und eigenem Heap: das Speicher-Layout ist nur geraten
-    /// (upstream prüft es mit einem Probelauf auf dem Mac) – schwarzer Bildschirm möglich.
+    /// Provisional profile of a game with virtual address memory and its own heap: the memory layout is only a guess
+    /// (upstream checks it with a test run on the Mac), a black screen is possible.
     var guessedMemory = false
 }
 
@@ -85,15 +85,15 @@ enum GameBuilderError: LocalizedError {
     }
 }
 
-/// Baut aus entpackten Spieldateien eine nxnative-App (ns2ios-shell), komplett auf dem Gerät.
+/// Builds an nxnative app (ns2ios-shell) from unpacked game files, entirely on the device.
 @MainActor
 final class GameBuilder: ObservableObject {
-    /// Titel-ID des Spiels, das gerade gebaut wird.
+    /// Title ID of the game being built right now.
     @Published private(set) var currentTitle: String?
     static let shared = GameBuilder()
 
-    // ns2ios-shell-Release, zu dem der gebündelte Packer gehört. Jeder Build nimmt das neueste upstream-Release
-    // (scripts/fetch_deps.sh) und schreibt es nach py/upstream.json: Shell, Packer und Profile passen immer zusammen.
+    // ns2ios-shell release the bundled packer belongs to. Every build takes the newest upstream release
+    // (scripts/fetch_deps.sh) and writes it to py/upstream.json: shell, packer and profiles always match.
     private nonisolated static let upstream: [String: String] = {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent("py/upstream.json"),
               let data = try? Data(contentsOf: url),
@@ -106,8 +106,8 @@ final class GameBuilder: ObservableObject {
         ?? URL(string: "https://github.com/xinerqu/ns2ios-shell/releases/download/v0.0.0047/ns2ios-20261121-ba34f1b-ba34f1b.zip")!
     nonisolated static let shellSHA256 = upstream["shellSHA256"] ?? "fb5175921a6ac63c82797093d2d66ddf7737952d7e2c56452eebfcc0c23dec4c"
 
-    /// Eigene, aus dem Quellcode gebaute Shell (scripts/build_shell.sh, mit Symboltabelle im Release): nur für Spiele ohne
-    /// Profil. Liegt entweder als Download bereit (url) oder schon in der App (shell/, scripts/public_ipa.sh).
+    /// Own shell built from source (scripts/build_shell.sh, with a symbol table in the release): only for games without
+    /// a profile. It is either a download (url) or already in the app (shell/, scripts/public_ipa.sh).
     nonisolated static let ownShell: (file: String, url: URL?, sha: String)? = {
         guard let file = upstream["ownShellFile"], let sha = upstream["ownShellSHA256"] else { return nil }
         let url = upstream["ownShellURL"].flatMap { URL(string: $0) }
@@ -121,10 +121,10 @@ final class GameBuilder: ObservableObject {
         return url
     }
 
-    /// Commit von ns2ios-shell, zu dem der Packer gehört (Profile werden von genau diesem Stand geladen).
+    /// Commit of ns2ios-shell the packer belongs to (profiles are loaded from exactly this state).
     nonisolated static let packerCommit = upstream["commit"] ?? "ba34f1ba3e22ed18d215d73f50f76dfdb60f015e"
 
-    /// Alle Spiele mit nxnative-Profil (aus profiles_index.tsv im gebündelten Packer).
+    /// All games with an nxnative profile (from profiles_index.tsv in the bundled packer).
     nonisolated static let profileIndex: [String: GameProfileInfo] = {
         guard let url = bundledPacker?.appendingPathComponent("profiles_index.tsv"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
@@ -141,7 +141,7 @@ final class GameBuilder: ObservableObject {
         return index
     }()
 
-    /// main-Build-ID → Titel-ID des Profils, das sie registriert.
+    /// main build ID → title ID of the profile that registers it.
     nonisolated static let buildIndex: [String: String] = {
         var index: [String: String] = [:]
         for (tid, info) in profileIndex.sorted(by: { $0.key < $1.key }) {
@@ -150,9 +150,9 @@ final class GameBuilder: ObservableObject {
         return index
     }()
 
-    private nonisolated(unsafe) static let buildIDCache = NSCache<NSString, NSString>()   // NSCache ist selbst threadsicher
+    private nonisolated(unsafe) static let buildIDCache = NSCache<NSString, NSString>()   // NSCache is thread-safe by itself
 
-    /// Build-ID des Hauptprogramms (NSO-Header 0x40, 16 Bytes, wie der Packer sie liest).
+    /// Build ID of the main program (NSO header 0x40, 16 bytes, as the packer reads it).
     nonisolated static func mainBuildID(exefs: URL) -> String? {
         let key = exefs.path as NSString
         if let hit = buildIDCache.object(forKey: key) { return hit.length == 0 ? nil : hit as String }
@@ -167,7 +167,7 @@ final class GameBuilder: ObservableObject {
         return id.isEmpty ? nil : id
     }
 
-    // MARK: - Vorläufige Profile (Spiele ohne nxnative-Profil)
+    // MARK: - Provisional profiles (games without an nxnative profile)
 
     nonisolated static func provisionalInfo(_ titleID: String) -> GameProfileInfo? {
         let mark = packerPath.appendingPathComponent("dm/games/\(titleID)/NSPIOS_PROVISIONAL")
@@ -177,7 +177,7 @@ final class GameBuilder: ObservableObject {
                                guessedMemory: json["heap_check"] as? Bool ?? false)
     }
 
-    /// Spielname aus control/control.nacp eines entpackten Ordners (erste Sprache mit Namen, Englisch zuerst).
+    /// Game name from control/control.nacp of an unpacked folder (first language with a name, English first).
     nonisolated static func controlName(_ folder: URL) -> String? {
         guard let nacp = try? Data(contentsOf: folder.appendingPathComponent("control/control.nacp")), nacp.count >= 0x3000 else { return nil }
         for language in 0..<16 {
@@ -187,7 +187,7 @@ final class GameBuilder: ObservableObject {
         return nil
     }
 
-    /// Legt für ein Spiel ohne Profil ein vorläufiges an (profile_guess.py) – oder meldet, warum es nicht geht.
+    /// Creates a provisional profile for a game without one (profile_guess.py), or reports why that is not possible.
     func prepareProvisional(_ program: GameProgram) async throws {
         guard program.profileTitleID == nil else { return }
         if FileManager.default.fileExists(atPath: Self.packerPath.appendingPathComponent("dm/games/\(program.titleID)/game.tsv").path),
@@ -209,7 +209,7 @@ final class GameBuilder: ObservableObject {
     }
 
     @Published private(set) var running = false
-    /// „Bau abbrechen“: Datei, die der Packer (packer.py) beobachtet; das Flag prüft build() zwischen den Schritten.
+    /// "Cancel build": a file the packer (packer.py) watches; build() checks the flag between the steps.
     private var cancelURL: URL?
     private(set) var cancelRequested = false
 
@@ -237,7 +237,7 @@ final class GameBuilder: ObservableObject {
             .appendingPathComponent("NSPiOS", isDirectory: true)
     }
     nonisolated static var gamesRoot: URL { root.appendingPathComponent("Games", isDirectory: true) }
-    /// DLC eines Spiels: <Games>/<ID>/dlc/<DLC-ID>/romfs (bleibt über Neubauten und Updates erhalten).
+    /// DLC of a game: <Games>/<ID>/dlc/<DLC ID>/romfs (kept across rebuilds and updates).
     nonisolated static func dlcRoot(_ titleID: String) -> URL {
         gamesRoot.appendingPathComponent(titleID, isDirectory: true).appendingPathComponent("dlc", isDirectory: true)
     }
@@ -256,13 +256,13 @@ final class GameBuilder: ObservableObject {
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("scripts/nxn_pack.py").path) ? url : nil
     }
 
-    // MARK: - Programme finden
+    // MARK: - Finding programs
 
-    /// Sucht exefs/romfs-Paare in einem entpackten Ordner (NSPiOS legt sie als romfs/exefs bzw. romfs_<ID>/exefs_<ID> an).
+    /// Looks for exefs/romfs pairs in an unpacked folder (NSPiOS names them romfs/exefs or romfs_<ID>/exefs_<ID>).
     nonisolated static func findPrograms(in folder: URL) -> [GameProgram] {
         let fm = FileManager.default
         guard let children = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
-        // „ExeFS“ neben „exefs“ (aus der Dateien-App) ist möglich: der erste gilt, statt abzustürzen
+        // "ExeFS" next to "exefs" (from the Files app) is possible: the first one counts instead of crashing
         let dirs = Dictionary(children
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .map { ($0.lastPathComponent.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
@@ -281,7 +281,7 @@ final class GameBuilder: ObservableObject {
         return result.sorted { ($0.isSupported ? 0 : 1, $0.name) < ($1.isSupported ? 0 : 1, $1.name) }
     }
 
-    /// Programm-ID aus main.npdm (ACI0), wie der Packer sie liest.
+    /// Program ID from main.npdm (ACI0), as the packer reads it.
     nonisolated static func titleID(npdm: URL) -> String? {
         guard let data = try? Data(contentsOf: npdm), data.count >= 0x78,
               data.prefix(4) == Data("META".utf8) else { return nil }
@@ -293,8 +293,8 @@ final class GameBuilder: ObservableObject {
     // MARK: - Shell & Packer
 
     func ensureShell(own: Bool = false) async throws -> URL {
-        // Spiele ohne Profil brauchen die eigene Shell (NRO-Module, UE3-Scan …): mit der Upstream-Shell stürzen sie ab.
-        // Fehlt sie in diesem NSPiOS-Build (CI konnte sie nicht bauen), lieber gar nicht bauen als ein kaputtes Spiel.
+        // Games without a profile need our own shell (NRO modules, UE3 scan …): they crash with the upstream shell.
+        // If it is missing from this NSPiOS build (CI could not build it), rather build nothing than a broken game.
         if own, Self.ownShell == nil {
             throw GameBuilderError.pack(L("This NSPiOS build has no game shell for games without a profile (its CI build failed). The installed game stays as it is – update NSPiOS later and try again.",
                                           "Diesem NSPiOS-Build fehlt die Spiel-Shell für Spiele ohne Profil (ihr CI-Bau ist fehlgeschlagen). Das installierte Spiel bleibt, wie es ist – NSPiOS später aktualisieren und neu versuchen."))
@@ -313,7 +313,7 @@ final class GameBuilder: ObservableObject {
         }
         guard try Self.sha256(of: temp) == sha else { throw GameBuilderError.shellChecksum }
         try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Shells älterer Stände werden nicht mehr gebraucht (die beiden aktuellen bleiben)
+        // Shells of older states are no longer needed (the two current ones stay)
         let keep = Set([Self.shellFile, Self.ownShell?.file].compactMap { $0 })
         for old in (try? FileManager.default.contentsOfDirectory(at: path.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
         where !keep.contains(old.lastPathComponent) {
@@ -341,7 +341,7 @@ final class GameBuilder: ObservableObject {
         return Self.packerPath
     }
 
-    // MARK: - Profile
+    // MARK: - Profiles
 
     private struct GitHubItem: Decodable {
         let name: String
@@ -349,12 +349,12 @@ final class GameBuilder: ObservableObject {
         let download_url: String?
     }
 
-    /// Lädt das nxnative-Profil (dm/games/<ID>) vom passenden ns2ios-Stand, falls es noch fehlt.
+    /// Downloads the nxnative profile (dm/games/<ID>) of the matching ns2ios state if it is still missing.
     func ensureProfile(_ titleID: String) async throws {
         let dir = Self.packerPath.appendingPathComponent("dm/games/\(titleID)", isDirectory: true)
         if FileManager.default.fileExists(atPath: dir.appendingPathComponent("game.tsv").path) { return }
         progress = L("Downloading game profile …", "Lade Spielprofil …")
-        // Erst vollständig daneben laden: ein halb geladenes Profil (Verbindung weg) galt sonst für immer als vorhanden
+        // Download it completely next to it first: a half-loaded profile (connection lost) otherwise counted as present forever
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("nspios-profile-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temp) }
         try await downloadFolder("dm/games/\(titleID)", to: temp)
@@ -393,9 +393,9 @@ final class GameBuilder: ObservableObject {
         }
     }
 
-    // MARK: - Bauen
+    // MARK: - Building
 
-    /// Baut die Spiel-App. `noShaders` = Aufnahme-Lauf (Spiel erzeugt seine Shader beim ersten Start).
+    /// Builds the game app. `noShaders` = capture run (the game creates its shaders on the first start).
     @discardableResult
     func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, nvnCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
         guard !running else { throw GameBuilderError.pack(L("A build is already running.", "Es läuft schon ein Build.")) }
@@ -404,12 +404,12 @@ final class GameBuilder: ObservableObject {
         cancelRequested = false
         let cancelFile = FileManager.default.temporaryDirectory.appendingPathComponent("nspios-cancel-\(UUID().uuidString)")
         cancelURL = cancelFile
-        // Bildschirm an lassen und kurz im Hintergrund weiterarbeiten dürfen (Builds dauern Minuten)
+        // Keep the screen on and be allowed to continue in the background for a while (builds take minutes)
         UIApplication.shared.isIdleTimerDisabled = true
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "NSPiOS build") {
             Task { @MainActor in GameBuilder.shared.endBackgroundWork() }
         }
-        // Herzschlag: beendet iOS die App mitten im Bau, sagt er beim nächsten Start, woran es lag (Speicher, Hintergrund, JIT)
+        // Heartbeat: if iOS ends the app in the middle of a build, it tells the next start why (memory, background, JIT)
         let beat = Task { @MainActor [weak self] in
             var lowest = Int.max
             while !Task.isCancelled {
@@ -433,7 +433,7 @@ final class GameBuilder: ObservableObject {
             endBackgroundWork()
         }
 
-        // Spiele ohne Profil: die selbst gebaute Shell (Symboltabelle zu Absturzadressen im Release, eigene Fixes)
+        // Games without a profile: the shell we built ourselves (symbol table for crash addresses in the release, own fixes)
         let shell = try await ensureShell(own: program.profileTitleID == nil)
         try checkCancel()
         progress = L("Preparing packer …", "Bereite Packer vor …")
@@ -445,18 +445,18 @@ final class GameBuilder: ObservableObject {
         if let profileID = program.profileTitleID {
             try await ensureProfile(profileID)
             if profileID != program.titleID {
-                // Andere Titel-ID, gleicher Build: der Packer findet das Profil über die Build-ID (same_build). Ein früher
-                // erzeugtes vorläufiges Profil unter der eigenen ID würde das verdecken.
+                // Other title ID, same build: the packer finds the profile by the build ID (same_build). A provisional profile
+                // created earlier under the game's own ID would hide it.
                 let own = packer.appendingPathComponent("dm/games/\(program.titleID)", isDirectory: true)
                 if fm0.fileExists(atPath: own.appendingPathComponent("NSPIOS_PROVISIONAL").path) { try? fm0.removeItem(at: own) }
             }
         } else {
-            try await prepareProvisional(program)   // Spiel ohne Profil: vorläufiges aus den Dateien
+            try await prepareProvisional(program)   // Game without a profile: a provisional one from the files
         }
         try checkCancel()
 
-        // Spielordner: base/exefs + base/romfs (Basisspiel) oder updates/<Version>/… (mit Update entpackt: das ganze
-        // Spiel im Update-Stand, so wie es der Packer für einen Dump ohne base/ erwartet) – als Verweise, nichts wird kopiert
+        // Game folder: base/exefs + base/romfs (base game) or updates/<version>/… (unpacked with update: the whole game at
+        // the update's state, as the packer expects it for a dump without base/); all as links, nothing is copied
         let fm = FileManager.default
         let gameDir = Self.gamesRoot.appendingPathComponent(program.titleID, isDirectory: true)
         let dump = gameDir.appendingPathComponent("dump", isDirectory: true)
@@ -471,8 +471,8 @@ final class GameBuilder: ObservableObject {
         for (name, target) in [("exefs", program.exefs), ("romfs", program.romfs)] {
             try fm.createSymbolicLink(at: versionDir.appendingPathComponent(name), withDestinationURL: target)
         }
-        // Weitere Versionen, aus denen das Profil seine Shader-Tabellen hat (Basisspiel / anderes Update): der Packer
-        // packt die neueste und teilt die Shader aus allen auf
+        // Further versions the profile's shader tables come from (base game / another update): the packer
+        // packs the newest one and splits the shaders out of all of them
         for (version, other) in extraVersions where version != program.version {
             let dir = version == 0
                 ? dump.appendingPathComponent("base", isDirectory: true)
@@ -484,9 +484,9 @@ final class GameBuilder: ObservableObject {
                 try fm.createSymbolicLink(at: link, withDestinationURL: target)
             }
         }
-        // Der Packer erkennt einen Dump nur mit base/exefs + base/romfs (sonst will er NSPs und prod.keys: "give prod.keys
-        // with -k"). Gibt es kein Basisspiel (mit Update entpackt), steht dort der Update-Stand: gepackt wird die Version
-        // aus updates/, base/ liefert nur die Titel-ID
+        // The packer only recognises a dump with base/exefs + base/romfs (otherwise it wants NSPs and prod.keys: "give prod.keys
+        // with -k"). If there is no base game (unpacked with update), the update's state goes there: the version packed is the
+        // one from updates/, base/ only provides the title ID
         let baseDir = dump.appendingPathComponent("base", isDirectory: true)
         if !fm.fileExists(atPath: baseDir.appendingPathComponent("exefs/main.npdm").path) {
             try? fm.removeItem(at: baseDir)
@@ -495,7 +495,7 @@ final class GameBuilder: ObservableObject {
                 try fm.createSymbolicLink(at: baseDir.appendingPathComponent(name), withDestinationURL: target)
             }
         }
-        // DLC: dlc/<DLC-ID>/<Add-on-Index>/romfs – Index = DLC-ID − Spiel-ID − 0x1000 (ab 1); der Packer macht daraus aoc/<Index>
+        // DLC: dlc/<DLC ID>/<add-on index>/romfs, index = DLC ID − game ID − 0x1000 (from 1); the packer turns it into aoc/<index>
         for id in Self.dlcIDs(program.titleID) {
             guard let dlcTID = UInt64(id, radix: 16), let gameTID = UInt64(program.titleID, radix: 16),
                   dlcTID > gameTID + 0x1000 else { continue }
@@ -529,12 +529,12 @@ final class GameBuilder: ObservableObject {
         do {
             result = try await PythonEngine.shared.call("nspios_engine.packer", "pack", args: args)
         } catch {
-            try checkCancel()   // abgebrochen: das sagen statt der Packer-Ausgabe
+            try checkCancel()   // cancelled: say so instead of the packer's output
             let text = error.localizedDescription
             let jit = await MainActor.run { JIT.enabled }
             if !jit, text.contains("only its own Oodle decoder") || text.contains("gamedec") {
-                // Shader Oodle-/LZ5-komprimiert: entpacken kann sie nur der Decoder im Spielcode. NSPiOS führt ihn nativ
-                // aus (Native/gamedec.c), braucht dafür aber JIT (StikDebug)
+                // Oodle/LZ5-compressed shaders: only the decoder in the game's code can unpack them. NSPiOS runs it natively
+                // (Native/gamedec.c) but needs JIT for that (StikDebug)
                 throw GameBuilderError.pack(L(
                     "\(program.name) keeps its shaders Oodle-compressed. Only the decoder inside the game's own code can unpack them, and running it needs JIT: tap the game → \"Enable JIT (StikDebug) & rebuild\".",
                     "\(program.name) speichert seine Shader Oodle-komprimiert. Entpacken kann sie nur der Decoder im Spielcode, und den auszuführen braucht JIT: Spiel antippen → „JIT aktivieren (StikDebug) & neu bauen“."))
@@ -545,8 +545,8 @@ final class GameBuilder: ObservableObject {
         guard let app = (result as? [String: Any])?["app"] as? String else {
             throw GameBuilderError.pack(L("Packer returned no app.", "Packer lieferte keine App."))
         }
-        // Oodle-Spiel: lief der Decoder nicht, fehlen fast alle Shader still – lieber hier scheitern als ein Spiel mit
-        // schwarzem Bild installieren
+        // Oodle game: if the decoder did not run, almost all shaders are silently missing. Better to fail here than to install
+        // a game with a black picture
         if oodle, !noShaders, let why = Self.oodleSplitProblem(program.titleID) {
             throw GameBuilderError.pack(L("The game's Oodle decoder did not work, so most shaders are missing (the game would stay black): \(why) – details in Logs → Shaders.",
                                           "Der Oodle-Decoder des Spiels hat nicht funktioniert, dadurch fehlen fast alle Shader (das Spiel bliebe schwarz): \(why) – Details unter Logs → Shader."))
@@ -558,8 +558,8 @@ final class GameBuilder: ObservableObject {
         try? String(contentsOf: gamesRoot.appendingPathComponent(titleID).appendingPathComponent("gamedec.log"), encoding: .utf8)
     }
 
-    /// Was am Decoder-Lauf des letzten Baus nicht stimmte, oder nil. Ein Split, der einmal mit funktionierendem Decoder
-    /// entstand, wird vom Packer wiederverwendet (dann fragt er den Decoder nicht): das merkt sich oodle_split_ok.
+    /// What was wrong with the decoder run of the last build, or nil. A split once made with a working decoder is reused by
+    /// the packer (it then does not ask the decoder): oodle_split_ok remembers that.
     nonisolated static func oodleSplitProblem(_ titleID: String) -> String? {
         let marker = gamesRoot.appendingPathComponent(titleID).appendingPathComponent("oodle_split_ok")
         let good = FileManager.default.fileExists(atPath: marker.path)
@@ -579,25 +579,25 @@ final class GameBuilder: ObservableObject {
         return nil
     }
 
-    /// „N requests so far, M failed“ / „N requests, M failed“: der Stand mit den meisten Anfragen im Decoder-Log
+    /// "N requests so far, M failed" / "N requests, M failed": the state with the most requests in the decoder log
     nonisolated static func oodleCounts(_ lines: [String]) -> (Int, Int) {
         var asked = 0, failed = 0
         for line in lines {
             guard let r = line.range(of: #"(\d+) requests( so far)?, (\d+) failed"#, options: .regularExpression) else { continue }
             let nums = line[r].split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-            if nums.count >= 2, nums[0] >= asked { asked = nums[0]; failed = nums[1] }   // der größte Decoder-Stand
+            if nums.count >= 2, nums[0] >= asked { asked = nums[0]; failed = nums[1] }   // the highest decoder state
         }
         return (asked, failed)
     }
 
-    /// Blöcke, an denen der Decoder beim letzten Split scheiterte (ihre Shader fehlen): der Split wird beim nächsten Bau neu gemacht.
+    /// Blocks the decoder failed on in the last split (their shaders are missing): the split is redone in the next build.
     nonisolated static func oodleFailedBlocks(_ titleID: String) -> Int {
         guard let log = gamedecLog(titleID) else { return 0 }
         return oodleCounts(log.split(separator: "\n").map(String.init)).1
     }
 
-    /// Ein Shader-Split, der ohne funktionierenden Decoder entstand, darf nicht wiederverwendet werden: Cache, Arbeitsordner
-    /// und die Tabellen, die der Packer daraus ins Profil geschrieben hat (Profil neu laden).
+    /// A shader split made without a working decoder must not be reused: cache, work folder
+    /// and the tables the packer wrote from it into the profile (download the profile again).
     nonisolated static func forgetBadOodleSplit(_ titleID: String, profile: String?) {
         guard oodleSplitProblem(titleID) != nil || oodleFailedBlocks(titleID) > 0 else { return }
         let fm = FileManager.default
@@ -625,9 +625,9 @@ final class GameBuilder: ObservableObject {
             .map { String($0.prefix(160)) }
     }
 
-    // MARK: - CI-Probe
+    // MARK: - CI test
 
-    /// `-nspios-packtest`: Shell laden, Packer vorbereiten und mit einem Fake-Spiel bis nach dem Entpacken laufen lassen.
+    /// `-nspios-packtest`: load the shell, prepare the packer and run it with a fake game until after unpacking.
     static func smokeTest() async -> String {
         do {
             let shell = try await shared.ensureShell()
@@ -644,7 +644,7 @@ final class GameBuilder: ObservableObject {
     }
 }
 
-/// Letzter Stand eines laufenden Baus (jede Sekunde geschrieben, nach dem Bau gelöscht).
+/// Last state of a running build (written every second, deleted after the build).
 struct BuildHeartbeat: Codable {
     var titleID: String
     var time: Date
@@ -668,7 +668,7 @@ struct BuildHeartbeat: Codable {
 
     nonisolated static func clear() { try? FileManager.default.removeItem(at: url) }
 
-    /// Warum der Bau wohl endete – aus dem letzten Herzschlag.
+    /// Why the build probably ended, from the last heartbeat.
     var reason: String {
         let at = step.isEmpty ? "" : L(" Last step: \(step)", " Letzter Schritt: \(step)")
         if availableMB < 250 {

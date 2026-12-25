@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Macht aus der gebauten App die Ausgabe zum Weitergeben: keine In-App-Updates, die eigene Spiel-Shell liegt in der App
-# statt als Download, Lizenztexte dabei, nichts weist auf das Repo hin, in dem gebaut wurde (sonst Abbruch).
-#   public_ipa.sh <NSPiOS.app> <Ausgabe.ipa>      (own-shell.zip: die Shell, die der Workflow geladen hat)
+# Turns the built app into the edition to pass on: no in-app updates, our own game shell is inside the app instead of a
+# download, licence texts included, nothing points to the repo it was built in (otherwise it fails).
+#   public_ipa.sh <NSPiOS.app> <output.ipa>      (own-shell.zip: the shell the workflow downloaded)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC=$1; OUT=$2; HERE=$PWD
-[ ! -e "$OUT" ] || { echo "::error::public_ipa: $OUT gibt es schon"; exit 1; }
+[ ! -e "$OUT" ] || { echo "::error::public_ipa: $OUT already exists"; exit 1; }
 W=$(mktemp -d)
 mkdir "$W/Payload"; cp -R "$SRC" "$W/Payload/"; APP="$W/Payload/$(basename "$SRC")"
 
-[ -s own-shell.zip ] || { echo "::error::public_ipa: own-shell.zip fehlt"; exit 1; }
+[ -s own-shell.zip ] || { echo "::error::public_ipa: own-shell.zip is missing"; exit 1; }
 mkdir "$W/shell"; (cd "$W/shell" && unzip -q "$HERE/own-shell.zip")
 BUILT=$(sed -n 's/^SOURCE_SHA=//p' "$W"/shell/Payload/*.app/dm/shell_info.txt | cut -c1-12)
 python3 - "$W/shell" <<'PY'
-# Commit-Stempel der Shell (steht im Spiel-Log): der nxnative-Stand, auf dem sie aufbaut
+# Commit stamp of the shell (shown in the game log): the nxnative state it is based on
 import glob, plistlib, re, sys
 base = open('Vendor/ns2ios-shell/.shell-base.txt').read()[:40]
 assert re.fullmatch('[0-9a-f]{40}', base), base
@@ -37,7 +37,7 @@ with open(p, 'w') as f: json.dump(d, f, indent=1)
 PY
 
 bash scripts/licenses.sh "$APP/licenses"
-# Debug-Verweise enthalten die Pfade des Bau-Rechners (…/<Repo>/<Repo>/…)
+# Debug references contain the paths of the build machine (…/<repo>/<repo>/…)
 for b in NSPiOS Frameworks/NSPiOSNative.framework/NSPiOSNative Frameworks/NSPiOSTV.framework/NSPiOSTV; do strip -S "$APP/$b"; done
 bash scripts/leak_check.sh "$APP" "$BUILT"
 if command -v ldid >/dev/null; then ldid -S "$APP/NSPiOS"; fi

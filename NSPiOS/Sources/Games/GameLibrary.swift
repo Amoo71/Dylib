@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// LiveContainer-Umgebung: NSPiOS liegt in `<LC>/Applications/NSPiOS.app`, Spiele werden daneben installiert.
+/// LiveContainer environment: NSPiOS is in `<LC>/Applications/NSPiOS.app`, games are installed next to it.
 enum LiveContainer {
     static var applicationsDir: URL? {
         let parent = Bundle.main.bundleURL.deletingLastPathComponent()
@@ -12,7 +12,7 @@ enum LiveContainer {
 
     static var isAvailable: Bool { applicationsDir != nil }
 
-    /// `<LC>/Data/Application` – Datencontainer der Apps in LiveContainer.
+    /// `<LC>/Data/Application`: data containers of the apps in LiveContainer.
     static var dataRoot: URL? {
         applicationsDir?.deletingLastPathComponent().appendingPathComponent("Data/Application", isDirectory: true)
     }
@@ -42,15 +42,15 @@ struct GameEntry: Codable, Identifiable, Hashable {
     var settings: [String: String] = [:]
     var lastError: String?
     var builtAt: Date?
-    /// Anzahl der Shader, mit denen die installierte Version gebaut wurde.
+    /// Number of shaders the installed version was built with.
     var builtShaders: Int?
-    /// Titelversion der Spieldateien (nil/0 = Basisspiel).
+    /// Title version of the game files (nil/0 = base game).
     var version: UInt32?
-    /// Früher: "melonx" für Spiele im Emulator MeloNX (nicht mehr unterstützt, solche Einträge werden ignoriert).
+    /// Formerly: "melonx" for games in the emulator MeloNX (no longer supported, such entries are ignored).
     var engine: String?
-    /// Braucht den Oodle-Decoder des Spiels (also JIT über StikDebug) – vom Packer erkannt.
+    /// Needs the game's Oodle decoder (that is, JIT through StikDebug), detected by the packer.
     var needsJIT: Bool?
-    /// Shell-Datei, mit der die installierte Version gebaut wurde (eigene Shell bei Spielen ohne Profil).
+    /// Shell file the installed version was built with (our own shell for games without a profile).
     var builtShell: String?
 
     var id: String { titleID }
@@ -61,7 +61,7 @@ struct GameEntry: Codable, Identifiable, Hashable {
     }
 }
 
-/// Spielbibliothek: baut, installiert (LiveContainer), nimmt Shader auf, baut fertig, startet.
+/// Game library: builds, installs (LiveContainer), captures shaders, finishes builds, starts games.
 @MainActor
 final class GameLibrary: ObservableObject {
     static let shared = GameLibrary()
@@ -76,7 +76,7 @@ final class GameLibrary: ObservableObject {
 
     nonisolated static let cleanAfterBuildKey = "gamesCleanAfterBuild"
     nonisolated static let deleteSourceNCAKey = "gamesDeleteSourceNCAs"
-    /// Jedes Spiel, das nativ laufen kann, nach dem Entpacken automatisch bauen.
+    /// Build every game that can run natively automatically after unpacking.
     nonisolated static let autoBuildKey = "gamesAutoBuild"
 
     init() {
@@ -84,21 +84,21 @@ final class GameLibrary: ObservableObject {
         load()
     }
 
-    // MARK: - Speicher
+    // MARK: - Storage
 
     private static func entryURL(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid).appendingPathComponent("game.json")
     }
 
-    /// Spiele, deren Bau in diesem Prozess gerade läuft – ab dem ersten Moment von buildAndInstall, also schon bevor
-    /// GameBuilder.running gilt (Mods, Quellen). load() markiert solange nichts als unterbrochen.
+    /// Games whose build is running in this process, from the first moment of buildAndInstall, so even before
+    /// GameBuilder.running applies (mods, sources). Meanwhile load() marks nothing as interrupted.
     private var activeBuilds: Set<String> = []
     private var buildActive: Bool { !activeBuilds.isEmpty || GameBuilder.shared.running }
 
-    /// Im Hintergrund unterbrochener Bau, der nach dem Laden neu startet.
+    /// Build interrupted in the background that restarts after loading.
     private var resumeAfterLoad: String?
 
-    /// Höchstens zweimal hintereinander von selbst fortsetzen (ein Bau, der jedes Mal stirbt, soll nicht endlos laufen).
+    /// Resume by itself at most twice in a row (a build that dies every time should not run forever).
     private static func mayResume(_ tid: String) -> Bool {
         let key = "autoResume-\(tid)"
         let n = UserDefaults.standard.integer(forKey: key)
@@ -116,12 +116,12 @@ final class GameLibrary: ObservableObject {
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
             guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
             if !buildActive { recoverInstall(entry) }
-            // Beim Start läuft kein Build: steht noch „Baue …“/„Stelle fertig …“ da, wurde die App mittendrin beendet
-            // (load() läuft auch bei jedem Öffnen der App und im Spiele-Tab: ein laufender Bau ist NICHT unterbrochen)
+            // No build runs at launch: if it still says "Building …"/"Finishing …", the app was ended in the middle of it
+            // (load() also runs whenever the app or the Games tab opens: a running build is NOT interrupted)
             if entry.state == .building || entry.state == .buildingFinal, !buildActive {
                 Self.markInterrupted(&entry, installed: installedApp(entry) != nil)
                 if let heartbeat, heartbeat.titleID == entry.titleID, heartbeat.background, Self.mayResume(entry.titleID) {
-                    resumeAfterLoad = entry.titleID   // im Hintergrund beendet: von selbst neu starten (Schritte im Cache bleiben)
+                    resumeAfterLoad = entry.titleID   // ended in the background: restart by itself (steps in the cache are kept)
                 }
                 if let heartbeat, heartbeat.titleID == entry.titleID {
                     entry.lastError = L("The build was interrupted: ", "Der Bau wurde unterbrochen: ") + heartbeat.reason
@@ -132,13 +132,13 @@ final class GameLibrary: ObservableObject {
             return entry
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        if loaded != games { games = loaded }   // unverändert: nichts neu zeichnen
+        if loaded != games { games = loaded }   // unchanged: redraw nothing
     }
 
-    /// Unterbrochener oder abgebrochener Bau: zurück in einen Zustand, aus dem man weitermachen kann.
+    /// Interrupted or cancelled build: back to a state from which you can continue.
     private static func markInterrupted(_ entry: inout GameEntry, installed: Bool) {
         if entry.state == .buildingFinal, installed, entry.program.needsCapture {
-            entry.state = .needsCapture   // Aufnahme bleibt, „Mit aufgenommenen Shadern fertigstellen“ geht wieder
+            entry.state = .needsCapture   // The capture stays, "Finish with captured shaders" works again
         } else if entry.state == .buildingFinal, installed {
             entry.state = .ready
         } else {
@@ -148,7 +148,7 @@ final class GameLibrary: ObservableObject {
                             "Der Bau wurde unterbrochen (App beendet oder abgebrochen). Mit „Neu bauen“ neu starten.")
     }
 
-    /// „Bau abbrechen“: läuft der Packer, bricht er beim nächsten Schritt ab; hängt nur der Zustand, wird er sofort zurückgesetzt.
+    /// "Cancel build": if the packer is running, it stops at the next step; if only the state is stuck, it is reset at once.
     func cancelBuild(_ entry: GameEntry) {
         if GameBuilder.shared.running {
             GameBuilder.shared.cancel()
@@ -162,7 +162,7 @@ final class GameLibrary: ObservableObject {
         runQueuedRebuild()
     }
 
-    /// Eintrag speichern (von außen).
+    /// Save an entry (from outside).
     func store(_ entry: GameEntry) { save(entry) }
 
     private func save(_ entry: GameEntry) {
@@ -179,7 +179,7 @@ final class GameLibrary: ObservableObject {
 
     func game(_ tid: String) -> GameEntry? { games.first { $0.titleID == tid } }
 
-    // MARK: - Pfade im Spiel-Container
+    // MARK: - Paths in the game's container
 
     func installedApp(_ entry: GameEntry) -> URL? {
         guard let apps = LiveContainer.applicationsDir else { return nil }
@@ -187,7 +187,7 @@ final class GameLibrary: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    /// Documents-Ordner des Spiels in LiveContainer (UUID aus der installierten Info.plist, sonst die vorab vergebene).
+    /// Documents folder of the game in LiveContainer (UUID from the installed Info.plist, otherwise the one assigned in advance).
     func documents(_ entry: GameEntry) -> URL? {
         guard let root = LiveContainer.dataRoot else { return nil }
         var uuid = entry.dataUUID
@@ -209,7 +209,7 @@ final class GameLibrary: ObservableObject {
         try data.write(to: url, options: .atomic)
     }
 
-    /// Anzahl der Shader-Module, die die Aufnahme liefern muss (vk_capture.tsv des Profils).
+    /// Number of shader modules the capture has to deliver (vk_capture.tsv of the profile).
     nonisolated static func expectedShaderCount(_ tid: String) -> Int {
         let tsv = GameBuilder.packerPath.appendingPathComponent("dm/games/\(tid)/vk_capture.tsv")
         let bundled = GameBuilder.bundledPacker?.appendingPathComponent("dm/games/\(tid)/vk_capture.tsv")
@@ -221,14 +221,14 @@ final class GameLibrary: ObservableObject {
         return 0
     }
 
-    // MARK: - Hinzufügen / Bauen
+    // MARK: - Adding / building
 
-    /// Neues Spiel: Aufnahme-App (ohne Shader) bauen und installieren.
+    /// New game: build and install the capture app (without shaders).
     func add(_ program: GameProgram) async {
         activeBuilds.insert(program.titleID)
         defer {
             activeBuilds.remove(program.titleID)
-            runQueuedRebuild()   // auch wenn schon die Analyse scheitert, geht es mit dem nächsten Spiel weiter
+            runQueuedRebuild()   // even if the analysis already fails, the next game follows
         }
         var entry = game(program.titleID) ?? GameEntry(
             titleID: program.titleID, name: program.name,
@@ -241,7 +241,7 @@ final class GameLibrary: ObservableObject {
         entry.state = .building
         entry.lastError = nil
         save(entry)
-        // Ohne nxnative-Profil: erst ein vorläufiges aus den Spieldateien – danach steht auch der Grafikweg fest
+        // Without an nxnative profile: first a provisional one from the game files; the graphics route is known afterwards too
         if program.isExperimental {
             do {
                 try await GameBuilder.shared.prepareProvisional(program)
@@ -253,17 +253,17 @@ final class GameLibrary: ObservableObject {
                 return
             }
         }
-        // Spiele, die ihre Shader erst beim Laufen erzeugen (Galaxy): erst Aufnahme-Lauf. Alle anderen direkt fertig.
+        // Games that only create their shaders while running (Galaxy): capture run first. All others are finished directly.
         await buildAndInstall(entry, final: !program.needsCapture)
     }
 
-    /// Baut und installiert. `final == false`: Aufnahme-Lauf (Spiel nimmt beim Start seine Shader auf).
-    /// Ordner mit entpackten Spielen (FileStore „Entpackt“).
+    /// Builds and installs. `final == false`: capture run (the game captures its shaders when it starts).
+    /// Folder with unpacked games (FileStore "Unpacked").
     nonisolated static var extractedDir: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Entpackt", isDirectory: true)
     }
 
-    /// Die weiteren Versionen, aus denen das Profil seine Shader hat (Basisspiel / anderes Update), aus den entpackten Ordnern.
+    /// The further versions the profile's shaders come from (base game / another update), from the unpacked folders.
     nonisolated static func extraVersionSources(for program: GameProgram) -> [UInt32: GameProgram] {
         let needed = Set(program.extraVersions)
         guard !needed.isEmpty else { return [:] }
@@ -275,13 +275,13 @@ final class GameLibrary: ObservableObject {
         return found
     }
 
-    /// Benötigte Versionen, die noch fehlen (für den Hinweis auf der Karte).
+    /// Required versions that are still missing (for the note on the card).
     nonisolated static func missingVersions(for program: GameProgram) -> [UInt32] {
         let found = extraVersionSources(for: program)
         return program.extraVersions.filter { found[$0] == nil }
     }
 
-    /// Gesicherte ExeFS (Programmcode, klein): Neu bauen geht auch, wenn der entpackte Ordner gelöscht ist.
+    /// Saved ExeFS (program code, small): rebuilding still works when the unpacked folder is deleted.
     nonisolated static func savedExeFS(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid, isDirectory: true).appendingPathComponent("source/exefs", isDirectory: true)
     }
@@ -302,7 +302,7 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    /// Woraus gebaut wird: der entpackte Ordner, sonst gesicherte ExeFS + RomFS des installierten Spiels.
+    /// What is built from: the unpacked folder, otherwise the saved ExeFS + RomFS of the installed game.
     func sources(_ entry: GameEntry) throws -> GameProgram {
         let fm = FileManager.default
         var program = entry.program
@@ -323,10 +323,10 @@ final class GameLibrary: ObservableObject {
         return program
     }
 
-    /// Spiele, die nach dem laufenden Build neu gebaut werden sollen (z. B. neues DLC).
+    /// Games to be rebuilt after the running build (e.g. new DLC).
     private var rebuildQueued: [String] = []
 
-    /// Neu bauen, sobald kein Build läuft (DLC hinzugefügt).
+    /// Rebuild as soon as no build is running (DLC added).
     func scheduleRebuild(_ tid: String) {
         guard let entry = game(tid) else { return }
         if buildActive || jobRunning || entry.state == .building || entry.state == .buildingFinal {
@@ -336,7 +336,7 @@ final class GameLibrary: ObservableObject {
         Task { await rebuild(entry, recapture: false) }
     }
 
-    /// Warteschlange für automatische Arbeit (Spiele bauen, Updates einspielen): nacheinander, nie zwei Builds gleichzeitig.
+    /// Queue for automatic work (building games, applying updates): one after another, never two builds at once.
     private var pendingJobs: [(id: String, run: @MainActor () async -> Void)] = []
     private var jobRunning = false
 
@@ -346,11 +346,11 @@ final class GameLibrary: ObservableObject {
         runQueuedRebuild()
     }
 
-    /// Nach dem Entpacken: jedes Programm im Ordner, das nativ laufen kann und noch nicht im Games-Tab ist, bauen.
+    /// After unpacking: build every program in the folder that can run natively and is not in the Games tab yet.
     func autoAdd(folder: URL) {
         guard UserDefaults.standard.bool(forKey: Self.autoBuildKey) else { return }
-        // Neuere Version eines Spiels, das schon in Games ist (z. B. Basisspiel aus NSP, Update als NUP oder
-        // schon zusammengeführt): einspielen statt ignorieren – Spielstände bleiben
+        // Newer version of a game that is already in Games (e.g. base game from an NSP, update as NUP or
+        // already merged): apply it instead of ignoring it; saves stay
         for program in GameBuilder.findPrograms(in: folder) {
             guard let existing = game(program.titleID), program.version > (existing.version ?? 0) else { continue }
             enqueueJob("update-\(program.titleID)-\(folder.lastPathComponent)") { [weak self] in
@@ -364,7 +364,7 @@ final class GameLibrary: ObservableObject {
                 message = L("\(program.name): \(program.unsupportedReason ?? "") – not native", "\(program.name): \(program.unsupportedReason ?? "") – nicht nativ")
                 continue
             }
-            // Das Profil braucht noch eine neuere Version dazu (Wonder: Basisspiel + Update): erst mit ihr bauen
+            // The profile also needs a newer version (Wonder: base game + update): only build once it is there
             if let newer = program.extraVersions.filter({ $0 > program.version }).max(), Self.extraVersionSources(for: program)[newer] == nil {
                 message = L("\(program.name): its profile also needs update v\(newer) – import it, then it builds on its own",
                             "\(program.name): das Profil braucht zusätzlich Update v\(newer) – importiere es, dann baut es sich selbst")
@@ -373,7 +373,7 @@ final class GameLibrary: ObservableObject {
             enqueueJob("add-\(program.titleID)") { [weak self] in
                 guard let self, self.game(program.titleID) == nil else { return }
                 if program.isExperimental {
-                    // erst prüfen, ob es nativ geht – sonst keine Karte anlegen, nur kurz Bescheid geben
+                    // first check whether it works natively; if not, create no card and just say so briefly
                     do {
                         try await GameBuilder.shared.prepareProvisional(program)
                     } catch {
@@ -408,13 +408,13 @@ final class GameLibrary: ObservableObject {
     }
 
     func buildAndInstall(_ start: GameEntry, final: Bool) async {
-        // Oodle-Spiel ohne JIT: erst StikDebug, dann bauen – nicht mitten im Bau wechseln müssen (iOS beendet NSPiOS
-        // im Hintergrund). Alle anderen Spiele bauen wie bisher ohne JIT.
+        // Oodle game without JIT: first StikDebug, then build, so that nobody has to switch in the middle of the build (iOS ends
+        // NSPiOS in the background). All other games build without JIT as before.
         if JIT.gameNeedsJIT(start), !JIT.enabled {
             message = L("\(start.name) needs JIT: StikDebug opens, the build starts when you come back.",
                         "\(start.name) braucht JIT: StikDebug öffnet sich, der Bau startet, sobald du zurückkommst.")
             if start.state == .building || start.state == .buildingFinal {
-                var waiting = start   // nicht als „läuft“ stehen lassen, solange nur auf JIT gewartet wird
+                var waiting = start   // do not leave it as "running" while it is only waiting for JIT
                 waiting.state = final && start.program.needsCapture ? .needsCapture : .failed
                 waiting.lastError = L("Waiting for JIT (StikDebug). Enable it, then the build starts by itself – or use Rebuild.",
                                       "Wartet auf JIT (StikDebug). Einschalten, dann startet der Bau von selbst – oder „Neu bauen“.")
@@ -423,9 +423,9 @@ final class GameLibrary: ObservableObject {
             JIT.request(rebuild: start.titleID)
             return
         }
-        // Läuft schon ein anderer Bau, stellt sich dieser an, statt mit „Es läuft schon ein Build“ zu scheitern
+        // If another build is already running, this one queues up instead of failing with "A build is already running"
         if GameBuilder.shared.running || activeBuilds.contains(where: { $0 != start.titleID }) {
-            save(start)   // die Warteschlange nimmt den gespeicherten Stand
+            save(start)   // the queue takes the saved state
             if !rebuildQueued.contains(start.titleID) { rebuildQueued.append(start.titleID) }
             return
         }
@@ -438,13 +438,13 @@ final class GameLibrary: ObservableObject {
         entry.state = final ? .buildingFinal : .building
         entry.lastError = nil
         save(entry)
-        // Mit welchen Shadern gebaut wird: was das Spiel während des Baus noch aufnimmt, bleibt als „neu“ stehen
+        // Which shaders it is built with: what the game captures during the build stays marked as "new"
         let atStart = await capturedNames(entry, live: true)
         do {
             let capture = final && entry.program.needsCapture ? try keepCapture(entry) : nil
             let nvnCapture = entry.program.isExperimental ? await keepNVNCapture(entry) : nil
             let program = try sources(entry)
-            // Mods: romfs-Ebenen und Code-Patches (60 fps, Fixes) fließen vor dem Packen ein
+            // Mods: romfs layers and code patches (60 fps, fixes) go in before packing
             let modded = try await ModStore.applyForBuild(program)
             let app = try await GameBuilder.shared.build(modded.program, noShaders: !final, vkCapture: capture, nvnCapture: nvnCapture,
                                                          extraVersions: Self.extraVersionSources(for: program))
@@ -455,7 +455,7 @@ final class GameLibrary: ObservableObject {
             entry.state = final ? .ready : .needsCapture
             UserDefaults.standard.removeObject(forKey: "autoResume-\(entry.titleID)")
             entry.builtShaders = final ? atStart.intersection(await capturedNames(entry, live: true))
-                .union(await capturedNames(entry, live: false)).count : nil   // gesichert: auch, was der Packer selbst fand
+                .union(await capturedNames(entry, live: false)).count : nil   // saved: also what the packer found itself
             entry.packerTag = GameBuilder.shellTag
             entry.builtShell = entry.program.isExperimental ? (GameBuilder.ownShell?.file ?? GameBuilder.shellFile) : GameBuilder.shellFile
             entry.builtAt = Date()
@@ -471,7 +471,7 @@ final class GameLibrary: ObservableObject {
             }
         } catch {
             if start.state == .ready, installedApp(entry) != nil {
-                entry.state = .ready   // Neubau gescheitert, das bisherige Spiel ist noch da und läuft
+                entry.state = .ready   // Rebuild failed, the previous game is still there and works
             } else {
                 entry.state = final && entry.program.needsCapture ? .needsCapture : .failed
             }
@@ -482,10 +482,10 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    /// Spiele ohne Profil: Shader, die die Shell beim Spielen nicht in ihrer Tabelle fand (DM_NVN_SHDUMP=nvncap,
-    /// je <key>.ctl + <key>.code), in NSPiOS sichern; der Neubau übersetzt sie mit (packer.py add_nvn_capture).
-    /// Hat der Bau Unreal-Pakete gesehen, die nur der Decoder des Spiels entpackt (Oodle)? nvncap/oodle_packages.txt
-    /// (vom Packer) oder die Shader-Suche des letzten Baus (<Ordner>/<ID>_pack/shader_probe.txt) nennt DM_OODLE_UE3.
+    /// Games without a profile: save shaders in NSPiOS that the shell did not find in its table while playing
+    /// (DM_NVN_SHDUMP=nvncap, <key>.ctl + <key>.code each); the rebuild translates them too (packer.py add_nvn_capture).
+    /// Has the build seen Unreal packages that only the game's decoder unpacks (Oodle)? nvncap/oodle_packages.txt
+    /// (from the packer) or the shader search of the last build (<folder>/<ID>_pack/shader_probe.txt) mentions DM_OODLE_UE3.
     nonisolated static func hasOodlePackages(_ titleID: String) -> Bool {
         let fm = FileManager.default
         let game = GameBuilder.gamesRoot.appendingPathComponent(titleID)
@@ -500,7 +500,7 @@ final class GameLibrary: ObservableObject {
     private func keepNVNCapture(_ entry: GameEntry) async -> URL? {
         let keep = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("nvncap", isDirectory: true)
         let live = documents(entry)?.appendingPathComponent("nvncap", isDirectory: true)
-        // Zehntausende kleine Dateien: im Hintergrund, sonst steht die Oberfläche
+        // Tens of thousands of small files: in the background, otherwise the interface freezes
         return await Task.detached(priority: .userInitiated) { () -> URL? in
             let fm = FileManager.default
             if let live, let files = try? fm.contentsOfDirectory(atPath: live.path) {
@@ -514,7 +514,7 @@ final class GameLibrary: ObservableObject {
         }.value
     }
 
-    /// Sichert die Aufnahme in NSPiOS (für schnelle Neubauten ohne erneutes Aufnehmen).
+    /// Saves the capture in NSPiOS (for quick rebuilds without capturing again).
     private func keepCapture(_ entry: GameEntry) throws -> URL {
         let keep = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("vkcap", isDirectory: true)
         let fm = FileManager.default
@@ -535,7 +535,7 @@ final class GameLibrary: ObservableObject {
         return keep
     }
 
-    /// Verschiebt die gebaute App nach LiveContainer und behält Datencontainer & LiveContainer-Einträge.
+    /// Moves the built app to LiveContainer and keeps the data container and LiveContainer's entries.
     private func install(_ app: URL, entry: GameEntry) throws {
         guard let apps = LiveContainer.applicationsDir else {
             throw GameBuilderError.pack(L("Installing needs LiveContainer.", "Zum Installieren wird LiveContainer benötigt."))
@@ -547,13 +547,13 @@ final class GameLibrary: ObservableObject {
         plist["CFBundleDisplayName"] = entry.name
         Self.writeIcon(for: entry, into: app, plist: &plist)
         try Self.writePlist(plist, to: plistURL)
-        GameTVHook.install(into: app)   // TV + Controller → iPhone-Bildschirm schwarz (NSPiOSTV)
+        GameTVHook.install(into: app)   // TV + controller → iPhone screen black (NSPiOSTV)
 
         let previous = Self.readPlist(target.appendingPathComponent("LCAppInfo.plist"))
         try writeLiveContainerInfo(in: app, previous: previous, entry: entry,
                                    bundleID: plist["CFBundleIdentifier"] as? String)
 
-        // Das installierte Spiel erst löschen, wenn das neue liegt: sein RomFS kann die einzige Kopie der Spieldaten sein
+        // Only delete the installed game once the new one is in place: its RomFS can be the only copy of the game data
         let backup = Self.backupURL(target)
         if fm.fileExists(atPath: target.path) {
             try? fm.removeItem(at: backup)
@@ -574,7 +574,7 @@ final class GameLibrary: ObservableObject {
 
     private static func backupURL(_ target: URL) -> URL { target.appendingPathExtension("old") }
 
-    /// NSPiOS mitten im Austausch beendet: das alte Spiel zurückholen bzw. den Rest löschen.
+    /// NSPiOS ended in the middle of the exchange: bring back the old game or delete the rest.
     private func recoverInstall(_ entry: GameEntry) {
         guard let apps = LiveContainer.applicationsDir else { return }
         let fm = FileManager.default
@@ -583,10 +583,10 @@ final class GameLibrary: ObservableObject {
         if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: backup) } else { try? fm.moveItem(at: backup, to: target) }
     }
 
-    /// Neues Paket → beim nächsten Spielstart die Shader-Vorbereitung wieder zeigen. Die Shell merkt sich „fertig“ in
-    /// Library/Caches des Datencontainers nach Name + Größe der Bibliothek; die bleibt bei einem neuen Build oft gleich,
-    /// dann wurde die Vorbereitung übersprungen. Schon kompilierte Shader kommen aus dem System-Cache (< 1 ms je Shader).
-    /// `full`: auch Metals Shader-Cache des Spiels löschen, damit wirklich alles neu kompiliert wird (Menü „Shader neu laden“).
+    /// New package → show the shader preparation again on the next start. The shell remembers "done" in
+    /// Library/Caches of the data container by name + size of the library; that often stays the same with a new build,
+    /// and the preparation was then skipped. Shaders already compiled come from the system cache (< 1 ms per shader).
+    /// `full`: also delete the game's Metal shader cache so that everything is really compiled again ("Reload shaders" menu).
     @discardableResult
     private static func resetShaderPrep(target: URL, entry: GameEntry, full: Bool = false) -> Int {
         let info = readPlist(target.appendingPathComponent("LCAppInfo.plist")) ?? [:]
@@ -601,19 +601,19 @@ final class GameLibrary: ObservableObject {
                 if (try? fm.removeItem(at: caches.appendingPathComponent(name))) != nil { removed += 1 }
             }
         }
-        if full {   // Metal legt seinen Cache je nach System auch unter Caches/<Bundle-ID>/com.apple.metal ab
+        if full {   // Depending on the system, Metal also puts its cache in Caches/<bundle ID>/com.apple.metal
             for sub in (try? fm.contentsOfDirectory(atPath: caches.path)) ?? [] {
                 let metal = caches.appendingPathComponent(sub, isDirectory: true).appendingPathComponent("com.apple.metal")
                 if fm.fileExists(atPath: metal.path), (try? fm.removeItem(at: metal)) != nil { removed += 1 }
             }
-            // Sicherung des Caches und der Merker „alles einmal vorbereitet“ (dm_shader_prep.m, keep_dir)
+            // Backup of the cache and the marker "everything prepared once" (dm_shader_prep.m, keep_dir)
             let kept = caches.deletingLastPathComponent().appendingPathComponent("Application Support/nspios-metal", isDirectory: true)
             if fm.fileExists(atPath: kept.path), (try? fm.removeItem(at: kept)) != nil { removed += 1 }
         }
         return removed
     }
 
-    /// Menü „Shader neu laden“: beim nächsten Start werden alle Shader des Spiels neu vorbereitet (mit Fortschrittsseite).
+    /// "Reload shaders" menu: all shaders of the game are prepared again on the next start (with a progress page).
     func reloadShaders(_ entry: GameEntry) {
         guard let app = installedApp(entry) else {
             message = L("\(entry.name): not installed", "\(entry.name): nicht installiert")
@@ -624,8 +624,8 @@ final class GameLibrary: ObservableObject {
                     "\(entry.name): Shader werden beim nächsten Start neu vorbereitet")
     }
 
-    /// LCAppInfo.plist (Datencontainer) wie LiveContainer selbst – ohne Vorbereitungs-/Signatur-Marker, damit
-    /// LiveContainer die neue Binary beim nächsten Start aus seiner Liste vorbereitet und signiert.
+    /// LCAppInfo.plist (data container) as LiveContainer itself writes it, without preparation/signature markers, so that
+    /// LiveContainer prepares and signs the new binary on the next start from its list.
     private func writeLiveContainerInfo(in app: URL, previous: [String: Any]?, entry: GameEntry, bundleID: String?,
                                         keepPreparation: Bool = false) throws {
         let fm = FileManager.default
@@ -642,7 +642,7 @@ final class GameLibrary: ObservableObject {
         lcInfo["LCContainers"] = containers
         try Self.writePlist(lcInfo, to: app.appendingPathComponent("LCAppInfo.plist"))
 
-        // Datencontainer mit LCContainerInfo.plist, wie LiveContainer ihn anlegt
+        // Data container with LCContainerInfo.plist, as LiveContainer creates it
         if let dataRoot = LiveContainer.dataRoot {
             let container = dataRoot.appendingPathComponent(dataUUID, isDirectory: true)
             try fm.createDirectory(at: container.appendingPathComponent("Documents"), withIntermediateDirectories: true)
@@ -659,9 +659,9 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    /// Installationen ohne (vollständige) LCAppInfo.plist für LiveContainer nachrüsten: fehlt die Datei oder darin der
-    /// Datencontainer (LiveContainer legt sie beim Anzeigen ggf. selbst leer an), werden Container-Einträge ergänzt.
-    /// Vorhandene Einträge – auch LiveContainers Signatur-Marker – bleiben dabei erhalten.
+    /// Retrofit installations without a (complete) LCAppInfo.plist for LiveContainer: if the file or the data container in it
+    /// is missing (LiveContainer may create it empty when showing the app), container entries are added.
+    /// Existing entries, including LiveContainer's signature markers, are kept.
     private func repairLiveContainerInfo(_ entry: GameEntry) {
         guard let app = installedApp(entry) else { return }
         let infoURL = app.appendingPathComponent("LCAppInfo.plist")
@@ -679,27 +679,27 @@ final class GameLibrary: ObservableObject {
         }
         info["LCContainers"] = list
         try? Self.writePlist(info, to: infoURL)
-        // Container-Ordner + LCContainerInfo.plist anlegen (ohne vorhandene Marker anzufassen)
+        // Create the container folder + LCContainerInfo.plist (without touching existing markers)
         try? writeLiveContainerInfo(in: app, previous: info, entry: entry, bundleID: plist["CFBundleIdentifier"] as? String,
                                     keepPreparation: true)
         try? writeEnvironment(entry)
     }
 
-    /// Marker, mit denen LiveContainer eine vorbereitete/signierte Binary erkennt.
+    /// Markers by which LiveContainer recognises a prepared/signed binary.
     private static func isPreparationKey(_ key: String) -> Bool {
         key == "LCPatchRevision" || key == "LCJITLessSignID" || key == "LCExpirationDate" || key == "LCTeamId"
     }
 
-    /// Hat LiveContainer das (aktuelle) Spiel schon vorbereitet und signiert? Erst dann klappt der Start aus NSPiOS.
+    /// Has LiveContainer already prepared and signed the (current) game? Only then does starting from NSPiOS work.
     func isPreparedByLiveContainer(_ entry: GameEntry) -> Bool {
         guard let app = installedApp(entry),
               let info = Self.readPlist(app.appendingPathComponent("LCAppInfo.plist")) else { return false }
         return info["LCPatchRevision"] != nil
     }
 
-    /// App-Icon aus den Control-Daten (icon_*.dat = JPEG) – der Packer kann es auf iOS nicht selbst schreiben.
+    /// App icon from the control data (icon_*.dat = JPEG); the packer cannot write it itself on iOS.
     private static func writeIcon(for entry: GameEntry, into app: URL, plist: inout [String: Any]) {
-        // Entpackter Ordner nach dem Bau gelöscht: das gemerkte Symbol nehmen, sonst hätte die neu gebaute App keins
+        // Unpacked folder deleted after the build: take the remembered icon, otherwise the rebuilt app would have none
         guard let (source, image) = CoverArt.locate(entry) else { return }
         let saved = iconURL(entry.titleID)
         for (suffix, px) in [("@2x", 120.0), ("@3x", 180.0)] {
@@ -721,17 +721,17 @@ final class GameLibrary: ObservableObject {
         GameBuilder.gamesRoot.appendingPathComponent(tid).appendingPathComponent("icon.jpg")
     }
 
-    // MARK: - Aufräumen
+    // MARK: - Cleaning up
 
-    /// Löscht, was nach dem Bauen nicht mehr gebraucht wird. Behalten wird, was einen Neubau schnell macht:
-    /// umgeschriebener Spielcode (build/patched) und die Shader-Aufnahme.
+    /// Deletes what is no longer needed after building. What makes a rebuild fast is kept:
+    /// rewritten game code (build/patched) and the shader capture.
     func cleanUp(_ entry: GameEntry, deleteNCAs: Bool) async {
         let tid = entry.titleID
         let source = URL(fileURLWithPath: entry.exefsPath).deletingLastPathComponent()
         let app = installedApp(entry)
         let freed = await Task.detached(priority: .utility) {
-            // Caches bleiben (Übersetzungs-Cache je Shader, Bibliotheks-Cache ≤ 2 GB, Shell, Packer): sonst übersetzt
-            // jeder Neubau alles neu (Outlast: ~5 min statt Sekunden). Nur ältere Stände davon gehen.
+            // Caches stay (translation cache per shader, library cache ≤ 2 GB, shell, packer): otherwise every rebuild
+            // translates everything again (Outlast: ~5 min instead of seconds). Only older states of them go.
             Self.cleanOldShaders(tid, installed: app) + Self.cleanWork(tid, keepCaches: true) + (deleteNCAs ? Self.deleteNCAs(in: source) : 0) + Self.cleanTemp()
         }.value
         if freed > 1_000_000 {
@@ -739,8 +739,8 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    /// Alle Spiele aufräumen (Einstellungen › Bereinigen): Reste und alte Shader-Stände. Der aktuelle Stand bleibt, damit der
-    /// nächste Bau schnell geht. `caches`: auch ihn löschen (Einstellungen › Bau-Cache), dann übersetzt der nächste Bau alles neu.
+    /// Clean up all games (Settings › Clean up): leftovers and old shader states. The current state stays so that the
+    /// next build is fast. `caches`: delete it too (Settings › Build cache), the next build then translates everything again.
     func cleanUpAll(caches: Bool = false) async -> Int64 {
         guard !buildActive else { return 0 }
         let list = games.map { ($0.titleID, installedApp($0)) }
@@ -753,7 +753,7 @@ final class GameLibrary: ObservableObject {
 
     private nonisolated static var shaderCache: URL { GameBuilder.root.appendingPathComponent("cache", isDirectory: true) }
 
-    /// Ältere Shader-Bibliotheken und Übersetzungs-Caches des Spiels; der benutzte Stand bleibt immer.
+    /// Older shader libraries and translation caches of the game; the state in use always stays.
     nonisolated static func cleanOldShaders(_ tid: String, installed app: URL?) -> Int64 {
         let pack = GameBuilder.gamesRoot.appendingPathComponent("\(tid)/dump/\(tid)_pack")
         let cache = pack.appendingPathComponent("shader/cache")
@@ -765,7 +765,7 @@ final class GameLibrary: ObservableObject {
             + Duplicates.removeOldGenerations(in: cache)
     }
 
-    /// Shader-Bibliotheken von Spielen, die es in NSPiOS nicht mehr gibt.
+    /// Shader libraries of games that no longer exist in NSPiOS.
     nonisolated static func cleanOrphanedShaders(games: Set<String>) -> Int64 {
         let known = Set(games.map { $0.uppercased() })
         return ((try? FileManager.default.contentsOfDirectory(at: shaderCache, includingPropertiesForKeys: nil)) ?? [])
@@ -773,7 +773,7 @@ final class GameLibrary: ObservableObject {
             .reduce(Int64(0)) { $0 + remove($1) }
     }
 
-    /// Ordnernamen, die ein Spiel als Quelle benutzt.
+    /// Folder names a game uses as its source.
     var foldersInUse: Set<String> {
         Set(games.flatMap { URL(fileURLWithPath: $0.exefsPath).pathComponents + URL(fileURLWithPath: $0.romfsPath).pathComponents })
     }
@@ -790,14 +790,14 @@ final class GameLibrary: ObservableObject {
         let game = GameBuilder.gamesRoot.appendingPathComponent(tid)
         let pack = game.appendingPathComponent("dump/\(tid)_pack")
         var freed: Int64 = 0
-        // App-Bäume (die fertige App liegt schon in LiveContainer), übersetzte Shader (stecken in der App), Zwischenstände
+        // App trees (the finished app is already in LiveContainer), translated shaders (are in the app), intermediate states
         for name in ["build/vkroot", "build/ios", "build/gl", "gl_prebuilt", "ue_shaders", "extract"] {
             freed += remove(pack.appendingPathComponent(name))
         }
         let shader = pack.appendingPathComponent("shader")
         if keepCaches {
-            // Nur die fertigen Bibliotheken (b-<Kette>.img / b-<Kette>/, stecken schon in der App) – der Cache je Shader
-            // (cas-*.db) bleibt, damit der nächste Bau nur neue Shader übersetzt
+            // Only the finished libraries (b-<chain>.img / b-<chain>/, already in the app); the cache per shader
+            // (cas-*.db) stays so that the next build only translates new shaders
             let cache = shader.appendingPathComponent("cache")
             for item in (try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
             where item.lastPathComponent.hasPrefix("b-") {
@@ -810,7 +810,7 @@ final class GameLibrary: ObservableObject {
         where child.lastPathComponent.hasPrefix("stage") {
             freed += remove(child)
         }
-        // Logs: die letzten 5 behalten
+        // Logs: keep the last 5
         let logs = game.appendingPathComponent("logs")
         let files = ((try? fm.contentsOfDirectory(at: logs, includingPropertiesForKeys: nil)) ?? [])
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
@@ -818,13 +818,13 @@ final class GameLibrary: ObservableObject {
         return freed
     }
 
-    /// Spiel-Shell, Packer-Arbeitskopie und geladene Profile – NSPiOS holt bzw. erstellt sie beim nächsten Bauen neu.
+    /// Game shell, working copy of the packer and downloaded profiles; NSPiOS fetches or creates them again on the next build.
     nonisolated static func cleanTools() -> Int64 {
         remove(GameBuilder.shellPath.deletingLastPathComponent()) + remove(GameBuilder.packerPath)
             + remove(GameBuilder.root.appendingPathComponent("cache", isDirectory: true))
     }
 
-    /// Temporäre Dateien der Engine (Python-Aufrufe, Downloads, Probeläufe).
+    /// Temporary files of the engine (Python calls, downloads, test runs).
     nonisolated static func cleanTemp() -> Int64 {
         let tmp = FileManager.default.temporaryDirectory
         let items = (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
@@ -832,7 +832,7 @@ final class GameLibrary: ObservableObject {
             .reduce(Int64(0)) { $0 + remove($1) }
     }
 
-    /// Verschlüsselte NCA-Dateien im Quellordner – nach dem Bauen braucht sie niemand mehr (RomFS/ExeFS sind entpackt).
+    /// Encrypted NCA files in the source folder; nobody needs them after building (RomFS/ExeFS are unpacked).
     nonisolated static func deleteNCAs(in folder: URL) -> Int64 {
         let fm = FileManager.default
         var freed: Int64 = 0
@@ -849,12 +849,12 @@ final class GameLibrary: ObservableObject {
         return freed
     }
 
-    // MARK: - Einstellungen (Documents/env.txt des Spiels)
+    // MARK: - Settings (the game's Documents/env.txt)
 
-    /// Mods und DLC für den Start ohne Neubau: als Hardlinks (kein Extra-Speicher) in den Documents-Ordner des Spiels,
-    /// damit das Spiel sie auch in einem anderen LiveContainer-Prozess sieht. Gibt die Pfade relativ zu Documents zurück
-    /// (die Shell wechselt vor dem Start nach Documents, wie bei DM_VK_CAPTURE=vkcap).
-    /// Unveränderte Quellen (gleiche Dateien, Größen, Zeiten) werden nicht neu verlinkt.
+    /// Mods and DLC for starting without a rebuild: as hard links (no extra storage) in the game's Documents folder,
+    /// so that the game also sees them in another LiveContainer process. Returns the paths relative to Documents
+    /// (the shell changes to Documents before the start, as with DM_VK_CAPTURE=vkcap).
+    /// Unchanged sources (same files, sizes, times) are not linked again.
     private func syncRuntimeContent(_ entry: GameEntry, docs: URL) -> (overlays: [String], aoc: String?) {
         let fm = FileManager.default
         let root = docs.appendingPathComponent("nspios", isDirectory: true)
@@ -874,7 +874,7 @@ final class GameLibrary: ObservableObject {
             }
         }
 
-        // Fingerabdruck der Quellen: ändert sich nichts, bleibt alles, wie es ist (Spielstart bleibt schnell)
+        // Fingerprint of the sources: if nothing changes, everything stays as it is (the game keeps starting quickly)
         var stamp = ""
         for (rel, source) in wanted {
             var count = 0, bytes: Int64 = 0, newest = 0.0
@@ -903,12 +903,12 @@ final class GameLibrary: ObservableObject {
                 try? stamp.write(to: stampURL, atomically: true, encoding: .utf8)
             }
         }
-        // Ordner von früher (Verweise neben dem Spiel) aufräumen
+        // Clean up folders from earlier (links next to the game)
         try? fm.removeItem(at: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID, isDirectory: true).appendingPathComponent("aoc"))
         return (wanted.filter { $0.rel.hasPrefix("nspios/mods/") }.map(\.rel), aocRel)
     }
 
-    /// Mods an/aus: env.txt (romfs-Overlay) und Cheats sofort aktualisieren – gilt beim nächsten Spielstart.
+    /// Mods on/off: update env.txt (romfs overlay) and cheats at once; takes effect on the next start.
     func applyModsWithoutRebuild(_ entry: GameEntry) {
         try? writeEnvironment(entry)
         ModStore.syncCheats(entry, documents: documents(entry))
@@ -921,12 +921,12 @@ final class GameLibrary: ObservableObject {
         do { try writeEnvironment(entry) } catch { errorMessage = error.localizedDescription }
     }
 
-    /// Präfix für Einstellungen, die nur beim Spielen auf dem Fernseher gelten (TV-Modus).
+    /// Prefix for settings that only apply when playing on the TV (TV mode).
     static let tvPrefix = "TV:"
 
-    /// Heap zu klein (Log des letzten Starts: „SetHeapSize OOM: req X > cap Y“): Heap-Region auf die Anfrage vergrößern,
-    /// nach upstreams Heap-Check (dm/games/profile_guess.py heap_signals) – den Upstream nur auf dem Mac laufen lässt.
-    /// Die Werte kommen aus den boot-Zeilen desselben Logs; das Ergebnis bleibt in den Einstellungen des Spiels.
+    /// Heap too small (log of the last start: "SetHeapSize OOM: req X > cap Y"): enlarge the heap region to the request,
+    /// following upstream's heap check (dm/games/profile_guess.py heap_signals), which upstream only runs on the Mac.
+    /// The values come from the boot lines of the same log; the result stays in the game's settings.
     static func heapFix(log: String) -> [String: String]? {
         func hex(_ pattern: String) -> [UInt64] {
             guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
@@ -950,7 +950,7 @@ final class GameLibrary: ObservableObject {
         guard let docs = documents(entry) else { return }
         var entry = entry
         if let data = try? Data(contentsOf: docs.appendingPathComponent("log.txt"), options: .mappedIfSafe),
-           data.range(of: Data("SetHeapSize OOM".utf8)) != nil,   // sonst nicht das ganze Log durchsuchen (bei jedem Start)
+           data.range(of: Data("SetHeapSize OOM".utf8)) != nil,   // otherwise do not search the whole log (on every start)
            case let log = String(decoding: data, as: UTF8.self),
            let fix = Self.heapFix(log: log), fix.contains(where: { entry.settings[$0.key] != $0.value }) {
             for (key, value) in fix { entry.settings[key] = value }
@@ -960,56 +960,56 @@ final class GameLibrary: ObservableObject {
         try fm.createDirectory(at: docs, withIntermediateDirectories: true)
         var values = entry.settings.filter { !$0.key.hasPrefix(Self.tvPrefix) }
         if tv {
-            // TV-Modus: eigene Werte des Spiels für den Fernseher gehen vor (Docked schaltet die Shell selbst)
+            // TV mode: the game's own values for the TV take precedence (the shell switches to docked itself)
             for (key, value) in entry.settings where key.hasPrefix(Self.tvPrefix) {
                 values[String(key.dropFirst(Self.tvPrefix.count))] = value
             }
         }
-        // romfs-Mods zur Laufzeit (kein Neubau): aktive Mod-Ordner vor dem RomFS des Spiels (erster gewinnt);
-        // DLC: <Index>/ → romfs des DLC (Index = DLC-ID − Spiel-ID − 0x1000), auch ohne Neubau
+        // romfs mods at run time (no rebuild): active mod folders before the game's RomFS (the first one wins);
+        // DLC: <index>/ → romfs of the DLC (index = DLC ID − game ID − 0x1000), also without a rebuild
         let runtime = syncRuntimeContent(entry, docs: docs)
         if !runtime.overlays.isEmpty, values["DM_ROMFS_OVERLAY"] == nil {
             values["DM_ROMFS_OVERLAY"] = runtime.overlays.joined(separator: ":")
         }
         if values["DM_AOC_DIR"] == nil, let aoc = runtime.aoc { values["DM_AOC_DIR"] = aoc }
-        // Spiele ohne Profil: NVN-Objekte mitloggen, damit ein Absturz beim Grafikstart einem Aufruf zugeordnet werden kann
+        // Games without a profile: log NVN objects so that a crash when the graphics start can be traced to a call
         if entry.program.isExperimental, values["DM_NVN_LOG"] == nil { values["DM_NVN_LOG"] = "1" }
-        // Spiele ohne Profil: Shader, die nicht in der Tabelle stehen, beim Spielen speichern (der nächste Neubau übersetzt sie)
+        // Games without a profile: save shaders that are not in the table while playing (the next rebuild translates them)
         if entry.program.isExperimental, values["DM_NVN_SHDUMP"] == nil {
             try? fm.createDirectory(at: docs.appendingPathComponent("nvncap"), withIntermediateDirectories: true)
             values["DM_NVN_SHDUMP"] = "nvncap"
         }
-        // Spiele ohne Profil: beim ersten Start entpackt die Shell einmal alle Unreal-Pakete mit dem eigenen Decoder des
-        // Spiels (Oodle, z. B. Outlast) und legt jeden Shader darin wie eine Aufnahme ab (nvncap/ue3_scan.txt = erledigt);
-        // der nächste Neubau übersetzt dann alle auf einmal statt Stück für Stück beim Spielen
-        // NSPiOS hat die Pakete beim Bau schon selbst gelesen (LZ4/zlib, static_keys.txt nicht leer): die Shell muss beim
-        // Start nicht noch einmal suchen
+        // Games without a profile: on the first start the shell unpacks all Unreal packages once with the game's own decoder
+        // (Oodle, e.g. Outlast) and stores every shader in them like a capture (nvncap/ue3_scan.txt = done);
+        // the next rebuild then translates all of them at once instead of bit by bit while playing
+        // NSPiOS already read the packages itself during the build (LZ4/zlib, static_keys.txt not empty): the shell does not
+        // have to search again at the start
         let staticKeys = GameBuilder.gamesRoot.appendingPathComponent(entry.titleID)
             .appendingPathComponent("nvncap").appendingPathComponent("static_keys.txt")
-        // Oodle-Pakete (Outlast 2): die liest nur die Shell – auch wenn NSPiOS schon offene Shader fand (GlobalShaderCache)
+        // Oodle packages (Outlast 2): only the shell reads those, even if NSPiOS already found open shaders (GlobalShaderCache)
         let oodlePackages = Self.hasOodlePackages(entry.titleID)
         let readByNSPiOS = !oodlePackages && ((try? fm.attributesOfItem(atPath: staticKeys.path)[.size] as? Int) ?? 0) > 0
         if entry.program.isExperimental, values["DM_OODLE_UE3"] == nil, values["DM_NVN_SHDUMP"] != nil, !readByNSPiOS {
             values["DM_OODLE_UE3"] = values["DM_NVN_SHDUMP"]
         }
-        // Unreal Engine 3 ohne Profil (Outlast, Outlast 2 …): wie jedes UE3-Profil in nxnative (Batman, Borderlands 3)
-        // die Texturen hochladen, die die CPU schreibt (Texture-Streaming) – sonst bleiben sie leer, ein leerer BC-Block
-        // ist schwarz und sieht aus wie fehlendes Licht / fehlende Schatten
-        // (auch Oodle-UE3 wie Outlast 2: deren Pakete liest erst die Shell, DM_OODLE_UE3 steht dann schon oben)
+        // Unreal Engine 3 without a profile (Outlast, Outlast 2 …): like every UE3 profile in nxnative (Batman, Borderlands 3)
+        // upload the textures the CPU writes (texture streaming); otherwise they stay empty, and an empty BC block
+        // is black and looks like missing light / missing shadows
+        // (also Oodle UE3 such as Outlast 2: only the shell reads its packages, DM_OODLE_UE3 is then already set above)
         let isUE3 = readByNSPiOS || values["DM_OODLE_UE3"] != nil
             || fm.fileExists(atPath: staticKeys.deletingLastPathComponent().appendingPathComponent("reading.txt").path)
         if entry.program.isExperimental, isUE3 {
             if values["DM_TEX_FLUSH_UPLOAD"] == nil { values["DM_TEX_FLUSH_UPLOAD"] = "1" }
             if values["DM_TEX_DIRTY_UPLOAD"] == nil { values["DM_TEX_DIRTY_UPLOAD"] = "1" }
         }
-        // Shader-Vorbereitung vor dem Spielstart: alle Kerne (die Shell nimmt sonst Kerne − 2, höchstens 6) –
-        // einmalig und mit Fortschrittsseite, die Wartezeit zählt mehr als die Wärme
+        // Shader preparation before the game starts: all cores (the shell otherwise takes cores − 2, at most 6);
+        // once and with a progress page, the waiting time matters more than the heat
         if values["DM_SHADER_PREP_THREADS"] == nil {
             values["DM_SHADER_PREP_THREADS"] = String(max(2, ProcessInfo.processInfo.activeProcessorCount))
         }
         var lines = values.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        // Shader-Aufnahme immer an: in der Aufnahme-Version für den Fertigbau, in der fertigen Version für Shader,
-        // die erst später im Spiel entstehen (Neubau übernimmt sie dann).
+        // Shader capture always on: in the capture version for the finished build, in the finished version for shaders
+        // that only appear later in the game (a rebuild then takes them in).
         if entry.program.needsCapture {
             try fm.createDirectory(at: docs.appendingPathComponent("vkcap"), withIntermediateDirectories: true)
             lines.append("DM_VK_CAPTURE=vkcap")
@@ -1018,7 +1018,7 @@ final class GameLibrary: ObservableObject {
         try text.write(to: docs.appendingPathComponent("env.txt"), atomically: true, encoding: .utf8)
     }
 
-    // MARK: - Aufnahme prüfen (beim Zurückkehren nach NSPiOS)
+    // MARK: - Check the capture (when returning to NSPiOS)
 
     func refresh() async {
         load()
@@ -1035,7 +1035,7 @@ final class GameLibrary: ObservableObject {
         for entry in games where entry.state == .needsCapture {
             let count = await capturedNames(entry, live: true).count
             if captured[entry.titleID] != count { captured[entry.titleID] = count }
-            // Aufnahme vollständig → automatisch fertig bauen
+            // Capture complete → finish the build automatically
             if entry.expectedShaders > 0, count >= Self.autoFinishThreshold(entry.expectedShaders),
                game(entry.titleID)?.state == .needsCapture, !buildActive,
                !autoFinishing.contains(entry.titleID), autoFinishFailed[entry.titleID] != count,
@@ -1043,30 +1043,30 @@ final class GameLibrary: ObservableObject {
                 autoFinishing.insert(entry.titleID)
                 await buildAndInstall(entry, final: true)
                 autoFinishing.remove(entry.titleID)
-                // Gescheitert: mit derselben Aufnahme nicht bei jedem Öffnen von NSPiOS noch einmal
+                // Failed: do not repeat it with the same capture every time NSPiOS opens
                 autoFinishFailed[entry.titleID] = game(entry.titleID)?.state == .needsCapture ? count : nil
             }
         }
     }
 
-    /// Ab hier wird automatisch fertig gebaut: 99 % – einzelne Shader entstehen erst später im Spiel und kommen
-    /// mit einem späteren Neubau dazu.
+    /// From here on the build is finished automatically: 99 %. A few shaders only appear later in the game and are
+    /// added by a later rebuild.
     nonisolated static func autoFinishThreshold(_ expected: Int) -> Int {
         max(1, Int((Double(expected) * 0.99).rounded(.down)))
     }
 
-    /// Neu aufgenommene Shader seit dem letzten Fertigbau (für „Shader aktualisieren“).
+    /// Newly captured shaders since the last finished build (for "Update shaders").
     func newShaders(_ entry: GameEntry) -> Int {
         guard entry.state == .ready, let built = entry.builtShaders else { return 0 }
-        return max(0, (captured[entry.titleID] ?? 0) - built)   // refresh() zählt; das Menü wird oft neu gezeichnet
+        return max(0, (captured[entry.titleID] ?? 0) - built)   // refresh() counts; the menu is redrawn often
     }
 
     func capturedCount(_ entry: GameEntry) -> Int {
         Self.captureNames(docs: documents(entry), titleID: entry.titleID, experimental: entry.program.isExperimental, live: true).count
     }
 
-    /// Aufgenommene Shader (Dateinamen): in NSPiOS gesichert und – mit `live` – im Documents-Ordner des Spiels.
-    /// Im Hintergrund gelesen, damit die Oberfläche nicht steht (Outlast: über 40.000 Dateinamen).
+    /// Captured shaders (file names): saved in NSPiOS and, with `live`, in the game's Documents folder.
+    /// Read in the background so that the interface does not freeze (Outlast: over 40,000 file names).
     private func capturedNames(_ entry: GameEntry, live: Bool) async -> Set<String> {
         let docs = documents(entry), tid = entry.titleID, experimental = entry.program.isExperimental
         return await Task.detached(priority: .userInitiated) {
@@ -1079,7 +1079,7 @@ final class GameLibrary: ObservableObject {
         let fm = FileManager.default
         let game = GameBuilder.gamesRoot.appendingPathComponent(titleID)
         var names = Set<String>()
-        for (folder, ext) in experimental ? [("vkcap", ".spv"), ("nvncap", ".ctl")] : [("vkcap", ".spv")] {   // nvncap: beim Spielen gespeicherte NVN-Shader
+        for (folder, ext) in experimental ? [("vkcap", ".spv"), ("nvncap", ".ctl")] : [("vkcap", ".spv")] {   // nvncap: NVN shaders saved while playing
             for dir in live ? [docs, game] : [game] {
                 for name in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent(folder).path)) ?? [] where name.hasSuffix(ext) {
                     names.insert(name)
@@ -1089,7 +1089,7 @@ final class GameLibrary: ObservableObject {
         return names
     }
 
-    // MARK: - Starten / Löschen
+    // MARK: - Starting / deleting
 
     func launch(_ entry: GameEntry, tv: Bool = false) {
         guard installedApp(entry) != nil else {
@@ -1115,7 +1115,7 @@ final class GameLibrary: ObservableObject {
     }
 
     func delete(_ entry: GameEntry, keepSaves: Bool) {
-        guard !activeBuilds.contains(entry.titleID) else {   // sonst legt der laufende Bau das Spiel wieder an
+        guard !activeBuilds.contains(entry.titleID) else {   // otherwise the running build creates the game again
             errorMessage = L("\(entry.name) is being built – cancel the build first.", "\(entry.name) wird gerade gebaut – brich zuerst den Bau ab.")
             return
         }
@@ -1131,7 +1131,7 @@ final class GameLibrary: ObservableObject {
         message = L("\(entry.name) removed", "\(entry.name) entfernt")
     }
 
-    /// Neu bauen: mit vorhandener Aufnahme direkt fertig, sonst Aufnahme-Lauf.
+    /// Rebuild: finished directly if there is a capture, otherwise a capture run.
     func rebuild(_ entry: GameEntry, recapture: Bool) async {
         var entry = entry
         if recapture {
@@ -1144,7 +1144,7 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    /// Update/andere Version: neue entpackte Dateien (z. B. mit eingespieltem Update) für dasselbe Spiel.
+    /// Update/other version: new unpacked files (e.g. with an update applied) for the same game.
     func update(_ entry: GameEntry, with program: GameProgram) async {
         var entry = entry
         entry.exefsPath = program.exefs.path
@@ -1154,7 +1154,7 @@ final class GameLibrary: ObservableObject {
         await buildAndInstall(entry, final: !entry.program.needsCapture || capturedCount(entry) > 0)
     }
 
-    /// Spiel ohne Profil, gebaut mit einer älteren eigenen Shell: „Shell aktualisieren“ (Neubau mit Caches, ohne neu zu entpacken).
+    /// Game without a profile built with an older shell of ours: "Update shell" (rebuild with caches, without unpacking again).
     func shellOutdated(_ entry: GameEntry) -> Bool {
         guard entry.state == .ready, entry.program.isExperimental, let own = GameBuilder.ownShell?.file else { return false }
         return entry.builtShell != own
@@ -1164,13 +1164,13 @@ final class GameLibrary: ObservableObject {
         games.filter { $0.packerTag != GameBuilder.shellTag }.map(\.titleID)
     }
 
-    /// Alle Programme in den entpackten Ordnern (für „Spiel hinzufügen“).
+    /// All programs in the unpacked folders (for "Add game").
     nonisolated static func availablePrograms(in extractedDir: URL, allVersions: Bool = false) -> [GameProgram] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: extractedDir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
         var seen = Set<String>()
         let all = folders.flatMap { GameBuilder.findPrograms(in: $0) }
         if allVersions { return all }
-        // je Spiel die neueste Version zuerst
+        // newest version of each game first
         return all.sorted { $0.version > $1.version }.filter { seen.insert($0.titleID).inserted }
     }
 }

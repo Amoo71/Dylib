@@ -1,4 +1,4 @@
-"""Pillow ist auf iOS nicht verfügbar; der Packer fängt den Fehler ab (Icon setzt NSPiOS)."""
+"""Pillow is not available on iOS; the packer catches the error (NSPiOS sets the icon)."""
 LANCZOS = 1
 
 

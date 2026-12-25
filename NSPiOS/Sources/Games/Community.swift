@@ -1,27 +1,27 @@
 import Foundation
 import SwiftUI
 
-/// Community-Kataloge pro Spiel, automatisch nach Titel-ID / Name:
-/// - Cheats: switch-cheats-db (HamletDuFromage, Spiegel der GBAtemp-Datenbank und der 60-FPS/Auflösungs-Cheats von
-///   ChanseyIsTheBest) – cheats/<Titel-ID>.json, je Build-ID des Programms.
-/// - Mods: GameBanana (Spiel per Name gesucht, Mod-Liste nach Downloads, ZIP-Dateien direkt installierbar).
+/// Community catalogues per game, found automatically by title ID / name:
+/// - Cheats: switch-cheats-db (HamletDuFromage, a mirror of the GBAtemp database and of the 60 fps/resolution cheats by
+///   ChanseyIsTheBest), cheats/<title ID>.json, per build ID of the program.
+/// - Mods: GameBanana (game searched by name, mod list by downloads, ZIP files can be installed directly).
 enum Community {
     static let cheatsURL = "https://raw.githubusercontent.com/HamletDuFromage/switch-cheats-db/master/cheats/"
     static let gameBananaAPI = "https://gamebanana.com/apiv11"
-    /// Name des Mods, in dem ausgewählte Community-Cheats landen
+    /// Name of the mod that selected community cheats go into
     static let cheatModName = "Community-Cheats"
 
     struct Cheat: Identifiable, Hashable {
         let name: String
         let code: String
         var id: String { name }
-        /// Name ohne Klammern, so wie ihn die Shell führt
+        /// Name without brackets, as the shell uses it
         var title: String { name.trimmingCharacters(in: CharacterSet(charactersIn: "[]{}")) }
-        /// stellt die Bildrate ein (60 fps, Standard 30 fps …)
+        /// sets the frame rate (60 fps, default 30 fps …)
         var isFrameRate: Bool { name.lowercased().contains("fps") }
-        /// schaltet das Spiel auf 60 fps
+        /// switches the game to 60 fps
         var is60FPS: Bool { name.range(of: #"(?<!\d)60\s*fps"#, options: [.regularExpression, .caseInsensitive]) != nil }
-        /// 60 fps, Auflösung, Grafik
+        /// 60 fps, resolution, graphics
         var isGraphics: Bool {
             let n = name.lowercased()
             return ["fps", "resolution", "res ", "gfx", "graphic", "dynamic res", "aa]", "anti-alias", "lod", "shadow"]
@@ -49,7 +49,7 @@ enum Community {
         let size: Int
         let url: URL
         var fileExtension: String { (name as NSString).pathExtension.lowercased() }
-        /// ZIP immer; RAR, 7z … über die libarchive des Systems
+        /// ZIP always; RAR, 7z … through the system's libarchive
         var isInstallable: Bool { fileExtension == "zip" || (Archive.canOpen(URL(fileURLWithPath: name)) && Archive.isAvailable) }
     }
 
@@ -68,7 +68,7 @@ enum Community {
 
     // MARK: - Build-ID
 
-    /// Build-ID des Hauptprogramms (NSO „main“, Bytes 0x40…0x47) wie in Cheat-Dateinamen: 16 Hex-Zeichen, groß.
+    /// Build ID of the main program (NSO "main", bytes 0x40…0x47) as in cheat file names: 16 hex characters, upper case.
     static func buildID(of game: GameEntry) -> String? {
         let candidates = [URL(fileURLWithPath: game.exefsPath), GameLibrary.savedExeFS(game.titleID)]
         for exefs in candidates {
@@ -81,7 +81,7 @@ enum Community {
         return nil
     }
 
-    // MARK: - Laden
+    // MARK: - Loading
 
     private static func json(_ url: URL) async throws -> Any {
         var request = URLRequest(url: url, timeoutInterval: 30)
@@ -92,7 +92,7 @@ enum Community {
         return try JSONSerialization.jsonObject(with: data)
     }
 
-    /// Alle Cheats eines Spiels, je Build-ID.
+    /// All cheats of a game, per build ID.
     static func cheats(titleID: String) async throws -> [String: [Cheat]] {
         guard let url = URL(string: cheatsURL + titleID.uppercased() + ".json"),
               let dict = try await json(url) as? [String: Any] else { return [:] }
@@ -105,7 +105,7 @@ enum Community {
         return result
     }
 
-    /// Das Switch-Spiel auf GameBanana zum Namen.
+    /// The Switch game on GameBanana for this name.
     static func gameBananaGame(named name: String) async throws -> GBGame? {
         var components = URLComponents(string: gameBananaAPI + "/Util/Search/Results")!
         components.queryItems = [URLQueryItem(name: "_sModelName", value: "Game"),
@@ -164,7 +164,7 @@ enum Community {
         }
     }
 
-    /// Lädt eine ZIP-Datei und importiert sie als Mod (Name = Mod-Name auf GameBanana).
+    /// Downloads a ZIP file and imports it as a mod (name = mod name on GameBanana).
     static func install(_ file: GBFile, modName: String, titleID: String) async throws -> [String] {
         guard file.isInstallable else { throw Failure.notZip(file.name) }
         var request = URLRequest(url: file.url, timeoutInterval: 120)
@@ -181,21 +181,21 @@ enum Community {
         return try ModStore.importMod(titleID, from: archive)
     }
 
-    // MARK: - Cheats als Mod
+    // MARK: - Cheats as a mod
 
     static func cheatFile(titleID: String, buildID: String) -> URL {
         ModStore.root(titleID).appendingPathComponent(cheatModName, isDirectory: true)
             .appendingPathComponent("cheats/\(buildID).txt")
     }
 
-    /// Namen der Cheats, die schon im Community-Cheat-Mod stehen.
+    /// Names of the cheats already in the community cheat mod.
     static func selectedCheats(titleID: String, buildID: String) -> Set<String> {
         guard let text = try? String(contentsOf: cheatFile(titleID: titleID, buildID: buildID), encoding: .utf8) else { return [] }
         return Set(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { $0.hasPrefix("[") && $0.hasSuffix("]") })
     }
 
-    /// Cheats einer Atmosphère-Datei: je „[Name]“-Zeile der Code bis zur nächsten.
+    /// Cheats of an Atmosphère file: the code from each "[name]" line up to the next one.
     static func parse(_ text: String) -> [Cheat] {
         var result: [Cheat] = []
         var name: String?, body: [String] = []
@@ -210,13 +210,13 @@ enum Community {
         return result
     }
 
-    /// Die Cheats, aus denen der 60-fps-Schalter wählt: die der Datenbank, ohne Internet die schon gespeicherten.
+    /// The cheats the 60 fps switch chooses from: those of the database, without internet those already saved.
     static func ownCheats(titleID: String, buildID: String) async -> [Cheat] {
         if let own = try? await cheats(titleID: titleID)[buildID], !own.isEmpty { return own }
         return parse((try? String(contentsOf: cheatFile(titleID: titleID, buildID: buildID), encoding: .utf8)) ?? "")
     }
 
-    /// Der 60-fps-Code dieser Spielversion (der kürzeste Name ist der ohne Zusätze wie „nur Zwischensequenzen“).
+    /// The 60 fps code of this game version (the shortest name is the one without additions such as "cutscenes only").
     static func fps60(in own: [Cheat]) -> Cheat? { own.filter(\.is60FPS).min { $0.name.count < $1.name.count } }
 
     static func fps60Enabled(titleID: String, buildID: String, own: [Cheat]) -> Bool {
@@ -224,7 +224,7 @@ enum Community {
         return selectedCheats(titleID: titleID, buildID: buildID).contains(cheat.name)
     }
 
-    /// 60 fps nur für dieses Spiel an/aus. Andere ausgewählte Cheats bleiben, andere Bildraten-Codes gehen dabei aus.
+    /// Turn 60 fps on/off for this game only. Other selected cheats stay, other frame rate codes are turned off.
     static func setFPS60(_ on: Bool, titleID: String, buildID: String, own: [Cheat]) throws {
         let selected = selectedCheats(titleID: titleID, buildID: buildID)
         var wanted = own.filter { selected.contains($0.name) && !$0.isFrameRate }
@@ -232,7 +232,7 @@ enum Community {
         try saveCheats(wanted, titleID: titleID, buildID: buildID)
     }
 
-    /// Schreibt die ausgewählten Cheats als <BuildID>.txt in den Mod „Community-Cheats“ (leer → Mod entfernt).
+    /// Writes the selected cheats as <BuildID>.txt into the mod "Community-Cheats" (empty → mod removed).
     static func saveCheats(_ cheats: [Cheat], titleID: String, buildID: String) throws {
         let fm = FileManager.default
         let file = cheatFile(titleID: titleID, buildID: buildID)
@@ -254,14 +254,14 @@ enum Community {
     }
 }
 
-// MARK: - Ansichten
+// MARK: - Views
 
-/// Abschnitt im Mods-Blatt: Community-Cheats und GameBanana-Mods für dieses Spiel, automatisch geladen.
+/// Section in the mods sheet: community cheats and GameBanana mods for this game, loaded automatically.
 struct CommunitySection: View {
     let game: GameEntry
-    /// Cheats: gelten beim nächsten Start
+    /// Cheats: take effect on the next start
     var cheatsChanged: () -> Void
-    /// Mods: brauchen einen Neubau
+    /// Mods: need a rebuild
     var modsChanged: () -> Void
     @State private var cheats: [String: [Community.Cheat]]?
     @State private var gbGame: Community.GBGame??

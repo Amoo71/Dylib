@@ -1,7 +1,7 @@
 import Foundation
 
-/// Zuletzt gespielt und Spielzeit. Das Spiel läuft in LiveContainer, NSPiOS ist dann zu: das Ende einer Runde verrät die
-/// letzte Änderung von log.txt (die Spiel-Shell schreibt dort laufend hinein, solange das Spiel läuft).
+/// Last played and play time. The game runs in LiveContainer while NSPiOS is closed: the last change of log.txt
+/// reveals the end of a session (the game shell keeps writing to it while the game is running).
 enum PlayTime {
     private static func startKey(_ tid: String) -> String { "playStart-\(tid)" }
     private static func totalKey(_ tid: String) -> String { "playTotal-\(tid)" }
@@ -11,7 +11,7 @@ enum PlayTime {
         return start > 0 ? Date(timeIntervalSinceReferenceDate: start) : nil
     }
 
-    /// Dauer der letzten Runde; 0, wenn sie sich nicht sicher bestimmen lässt (z. B. später direkt aus LiveContainer gestartet)
+    /// Length of the last session; 0 if it cannot be determined for certain (e.g. started later directly from LiveContainer)
     private static func session(_ tid: String, documents: URL?) -> TimeInterval {
         guard let start = lastPlayed(tid), let documents,
               let end = (try? FileManager.default.attributesOfItem(atPath: documents.appendingPathComponent("log.txt").path))?[.modificationDate] as? Date
@@ -24,7 +24,7 @@ enum PlayTime {
         UserDefaults.standard.double(forKey: totalKey(tid)) + session(tid, documents: documents)
     }
 
-    /// Direkt vor dem Start: die vorige Runde fest dazuzählen, die neue beginnt jetzt.
+    /// Right before the start: add the previous session for good, the new one begins now.
     static func begin(_ tid: String, documents: URL?) {
         let sum = total(tid, documents: documents)
         UserDefaults.standard.set(sum, forKey: totalKey(tid))
@@ -38,7 +38,7 @@ enum PlayTime {
 
     static var locale: Locale { Locale(identifier: L("en", "de")) }
 
-    /// „vor 2 Stunden · 3 Std. 20 Min.“; nil, wenn noch nie aus NSPiOS gestartet
+    /// "2 hours ago · 3 hr 20 min"; nil if never started from NSPiOS
     static func line(last: Date?, total: TimeInterval) -> String? {
         guard let last else { return nil }
         let formatter = RelativeDateTimeFormatter()

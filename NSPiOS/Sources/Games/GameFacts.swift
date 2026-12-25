@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Alles, was die Spielansichten über ein Spiel wissen müssen und was Dateizugriffe kostet – einmal im Hintergrund gelesen
-/// statt bei jedem Neuzeichnen.
+/// Everything the game views need to know about a game that costs file access, read once in the background
+/// instead of on every redraw.
 struct GameFacts: Equatable, Sendable {
     var dlc = 0
-    /// LiveContainer hat das Spiel schon signiert: Start aus NSPiOS geht
+    /// LiveContainer has already signed the game: starting from NSPiOS works
     var prepared = true
     var shellOutdated = false
     var newNxnative = false
@@ -44,7 +44,7 @@ struct GameFacts: Equatable, Sendable {
     }
 }
 
-/// Hinweise zu einem Spiel – in der Liste, in der offenen Hülle und als Zahl unter dem Karussell.
+/// Notes about a game: in the list, in the open case and as a number below the carousel.
 struct GameHint: Identifiable {
     let text: String
     let icon: String
@@ -69,7 +69,7 @@ struct GameHint: Identifiable {
             hints.append(GameHint(text: L("New nxnative \(GameBuilder.shellTag) – hold › Rebuild", "Neues nxnative \(GameBuilder.shellTag) – halten › Neu bauen"),
                                   icon: "arrow.up.circle", color: Theme.accent))
         }
-        if game.state == .ready, game.lastError != nil {   // letzter Neubau gescheitert, die installierte Version läuft weiter
+        if game.state == .ready, game.lastError != nil {   // last rebuild failed, the installed version still works
             hints.append(GameHint(text: L("Last rebuild failed – this is the previous build (see Logs)", "Letzter Neubau gescheitert – es läuft der vorige Stand (siehe Logs)"),
                                   icon: "exclamationmark.triangle", color: .orange))
         }
@@ -103,7 +103,7 @@ struct GameHintList: View {
     var body: some View {
         ForEach(hints) { hint in
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: hint.icon).frame(width: 18)   // gleiche Breite: alle Texte beginnen bündig
+                Image(systemName: hint.icon).frame(width: 18)   // same width: all texts start aligned
                 Text(hint.text)
             }
                 .font(.caption2)
@@ -113,12 +113,12 @@ struct GameHintList: View {
     }
 }
 
-/// Zustand eines Spiels: Baufortschritt, Shader-Aufnahme, bereit, Fehler.
+/// State of a game: build progress, shader capture, ready, error.
 struct GameStatusView: View {
     let game: GameEntry
     let captured: Int
     let progress: String?
-    /// Vor dem ersten Start in LiveContainer nicht „Bereit“ zeigen (dafür gibt es den Hinweis)
+    /// Do not show "Ready" before the first start in LiveContainer (the note is for that)
     var prepared = true
     var errorLines = 2
 
@@ -158,7 +158,7 @@ struct GameStatusView: View {
 }
 
 extension GameEntry {
-    /// „v65536 · 2 DLC“ oder leer
+    /// "v65536 · 2 DLC" or empty
     func versionLine(dlc: Int) -> String {
         [(version ?? 0) > 0 ? "v\(version ?? 0)" : nil, dlc > 0 ? "\(dlc) DLC" : nil].compactMap { $0 }.joined(separator: " · ")
     }

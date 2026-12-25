@@ -1,4 +1,4 @@
-"""Zugriff auf die nativen Bibliotheken in NSPiOSNative.framework (SPIRV-Cross, lz4, capstone)."""
+"""Access to the native libraries in NSPiOSNative.framework (SPIRV-Cross, lz4, capstone)."""
 import ctypes, os, tempfile, threading
 
 _lib = ctypes.CDLL(os.environ['NSPIOS_NATIVE_LIB'])
@@ -10,13 +10,13 @@ REVISION = 'vulkan-sdk-1.4.357.0 (NSPiOS, in-process)'
 
 
 def spirv_cross(args):
-    """Führt die spirv-cross-CLI im Prozess aus. Gibt (Rückgabewert, Ausgabe) zurück.
+    """Runs the spirv-cross CLI inside the process. Returns (return value, output).
 
-    Ohne --output wird in eine Temp-Datei geschrieben und deren Inhalt als „stdout“ geliefert,
-    damit parallele Aufrufe sich nicht die Standardausgabe teilen.
+    Without --output it writes to a temp file and returns its content as 'stdout',
+    so that parallel calls do not share the standard output.
     """
     args = [str(a) for a in args]
-    if '--revision' in args or list(args) == ['--version']:   # Werkzeug-Fingerabdruck des Packers
+    if '--revision' in args or list(args) == ['--version']:   # the packer's tool fingerprint
         return 0, REVISION + '\n'
     tmp = None
     if '--output' not in args:
@@ -47,7 +47,7 @@ def spirv_to_msl(spirv: bytes, extra=()):
         return out
 
 
-# --- nxnatives Shader-Übersetzer (dmsh_xlate, NativeAOT) -------------------------------------------------------------
+# --- nxnative's shader translator (dmsh_xlate, NativeAOT) -------------------------------------------------------------
 
 _xlate = None
 _xlate_lock = threading.Lock()
@@ -59,10 +59,10 @@ def xlate_available():
 
 
 def dmsh_xlate(args):
-    """Führt dmsh_xlate im Prozess aus (wie die CLI). Gibt (Rückgabewert, stdout, stderr) zurück.
+    """Runs dmsh_xlate inside the process (like the CLI). Returns (return value, stdout, stderr).
 
-    Neue Builds: jeder Aufruf schreibt in eigene Temp-Dateien (nspios_dmsh_xlate_run) – Aufrufe laufen parallel.
-    Ältere Bibliothek (oder NSPIOS_XLATE_SERIAL=1): Deskriptoren 1/2 umleiten, seriell.
+    New builds: every call writes to temp files of its own (nspios_dmsh_xlate_run), so calls run in parallel.
+    Older library (or NSPIOS_XLATE_SERIAL=1): redirect descriptors 1/2, one at a time.
     """
     global _xlate
     if not xlate_available():
@@ -75,8 +75,8 @@ def dmsh_xlate(args):
     arr = (ctypes.c_char_p * max(len(argv), 1))(*argv)
     run_to = getattr(_xlate, 'nspios_dmsh_xlate_run', None)
     if run_to is not None and os.environ.get('NSPIOS_XLATE_SERIAL') != '1':
-        # Eigene Ausgabe-Deskriptoren pro Aufruf: mehrere Übersetzungen laufen gleichzeitig (ctypes gibt die GIL frei),
-        # so nutzt dmsh_build.py seine J Threads wirklich
+        # Output descriptors of its own per call: several translations run at the same time (ctypes releases the GIL),
+        # so dmsh_build.py really uses its J threads
         run_to.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.c_int, ctypes.c_int]
         run_to.restype = ctypes.c_int
         with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
@@ -112,8 +112,8 @@ def dmsh_xlate(args):
               err = f.read()
           os.remove(out_path)
           os.remove(err_path)
-    # Falls .NET doch über NSLog schreibt ("2026-01-01 12:00:00.000 NSPiOS[1:2] text"): Präfix entfernen, und
-    # Ausgaben ohne [RED] als stdout werten (dort erwartet der Packer z. B. die Quell-Prüfsumme).
+    # In case .NET writes through NSLog after all ("2026-01-01 12:00:00.000 NSPiOS[1:2] text"): remove the prefix, and
+    # count output without [RED] as stdout (where the packer expects e.g. the source checksum).
     import re
     nslog = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ \S+\[\d+:\d+\] ')
     if any(nslog.match(l) for l in err.splitlines()):

@@ -9,7 +9,7 @@ static int fail(PyStatus status, char *err, size_t errlen) {
         snprintf(err, errlen, "%s%s%s",
                  status.func ? status.func : "",
                  status.func ? ": " : "",
-                 status.err_msg ? status.err_msg : "Python-Fehler");
+                 status.err_msg ? status.err_msg : "Python error");
     }
     return -1;
 }
@@ -37,7 +37,7 @@ int nspios_py_init(const char *home, const char *const *paths, int count, char *
         wchar_t *path = Py_DecodeLocale(paths[i], NULL);
         if (!path) {
             PyConfig_Clear(&config);
-            if (err && errlen) snprintf(err, errlen, "Pfad nicht lesbar: %s", paths[i]);
+            if (err && errlen) snprintf(err, errlen, "path not readable: %s", paths[i]);
             return -1;
         }
         status = PyWideStringList_Append(&config.module_search_paths, path);
@@ -49,7 +49,7 @@ int nspios_py_init(const char *home, const char *const *paths, int count, char *
     PyConfig_Clear(&config);
     if (PyStatus_Exception(status)) return fail(status, err, errlen);
 
-    // GIL freigeben – jeder Aufruf holt ihn sich über PyGILState_Ensure.
+    // Release the GIL; every call takes it through PyGILState_Ensure.
     PyEval_SaveThread();
     g_ready = 1;
     return 0;
@@ -62,7 +62,7 @@ int nspios_py_run(const char *code, char *err, size_t errlen) {
     }
     PyGILState_STATE state = PyGILState_Ensure();
     int rc = 0;
-    PyObject *main = PyImport_AddModule("__main__");   // geliehene Referenz
+    PyObject *main = PyImport_AddModule("__main__");   // borrowed reference
     PyObject *globals = main ? PyModule_GetDict(main) : NULL;
     PyObject *result = globals ? PyRun_String(code, Py_file_input, globals, globals) : NULL;
     if (result) {
@@ -73,7 +73,7 @@ int nspios_py_run(const char *code, char *err, size_t errlen) {
             err[0] = 0;
             PyObject *exc = PyErr_GetRaisedException();
             if (exc) {
-                // Traceback als Text: "".join(traceback.format_exception(exc))
+                // Traceback as text: "".join(traceback.format_exception(exc))
                 PyObject *tb = PyImport_ImportModule("traceback");
                 PyObject *lines = tb ? PyObject_CallMethod(tb, "format_exception", "O", exc) : NULL;
                 PyObject *empty = PyUnicode_FromString("");

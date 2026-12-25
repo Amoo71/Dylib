@@ -1,8 +1,8 @@
-"""multiprocessing mit Threads: iOS startet keine Zusatzprozesse und hat kein _multiprocessing.
+"""multiprocessing with threads: iOS starts no extra processes and has no _multiprocessing.
 
-install() ersetzt get_context(), die Funktionen auf Modulebene (Pool, Lock, Queue, Process, Manager, Value …) und
-multiprocessing.pool.Pool. Alles läuft im selben Prozess; das, was der Packer davon nutzt (Pools mit Initializer,
-Sperren, Zähler, Warteschlangen), verhält sich dabei gleich.
+install() replaces get_context(), the module-level functions (Pool, Lock, Queue, Process, Manager, Value …) and
+multiprocessing.pool.Pool. Everything runs in the same process; what the packer uses of it (pools with an initializer,
+locks, counters, queues) behaves the same.
 """
 import os, queue, threading, itertools
 
@@ -34,7 +34,7 @@ class Process(threading.Thread):
     def sentinel(self):
         return self._ident
 
-    def terminate(self):        # Threads lassen sich nicht abbrechen: wie ein Prozess, der das Signal ignoriert
+    def terminate(self):        # threads cannot be cancelled: like a process that ignores the signal
         pass
 
     kill = terminate
@@ -67,7 +67,7 @@ class SimpleQueue(queue.SimpleQueue):
 
 
 class _Synchronized:
-    """Value/Array mit get_lock(), wie sharedctypes.Synchronized."""
+    """Value/Array with get_lock(), like sharedctypes.Synchronized."""
     def __init__(self, value, lock=True):
         self._value = value
         self._lock = lock if hasattr(lock, 'acquire') else threading.RLock()
@@ -121,7 +121,7 @@ class Array(_Synchronized):
     def __iter__(self):
         return iter(self._value)
 
-    def __getattr__(self, name):        # .value / .raw bei char-Arrays
+    def __getattr__(self, name):        # .value / .raw for char arrays
         if name in ('value', 'raw'):
             v = self._value
             return bytes(v) if v and isinstance(v[0], int) else v
@@ -170,7 +170,7 @@ class _Namespace:
 
 
 class Manager:
-    """SyncManager-Ersatz: gibt gewöhnliche, threadsichere Objekte desselben Prozesses aus."""
+    """SyncManager replacement: hands out ordinary, thread-safe objects of the same process."""
     def __init__(self, *a, **k):
         pass
 
@@ -212,7 +212,7 @@ def _ns(k):
 
 
 class ThreadContext:
-    """Was get_context() liefert – egal ob 'fork', 'spawn' oder 'forkserver' verlangt wird."""
+    """What get_context() returns, whether 'fork', 'spawn' or 'forkserver' is requested."""
     _name = 'fork'
 
     def __init__(self, pool_cls):

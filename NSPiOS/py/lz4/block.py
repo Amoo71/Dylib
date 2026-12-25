@@ -1,4 +1,4 @@
-"""lz4.block-kompatible Funktionen (decompress/compress) über die native lz4-Bibliothek."""
+"""Functions compatible with lz4.block (decompress/compress) on top of the native lz4 library."""
 import ctypes, os, struct
 
 _lib = ctypes.CDLL(os.environ['NSPIOS_NATIVE_LIB'])

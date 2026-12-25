@@ -1,23 +1,23 @@
 import Foundation
 
-/// Doppelte Pakete und entpackte Ordner („Spiel.nsp“ und „Spiel 2.nsp“) sowie alte Shader-Bibliotheken finden und löschen.
-/// Doppelt heißt: Byte für Byte gleich. Ein Exemplar bleibt immer.
+/// Finds and deletes duplicate packages and unpacked folders ("Game.nsp" and "Game 2.nsp") and old shader libraries.
+/// Duplicate means: identical byte for byte. One copy always stays.
 enum Duplicates {
     private static var fm: FileManager { .default }
 
-    /// Löscht in `dir` jeden Eintrag, der einem anderen genau gleicht. `inUse`: Namen, die ein Spiel benutzt – die bleiben.
+    /// Deletes every entry in `dir` that exactly equals another one. `inUse`: names a game uses; those stay.
     static func remove(in dir: URL, inUse: Set<String> = []) -> (count: Int, freed: Int64) {
         var groups: [String: [(url: URL, files: [String: Int64])]] = [:]
         for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where !name.hasPrefix(".") && !name.hasSuffix(".part") {
             let url = dir.appendingPathComponent(name)
             guard let files = tree(url), files.values.contains(where: { $0 > 0 }) else { continue }
-            // Nur wer dieselben Dateien mit denselben Größen hat, wird überhaupt gelesen
+            // Only entries with the same files of the same sizes are read at all
             groups[files.map { "\($0.key):\($0.value)" }.sorted().joined(separator: "\n"), default: []].append((url, files))
         }
         var count = 0
         var freed: Int64 = 0
         for group in groups.values where group.count > 1 {
-            // Benutzte zuerst, dann der kürzere Name („Spiel“ vor „Spiel 2“)
+            // Used ones first, then the shorter name ("Game" before "Game 2")
             let sorted = group.sorted {
                 let a = $0.url.lastPathComponent, b = $1.url.lastPathComponent
                 if inUse.contains(a) != inUse.contains(b) { return inUse.contains(a) }
@@ -37,7 +37,7 @@ enum Duplicates {
         return (count, freed)
     }
 
-    /// Alle Dateien (Pfad im Ordner → Größe; bei einer einzelnen Datei ist der Pfad leer). nil: Verweise oder nicht lesbar.
+    /// All files (path in the folder → size; for a single file the path is empty). nil: links or not readable.
     private static func tree(_ url: URL) -> [String: Int64]? {
         guard let kind = attributes(url) else { return nil }
         if kind.type == .typeRegular { return ["": kind.size] }
@@ -61,7 +61,7 @@ enum Duplicates {
         }
     }
 
-    /// Inhalt vergleichen; ein Lesefehler zählt als „verschieden“.
+    /// Compare contents; a read error counts as "different".
     static func sameFile(_ a: URL, _ b: URL) -> Bool {
         guard let first = try? FileHandle(forReadingFrom: a), let second = try? FileHandle(forReadingFrom: b) else { return false }
         defer { try? first.close(); try? second.close() }
@@ -70,17 +70,17 @@ enum Duplicates {
                 do {
                     let x = try first.read(upToCount: 4 << 20) ?? Data(), y = try second.read(upToCount: 4 << 20) ?? Data()
                     if x != y { return false }
-                    return x.isEmpty ? true : nil   // beide zu Ende
+                    return x.isEmpty ? true : nil   // both at the end
                 } catch { return false }
             }
             if let equal { return equal }
         }
     }
 
-    // MARK: Shader
+    // MARK: Shaders
 
-    /// Fertige Shader-Bibliotheken (`cache/<ID>/<Schlüssel>.img`, je mehrere hundert MB): die benutzte bleibt, ältere Stände gehen.
-    /// Benutzt = dieselbe Datei wie die im Arbeitsordner oder im installierten Spiel, sonst die neueste.
+    /// Finished shader libraries (`cache/<ID>/<key>.img`, several hundred MB each): the one in use stays, older ones go.
+    /// In use = the same file as the one in the work folder or in the installed game, otherwise the newest.
     static func removeOldLibraries(in dir: URL, used: [URL]) -> Int64 {
         let images = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "img" }
         guard images.count > 1 else { return 0 }
@@ -95,7 +95,7 @@ enum Duplicates {
         return freed
     }
 
-    /// Übersetzungs-Cache je Shader (`cas-<Kette>.db`): nur der neueste Stand. Ein Bau übernimmt aus den älteren, was er braucht.
+    /// Translation cache per shader (`cas-<chain>.db`): only the newest state. A build takes what it needs from the older ones.
     static func removeOldGenerations(in cache: URL) -> Int64 {
         let names = (try? fm.contentsOfDirectory(atPath: cache.path)) ?? []
         let stores = names.filter { $0.hasPrefix("cas") && $0.hasSuffix(".db") }.map { cache.appendingPathComponent($0) }
@@ -107,7 +107,7 @@ enum Duplicates {
         return freed
     }
 
-    /// SQLite schreibt zuerst ins Protokoll daneben (-wal)
+    /// SQLite first writes to the log next to it (-wal)
     private static func written(_ store: URL) -> Date { max(modified(store), modified(URL(fileURLWithPath: store.path + "-wal"))) }
 
     private static func removeFile(_ url: URL) -> Int64 {

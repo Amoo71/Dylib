@@ -12,15 +12,15 @@ enum EngineError: LocalizedError {
     }
 }
 
-/// Eingebetteter Python-Interpreter (CPython für iOS) für die On-Device-Werkzeuge.
-/// Alle Aufrufe laufen nacheinander auf einer eigenen Queue.
+/// Embedded Python interpreter (CPython for iOS) for the on-device tools.
+/// All calls run one after another on a queue of their own.
 final class PythonEngine: @unchecked Sendable {
     static let shared = PythonEngine()
 
     private let queue = DispatchQueue(label: "app.nspios.nspios.python", qos: .userInitiated)
     private var started = false
 
-    /// Pfad der nativen Bibliothek (capstone, SPIRV-Cross, lz4).
+    /// Path of the native library (capstone, SPIRV-Cross, lz4).
     static var nativeLibraryPath: String? {
         guard let frameworks = Bundle.main.privateFrameworksURL else { return nil }
         let path = frameworks.appendingPathComponent("NSPiOSNative.framework/NSPiOSNative").path
@@ -40,7 +40,7 @@ final class PythonEngine: @unchecked Sendable {
             throw EngineError.unavailable("NSPiOSNative.framework")
         }
         setenv("NSPIOS_NATIVE_LIB", native, 1)
-        // nxnatives Shader-Übersetzer (NativeAOT) für NVN-Spiele
+        // nxnative's shader translator (NativeAOT) for NVN games
         if let frameworks = Bundle.main.privateFrameworksURL {
             let xlate = frameworks.appendingPathComponent("NSPiOSXlate.framework/NSPiOSXlate").path
             if FileManager.default.fileExists(atPath: xlate) { setenv("NSPIOS_XLATE_LIB", xlate, 1) }
@@ -67,7 +67,7 @@ final class PythonEngine: @unchecked Sendable {
         started = true
     }
 
-    /// Ruft `module.function(args)` auf und liefert das (JSON-fähige) Ergebnis.
+    /// Calls `module.function(args)` and returns the (JSON-capable) result.
     func call(_ module: String, _ function: String, args: [String: Any] = [:]) async throws -> Any {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -95,7 +95,7 @@ final class PythonEngine: @unchecked Sendable {
             return String(decoding: data, as: UTF8.self)
         }
 
-        // Fängt auch SystemExit (sys.exit in Werkzeugen), damit nie der ganze Prozess endet.
+        // Also catches SystemExit (sys.exit in tools) so that the whole process never ends.
         let code = """
         import json as _j, traceback as _t, importlib as _il
         try:
@@ -124,7 +124,7 @@ final class PythonEngine: @unchecked Sendable {
         throw EngineError.python(message + (trace.isEmpty ? "" : "\n\n" + trace.suffix(1500)))
     }
 
-    /// Selbsttest: Python, capstone, lz4, SPIRV-Cross.
+    /// Self-test: Python, capstone, lz4, SPIRV-Cross.
     func selfTest() async throws -> [String: String] {
         let result = try await call("nspios_engine.selftest", "run")
         return (result as? [String: Any] ?? [:]).mapValues { "\($0)" }

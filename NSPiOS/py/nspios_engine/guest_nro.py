@@ -1,12 +1,12 @@
-"""Guest.framework mit NRO-Modulen (nn::ro, zur Laufzeit geladen – z. B. Outlasts PhysX-Module).
+"""Guest.framework with NRO modules (nn::ro, loaded at run time, e.g. Outlast's PhysX modules).
 
-Upstreams guest_dylib.py (dm/tools) schreibt nur die festen Module (main, subsdk*, sdk). Der Lader der Shell
-(loader.c "NRO modules", nro_pieces) sucht NROs aber im Spielbild in denselben gepackten Abschnitten, die gen_embed.py
-für eingebettete Spiele schreibt:
-  __TEXT,__dm_nro_x0 / __DM_NRO_W,__img / __TEXT,__dm_nro_x1   die Stücke aller NROs hintereinander, je 16K ausgerichtet
-  __DATA,__dm_nro_tab                                         je NRO 32 Byte Name, dann (Offset, Länge) von x0, W, x1 (u64)
-Dieses Modul baut die Bibliothek wie guest_dylib.build und hängt diese Abschnitte an. Ohne NRO-Zeilen in nro.tsv ist
-die Ausgabe bis auf das Byte die von guest_dylib.build.
+Upstream's guest_dylib.py (dm/tools) only writes the fixed modules (main, subsdk*, sdk). The shell's loader
+(loader.c "NRO modules", nro_pieces) however looks for NROs in the game image in the same packed sections that
+gen_embed.py writes for embedded games:
+  __TEXT,__dm_nro_x0 / __DM_NRO_W,__img / __TEXT,__dm_nro_x1   the pieces of all NROs one after another, 16K aligned each
+  __DATA,__dm_nro_tab                                         per NRO 32 bytes name, then (offset, length) of x0, W, x1 (u64)
+This module builds the library like guest_dylib.build and appends these sections. Without NRO lines in nro.tsv the
+output is identical to that of guest_dylib.build down to the byte.
 """
 import hashlib, os, struct
 
@@ -42,7 +42,7 @@ def adhoc_sig(data, text_size, ident=b'Guest'):
 
 
 def nro_names(out):
-    """Die NRO-Module aus <out>/nro.tsv (ohne 'refused'-Zeilen der Online-SDKs), in Tabellenreihenfolge."""
+    """The NRO modules from <out>/nro.tsv (without the 'refused' lines of the online SDKs), in table order."""
     tab = os.path.join(out, 'nro.tsv')
     if not os.path.isfile(tab): return []
     with open(tab, encoding='utf-8', errors='replace') as f:
@@ -50,7 +50,7 @@ def nro_names(out):
 
 
 def pieces(out, n):
-    """Die Stücke (x0, W, x1) eines umgeschriebenen Moduls als Bytes, jedes auf 16K aufgefüllt."""
+    """The pieces (x0, W, x1) of a rewritten module as bytes, each padded to 16K."""
     hdr = dict(l[2:].split() for l in open(os.path.join(out, n + '.fixups.tsv')) if l.startswith('# '))
     te, po = int(hdr['TEXT_END'], 16), int(hdr['PATCH_OFF'], 16)
     img = open(os.path.join(out, n + '.patched.bin'), 'rb').read(); sz = len(img); a, end = r16(te), r16(sz)

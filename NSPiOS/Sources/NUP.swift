@@ -1,11 +1,11 @@
 import Foundation
 
-/// NUP-Container (.nup, SPEC v1): Basisspiel, Updates und DLC in einer Datei, unverschlüsselt (keine prod.keys nötig).
-/// Entpackt wird mit upstreams Reader (py/nspios_engine/nup.py → pack_nup.py).
+/// NUP container (.nup, SPEC v1): base game, updates and DLC in one file, unencrypted (no prod.keys needed).
+/// Unpacked with upstream's reader (py/nspios_engine/nup.py → pack_nup.py).
 enum NUP {
     static func isNUP(_ url: URL) -> Bool { url.pathExtension.lowercased() == "nup" }
 
-    /// Beginnt mit "NUP" (Superblock)?
+    /// Does it start with "NUP" (superblock)?
     static func hasMagic(_ url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }

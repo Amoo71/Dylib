@@ -1,18 +1,18 @@
 import SwiftUI
 import UIKit
 
-/// Bilder eines Spiels: Titelbild aus den Spieldateien und daraus gezeichnet Hülle (Vorderseite, Rücken) und Spielkarte.
+/// Pictures of a game: title picture from the game files, and case (front, spine) and cartridge drawn from it.
 struct GameArt: @unchecked Sendable {
     let icon: UIImage?
     let front: UIImage
     let spine: UIImage
     let card: UIImage
-    /// Leitfarbe des Titelbilds für das Licht hinter der Hülle
+    /// Main colour of the title picture for the light behind the case
     let tint: Color
 }
 
-/// Lädt und zeichnet die Bilder einmal im Hintergrund. Die Ansichten zeigen danach nur noch fertige Bitmaps –
-/// früher las jede Karte ihr Titelbild bei jedem Neuzeichnen von der Festplatte.
+/// Loads and draws the pictures once in the background. The views then only show finished bitmaps;
+/// before, every card read its title picture from storage on every redraw.
 @MainActor
 final class ArtStore: ObservableObject {
     static let shared = ArtStore()
@@ -44,15 +44,15 @@ final class ArtStore: ObservableObject {
 }
 
 enum CoverArt {
-    /// Maße der Hülle: Breite : Höhe : Tiefe wie eine echte Spielhülle (105 × 170 × 11 mm)
+    /// Dimensions of the case: width : height : depth like a real game case (105 × 170 × 11 mm)
     static let aspect: CGFloat = 170.0 / 105.0
     static let depth: CGFloat = 0.115
     static let cardAspect: CGFloat = 1.46
     private static let red = UIColor(red: 0.86, green: 0.10, blue: 0.13, alpha: 1)
 
-    // MARK: Titelbild finden
+    // MARK: Finding the title picture
 
-    /// Titelbild-Dateien in einem entpackten Ordner (control/icon_<Sprache>.dat = JPEG), Englisch zuerst.
+    /// Title picture files in an unpacked folder (control/icon_<language>.dat = JPEG), English first.
     static func icons(in folder: URL) -> [URL] {
         let fm = FileManager.default
         let controls = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.lowercased().hasPrefix("control") }.sorted()
@@ -71,14 +71,14 @@ enum CoverArt {
         return "2" + name
     }
 
-    /// Bild lesen; nil, wenn die Datei fehlt oder kaputt ist (die Endung .dat sagt nichts über das Format).
+    /// Read a picture; nil if the file is missing or broken (the extension .dat says nothing about the format).
     static func image(_ url: URL) -> UIImage? {
         guard let data = try? Data(contentsOf: url), !data.isEmpty, let image = UIImage(data: data), image.size.width > 1 else { return nil }
         return image
     }
 
-    /// Titelbild eines Spiels. Früher gab es nur icon.jpg, und das entstand erst beim Installieren: während des Baus, nach
-    /// einem gescheiterten Bau oder wenn die erste Bilddatei unlesbar war, blieb das Cover leer.
+    /// Title picture of a game. There used to be only icon.jpg, which was created when installing: during the build, after
+    /// a failed build or if the first picture file was unreadable, the cover stayed empty.
     static func locate(_ game: GameEntry) -> (url: URL, image: UIImage)? {
         let own = URL(fileURLWithPath: game.exefsPath).deletingLastPathComponent()
         let saved = GameLibrary.iconURL(game.titleID)
@@ -87,23 +87,23 @@ enum CoverArt {
             return nil
         }
         if let hit = first(icons(in: own)) ?? first([saved]) { return hit }
-        // irgendein anderer entpackter Ordner desselben Spiels (Basis oder Update)
+        // any other unpacked folder of the same game (base or update)
         for program in GameLibrary.availablePrograms(in: GameLibrary.extractedDir, allVersions: true) where program.titleID == game.titleID {
             if let hit = first(icons(in: program.exefs.deletingLastPathComponent())) { return hit }
         }
-        // zuletzt das kleine Symbol der installierten App
+        // last resort: the small icon of the installed app
         if let app = LiveContainer.applicationsDir?.appendingPathComponent(game.bundleName, isDirectory: true) {
             return first([app.appendingPathComponent("AppIcon60x60@3x.png"), app.appendingPathComponent("AppIcon60x60@2x.png")])
         }
         return nil
     }
 
-    /// Eigenes Cover (halten › Eigenes Cover): in den Spieldateien steckt nur das quadratische Titelbild, kein Hüllen-Cover.
+    /// Custom cover (hold › Custom cover): the game files only contain the square title picture, not a case cover.
     static func coverURL(_ tid: String) -> URL {
         GameBuilder.gamesRoot.appendingPathComponent(tid).appendingPathComponent("cover.jpg")
     }
 
-    /// Gewähltes Bild als Cover speichern (verkleinert); nil = wieder das Titelbild des Spiels.
+    /// Save the chosen picture as the cover (scaled down); nil = back to the game's title picture.
     static func saveCover(_ data: Data?, for tid: String) -> Bool {
         let url = coverURL(tid)
         guard let data else { try? FileManager.default.removeItem(at: url); return true }
@@ -115,7 +115,7 @@ enum CoverArt {
         return (try? jpeg.write(to: url, options: .atomic)) != nil
     }
 
-    /// Alle Bilder eines Spiels; nil, wenn sich seit `unless` nichts geändert hat.
+    /// All pictures of a game; nil if nothing has changed since `unless`.
     static func render(_ game: GameEntry, unless old: String?) -> (String, GameArt)? {
         let found = locate(game)
         let attributes = found.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.url.path) }
@@ -123,7 +123,7 @@ enum CoverArt {
         let ownDate = (try? FileManager.default.attributesOfItem(atPath: coverURL(game.titleID).path))?[.modificationDate]
         let stamp = "\(ownDate ?? 0)|\(game.name)|\(found?.url.path ?? "-")|\(attributes?[.size] ?? 0)|\(attributes?[.modificationDate] ?? 0)"
         guard stamp != old else { return nil }
-        // Für später sichern: der entpackte Ordner wird nach dem Bau oft gelöscht
+        // Keep it for later: the unpacked folder is often deleted after the build
         let saved = GameLibrary.iconURL(game.titleID)
         if let found, found.url != saved, found.url.pathExtension != "png", image(saved) == nil {
             try? FileManager.default.createDirectory(at: saved.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -134,7 +134,7 @@ enum CoverArt {
         return (stamp, GameArt(icon: icon, front: front(icon, cover: own, title: game.name), spine: spine(title: game.name), card: card(icon, title: game.name), tint: tint(own ?? icon)))
     }
 
-    /// Leitfarbe: Mittel aus 12 × 12 Bildpunkten, kräftige Farben zählen mehr als graue, schwarze und weiße.
+    /// Main colour: average of 12 × 12 pixels, strong colours count more than grey, black and white.
     static func tint(_ image: UIImage?) -> Color {
         let n = 12
         var pixels = [UInt8](repeating: 0, count: n * n * 4)
@@ -154,11 +154,11 @@ enum CoverArt {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0
         UIColor(red: sum.r / weight, green: sum.g / weight, blue: sum.b / weight, alpha: 1)
             .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
-        // fast graue Titelbilder bleiben grau, alle anderen leuchten
+        // almost grey title pictures stay grey, all others glow
         return Color(hue: hue, saturation: saturation < 0.12 ? saturation : max(saturation, 0.55), brightness: max(brightness, 0.70))
     }
 
-    // MARK: Zeichnen
+    // MARK: Drawing
 
     private static func canvas(_ size: CGSize, opaque: Bool = false, _ draw: (CGContext, CGRect) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
@@ -179,7 +179,7 @@ enum CoverArt {
         return CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
     }
 
-    /// Weichgezeichneter Hintergrund aus dem Titelbild: klein rechnen und wieder groß ziehen (billig, ohne Core Image).
+    /// Blurred background from the title picture: scale it down and stretch it again (cheap, without Core Image).
     private static func soft(_ image: UIImage) -> UIImage {
         let tiny = canvas(CGSize(width: 7, height: 7), opaque: true) { ctx, r in ctx.interpolationQuality = .high; image.draw(in: r) }
         return canvas(CGSize(width: 56, height: 56), opaque: true) { ctx, r in ctx.interpolationQuality = .high; tiny.draw(in: r.insetBy(dx: -5, dy: -5)) }
@@ -190,9 +190,9 @@ enum CoverArt {
             .withTintColor(color, renderingMode: .alwaysOriginal)
     }
 
-    /// Das NSPiOS-Zeichen auf Hüllen und Karten: ein quer liegendes Handy
+    /// The NSPiOS mark on cases and cartridges: a phone lying on its side
     private static func logo(_ size: CGFloat, _ color: UIColor) -> UIImage? {
-        // Selbst gezeichnet: Apples Symbol sieht so klein eher nach Batterie aus
+        // Drawn by hand: at this size Apple's symbol looks more like a battery
         let box = CGSize(width: size * 1.9, height: size * 0.98)
         return canvas(box) { _, bounds in
             let line = size * 0.12
@@ -201,7 +201,7 @@ enum CoverArt {
             body.lineWidth = line
             body.stroke()
             color.setFill()
-            // Kamera-Insel links, Play-Dreieck in der Mitte
+            // Camera island on the left, play triangle in the middle
             let island = CGRect(x: line + size * 0.09, y: bounds.midY - size * 0.15, width: size * 0.10, height: size * 0.30)
             UIBezierPath(roundedRect: island, cornerRadius: island.width / 2).fill()
             let play = UIBezierPath()
@@ -225,7 +225,7 @@ enum CoverArt {
             s.shadowOffset = CGSize(width: 0, height: 2)
             attributes[.shadow] = s
         }
-        // so groß wie möglich, höchstens `size`
+        // as large as possible, at most `size`
         var points = size
         var height: CGFloat = 0
         while points > 10 {
@@ -240,9 +240,9 @@ enum CoverArt {
         (text as NSString).draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil)
     }
 
-    /// Vorderseite: transparente Hülle, darin das Cover – das ganze Titelbild, nach oben und unten weich verlängert.
+    /// Front: transparent case with the cover inside, the whole title picture, softly extended upwards and downwards.
     static func front(_ titleIcon: UIImage?, cover: UIImage?, title: String) -> UIImage {
-        // hochkantes eigenes Bild = fertiges Cover (füllt alles, ohne Ecke und Schrift); quadratisch wie ein Titelbild
+        // custom portrait picture = finished cover (fills everything, no corner or text); square: like a title picture
         let full = cover.flatMap { $0.size.height > $0.size.width * 1.2 ? $0 : nil }
         let icon = cover ?? titleIcon
         let size = CGSize(width: 480, height: (480 * aspect).rounded())
@@ -281,7 +281,7 @@ enum CoverArt {
             if full == nil {
                 draw(title, in: CGRect(x: sheet.minX + 24, y: sheet.maxY - 146, width: sheet.width - 48, height: 122), size: 38, shadow: true, lines: 2)
 
-                // rote Ecke oben links
+                // red corner at the top left
                 red.setFill()
                 ctx.fill(CGRect(x: sheet.minX, y: sheet.minY, width: 118, height: 112))
                 if let pad = logo(44, .white) {
@@ -291,7 +291,7 @@ enum CoverArt {
             }
             ctx.restoreGState()
 
-            // Kunststoff: Lichtkante oben, Kante rechts, Glanz
+            // Plastic: edge of light at the top, edge on the right, gloss
             gradient(ctx, [UIColor(white: 1, alpha: 0.20), UIColor(white: 1, alpha: 0.02), UIColor(white: 1, alpha: 0), UIColor(white: 1, alpha: 0.07)],
                      [0, 0.33, 0.34, 1], from: .zero, to: CGPoint(x: size.width, y: size.height * 0.8))
             UIColor(white: 1, alpha: 0.65).setStroke()
@@ -301,7 +301,7 @@ enum CoverArt {
         }
     }
 
-    /// Rücken: rot, Titel von oben nach unten.
+    /// Spine: red, title from top to bottom.
     static func spine(title: String) -> UIImage {
         let size = CGSize(width: (480 * depth).rounded(), height: (480 * aspect).rounded())
         return canvas(size, opaque: true) { ctx, bounds in
@@ -323,7 +323,7 @@ enum CoverArt {
         }
     }
 
-    /// Spielkarte: schwarzes Gehäuse, roter Streifen, Titelbild als Aufkleber.
+    /// Cartridge: black housing, red stripe, title picture as the label.
     static func card(_ icon: UIImage?, title: String) -> UIImage {
         let size = CGSize(width: 300, height: (300 * cardAspect).rounded())
         return canvas(size) { ctx, bounds in
@@ -333,7 +333,7 @@ enum CoverArt {
             base.addClip()
             body.addClip()
             gradient(ctx, [UIColor(white: 0.23, alpha: 1), UIColor(white: 0.09, alpha: 1)], [0, 1], from: .zero, to: CGPoint(x: size.width * 0.4, y: size.height))
-            // Griffrillen oben, Pfeil unten
+            // Grip ridges at the top, arrow at the bottom
             UIColor(white: 1, alpha: 0.10).setFill()
             for i in 0..<3 { UIBezierPath(roundedRect: CGRect(x: 100, y: 9 + CGFloat(i) * 7, width: 100, height: 3), cornerRadius: 1.5).fill() }
             let arrow = UIBezierPath()
@@ -374,7 +374,7 @@ enum CoverArt {
         }
     }
 
-    /// Leeres Fach im Karten-Etui (grauer Schaumstoff mit Griffmulde links), für alle Fächer dasselbe Bild.
+    /// Empty slot in the cartridge case (grey foam with a finger notch on the left), the same picture for all slots.
     static let slot: UIImage = {
         let size = CGSize(width: 340, height: 480)
         return canvas(size) { ctx, bounds in
@@ -384,7 +384,7 @@ enum CoverArt {
                 UIColor(white: 0, alpha: 0.30).setFill()
                 path.fill()
             }
-            // Schatten oben, Licht unten: wirkt eingelassen
+            // Shadow at the top, light at the bottom: looks recessed
             for path in [thumb, hole] {
                 ctx.saveGState()
                 path.addClip()
@@ -399,9 +399,9 @@ enum CoverArt {
     }()
 }
 
-// MARK: - Titelbilder in Listen (Pakete, Entpackt)
+// MARK: - Title pictures in lists (Packages, Unpacked)
 
-/// Kleines Titelbild zu einer Datei oder einem Ordner, falls es eins gibt.
+/// Small title picture for a file or folder, if there is one.
 enum CoverThumb {
     private final class Box { let image: UIImage?; init(_ image: UIImage?) { self.image = image } }
     nonisolated(unsafe) private static let cache = NSCache<NSString, Box>()
@@ -421,7 +421,7 @@ enum CoverThumb {
     private static func find(_ item: FileItem) -> UIImage? {
         var sources: [URL] = []
         if item.isDirectory { sources = CoverArt.icons(in: item.url) }
-        // Titel-ID im Namen ([0100…]): Titelbild des Spiels, wenn es schon in Games ist (Update und DLC zählen zum Spiel)
+        // Title ID in the name ([0100…]): the game's title picture if it is already in Games (update and DLC count as the game)
         if let range = item.name.range(of: "0100[0-9A-Fa-f]{12}", options: .regularExpression),
            let id = UInt64(item.name[range], radix: 16) {
             let update = id & ~UInt64(0xFFF), addOn = update &- 0x1000
@@ -435,8 +435,8 @@ enum CoverThumb {
     }
 }
 
-/// Bild aus dem Netz mit Zwischenspeicher und Wiederholung. AsyncImage bricht beim Scrollen ab und versucht es danach nie
-/// wieder – Vorschaubilder blieben deshalb leer.
+/// Picture from the network with cache and retry. AsyncImage gives up while scrolling and never tries again
+/// afterwards, which is why previews stayed empty.
 struct RemoteImage: View {
     let url: URL?
     @State private var image: UIImage?

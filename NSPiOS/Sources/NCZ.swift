@@ -1,14 +1,14 @@
 import Foundation
 import Darwin
 
-/// NCZ (aus NSZ/XCZ, Format von nsz): die NCA mit zstd komprimiert. Aufbau:
-///   0x0000–0x4000  NCA-Header, unverändert (verschlüsselt)
-///   0x4000         "NCZSECTN", Anzahl (u64), je Section 0x40: Offset, Größe, Krypto-Typ, frei (je u64), Schlüssel[16], Zähler[16]
-///   danach         optional "NCZBLOCK": Version, Typ, frei, Block-Exponent (je u8), Blockzahl (u32), entpackte Größe (u64),
-///                  komprimierte Blockgrößen (u32 je Block) – sonst ein zstd-Strom
-///   Daten          der entschlüsselte NCA-Inhalt ab 0x4000
-/// Zurück zur Original-NCA (wie `nsz -D`): entpacken und die Sections mit Krypto-Typ 3/4 wieder mit AES-CTR verschlüsseln
-/// (Zähler = erste 8 Byte des Section-Zählers + Offset/16). Danach läuft alles wie bei einer normalen NCA.
+/// NCZ (from NSZ/XCZ, format of nsz): the NCA compressed with zstd. Structure:
+///   0x0000–0x4000  NCA header, unchanged (encrypted)
+///   0x4000         "NCZSECTN", count (u64), per section 0x40: offset, size, crypto type, unused (u64 each), key[16], counter[16]
+///   then           optionally "NCZBLOCK": version, type, unused, block exponent (u8 each), block count (u32), unpacked size (u64),
+///                  compressed block sizes (u32 per block), otherwise one zstd stream
+///   data           the decrypted NCA content from 0x4000
+/// Back to the original NCA (like `nsz -D`): unpack and encrypt the sections with crypto type 3/4 with AES-CTR again
+/// (counter = first 8 bytes of the section counter + offset/16). After that everything works as with a normal NCA.
 enum NCZ {
     enum Failure: LocalizedError {
         case unavailable
@@ -77,16 +77,16 @@ enum NCZ {
         return data
     }
 
-    /// Schreibt den entpackten Inhalt ab `ncaOffset` – Teile in verschlüsselten Sections werden wieder verschlüsselt.
+    /// Writes the unpacked content from `ncaOffset`; parts in encrypted sections are encrypted again.
     private static func emit(_ data: UnsafeRawPointer, _ count: Int, at ncaOffset: UInt64, sections: [Section],
                              scratch: UnsafeMutableRawPointer, scratchOut: UnsafeMutableRawPointer, to out: Int32) throws {
-        // scratch: count + 16 Bytes
+        // scratch: count + 16 bytes
         memcpy(scratch + 16, data, count)
         var cursor = ncaOffset
         let end = ncaOffset + UInt64(count)
-        // Abschnitte in Reihenfolge: verschlüsselte Bereiche verschlüsseln, den Rest so schreiben
+        // Parts in order: encrypt the encrypted ranges, write the rest as it is
         var pieces: [(start: UInt64, end: UInt64, section: Section?)] = []
-        // sections: nach Offset sortiert, nur Krypto-Typ 3/4 (decode) – die erste, die hier hineinreicht, per Binärsuche
+        // sections: sorted by offset, crypto type 3/4 only (decode); binary search for the first one that reaches in here
         var lo = 0, hi = sections.count
         while lo < hi {
             let mid = (lo + hi) / 2
@@ -111,7 +111,7 @@ enum NCZ {
             let local = Int(r.start - ncaOffset)
             var source = UnsafeRawPointer(scratch + 16 + local)
             if let s = r.section {
-                // CTR ab der 16-Byte-Grenze davor; die Bytes davor sind beliebig (CTR verschlüsselt jedes Byte für sich)
+                // CTR from the 16-byte boundary before it; the bytes before are arbitrary (CTR encrypts every byte on its own)
                 let aligned = r.start & ~UInt64(15)
                 let skip = Int(r.start - aligned)
                 var iv = Array(s.counter.prefix(8))
@@ -130,7 +130,7 @@ enum NCZ {
         }
     }
 
-    /// NCZ (`size` Bytes ab `offset` in `fd`) → Original-NCA nach `output`. Gibt die Größe der NCA zurück.
+    /// NCZ (`size` bytes from `offset` in `fd`) → original NCA at `output`. Returns the size of the NCA.
     static func decode(fd: Int32, offset: UInt64, size: UInt64, to output: URL, cancel: CancelFlag,
                        progress: (_ done: UInt64, _ total: UInt64) -> Void) throws -> UInt64 {
         guard let api else { throw Failure.unavailable }
@@ -139,7 +139,7 @@ enum NCZ {
         let header = try read(fd, offset + 0x4000, 16)
         guard header.prefix(8) == Data("NCZSECTN".utf8) else { throw Failure.corrupt("NCZSECTN") }
         let count = header.le64(8)
-        // nsz teilt Update-Sections (BKTR) in viele Teilstücke mit eigenem Zähler – daher keine kleine Obergrenze
+        // nsz splits update sections (BKTR) into many pieces with counters of their own, so there is no small upper limit
         guard count <= 1 << 20, 0x4010 + count * 0x40 <= size else {
             throw Failure.corrupt(L("section table (\(count) entries)", "Section-Tabelle (\(count) Einträge)"))
         }
@@ -157,13 +157,13 @@ enum NCZ {
         let out = open(output.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         guard out >= 0 else { throw Failure.corrupt(String(cString: strerror(errno))) }
         defer { close(out) }
-        // NCA-Header unverändert übernehmen
+        // Take over the NCA header unchanged
         let head = try read(fd, offset, 0x4000)
         try head.withUnsafeBytes { p in
             guard pwrite(out, p.baseAddress, 0x4000, 0) == 0x4000 else { throw Failure.corrupt(String(cString: strerror(errno))) }
         }
 
-        // Block-Modus?
+        // Block mode?
         var blockInfo: (exponent: Int, sizes: [UInt32], decompressed: UInt64)?
         if dataStart + 24 <= end {
             let b = try read(fd, dataStart, 24)
@@ -193,8 +193,8 @@ enum NCZ {
                                      cancel: CancelFlag, progress: (_ done: UInt64, _ total: UInt64) -> Void) throws -> UInt64 {
         guard let ctx = api.create() else { throw Failure.unavailable }
         defer { _ = api.free(ctx) }
-        // Entpacken geht nur der Reihe nach, Verschlüsseln und Schreiben nicht: ein Kern füllt Puffer, die übrigen geben sie
-        // aus (jeder an seine Stelle in der Datei). Früher machte ein Kern alles nacheinander.
+        // Unpacking only works in order, encrypting and writing do not: one core fills buffers, the others output
+        // them (each to its place in the file). One core used to do everything one after another.
         let inSize = 4 << 20, outSize = 4 << 20, slots = 5
         let input = UnsafeMutableRawPointer.allocate(byteCount: inSize, alignment: 64)
         let buffers = (0..<slots).map { _ in UnsafeMutableRawPointer.allocate(byteCount: outSize, alignment: 64) }
@@ -206,9 +206,9 @@ enum NCZ {
         var unused = Array(0..<slots)
         var failure: Error?
         defer {
-            writing.wait()   // erst freigeben, wenn niemand mehr daraus schreibt
+            writing.wait()   // only release it when nobody writes from it any more
             input.deallocate(); buffers.forEach { $0.deallocate() }; scratches.forEach { $0.deallocate() }
-            for _ in unused.count..<slots { available.signal() }   // eine Semaphore unter ihrem Startwert freizugeben, stürzt ab
+            for _ in unused.count..<slots { available.signal() }   // releasing a semaphore below its initial value crashes
         }
         func take() -> Int {
             available.wait()
@@ -257,8 +257,8 @@ enum NCZ {
                     ncaPos += UInt64(filled)
                     slot = take(); filled = 0
                 }
-                // weiter, solange Eingabe übrig ist oder der Ausgabepuffer voll war (dann kann noch mehr kommen). Ist der Strom
-                // schon zu Ende (0), nicht noch einmal fragen: zstd erwartete dann einen neuen und meldete „nicht fertig“
+                // continue while input is left or the output buffer was full (more can then follow). If the stream has
+                // already ended (0), do not ask again: zstd then expected a new one and reported "not finished"
                 if zin.pos >= zin.size && (!full || lastResult == 0) { break }
             }
             progress(readPos - dataStart, compressedTotal)
@@ -282,7 +282,7 @@ enum NCZ {
         var position = dataStart
         for i in 0..<sizes.count { offsets[i] = position; position += UInt64(sizes[i]) }
         guard position <= end else { throw Failure.corrupt(L("block table", "Block-Tabelle")) }
-        // Kaputte Datei: mehr Blöcke als Daten – sonst Unterlauf (Absturz) beim letzten Block
+        // Broken file: more blocks than data; otherwise an underflow (crash) at the last block
         guard UInt64(sizes.count - 1) * UInt64(blockSize) < blockInfo.decompressed else { throw Failure.corrupt(L("block table", "Block-Tabelle")) }
 
         let lock = NSLock()
@@ -290,7 +290,7 @@ enum NCZ {
         var done: UInt64 = 0
         var failure: Error?
         let workers = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 6))
-        // Mehrere Blöcke je Auftrag (bis ~8 MB), damit kleine Blöcke nicht nur aus Verwaltung bestehen
+        // Several blocks per job (up to ~8 MB) so that small blocks do not consist of administration only
         let perTask = max(1, (8 << 20) / blockSize)
         let tasks = (sizes.count + perTask - 1) / perTask
 
@@ -328,7 +328,7 @@ enum NCZ {
                             guard got == want else { throw Failure.corrupt(L("block \(i) size", "Block \(i) Größe")) }
                             data = output
                         } else {
-                            try readExactly(fd, input, want, offsets[i])   // unkomprimiert gespeichert
+                            try readExactly(fd, input, want, offsets[i])   // stored uncompressed
                             data = input
                         }
                         try emit(data, want, at: 0x4000 + start, sections: sections, scratch: scratch, scratchOut: scratchOut, to: out)
