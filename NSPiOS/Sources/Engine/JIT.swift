@@ -130,6 +130,8 @@ enum JIT {
         let fatal = lines.filter { $0.contains("[x]") }
         return (fatal.isEmpty ? lines : fatal).contains { line in
             if line.contains("Oodle scan") || line.contains("0 archive(s)") || line.contains("DM_OODLE_UE3") { return false }
+            // Refusal of versions before b189; these games build now, and the build itself says whether it needs JIT
+            if line.contains("with the shaders inline in the cooked packages") { return false }
             return line.contains("gamedec") || line.contains("Oodle")
         }
     }

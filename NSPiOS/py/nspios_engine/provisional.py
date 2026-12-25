@@ -5,8 +5,8 @@ memory layout, engine presets and the graphics route (NVN, Vulkan with SPIR-V, V
 The profile has no build line: nxn_pack.py derives a profile for the existing files from it and takes the
 shader tables from exactly these files (the same way as for a version that is not registered).
 
-What only works with a Mac (Oodle archives, Unreal paks with embedded shaders, GLSL shaders compiled at run time,
-OpenGL games) or 32-bit code is detected beforehand and reported clearly instead of failing in the middle of the build.
+Archives only the game's own decoder unpacks (Oodle, LZ5) are built with JIT (gamedec.py); the app learns that here, before the build.
+What only works with a Mac (GLSL shaders compiled at run time, OpenGL games) or 32-bit code is detected beforehand and reported clearly instead of failing in the middle of the build.
 """
 import json, os, re, sys
 from pathlib import Path
@@ -68,13 +68,21 @@ def make(args):
     why = lambda k: S.get(k, (None, ''))[1]
     graphics = S.get('graphics', ('nvn', ''))[0]
 
-    if on('oodle_packs') or on('ue_legacy'):
-        return result('', 'mac_only', why('oodle_packs') if on('oodle_packs') else why('ue_legacy'))
     if on('glslc_capture'):
         return result('', 'mac_only', why('glslc_capture'))
     if graphics == 'gl':
         return result('gl', 'gl', S['graphics'][1])
     route = 'nvn' if graphics == 'nvn' else ('vulkan-capture' if on('vk_capture') else 'vulkan')
+
+    from nspios_engine import ue_paks
+    archives = {'oodle_packs': why('oodle_packs')} if on('oodle_packs') else {}
+    if on('ue_legacy'):
+        sys.path.insert(0, str(packer / 'dm/gfx/tools'))
+        import uepak
+        methods = ue_paks.decoder_methods(uepak, romfs, [exefs / 'main'])
+        if methods:
+            archives['ue_legacy'] = 'Unreal paks with inline shaders, compressed with ' + ', '.join(sorted(methods))
+    ue_paks.note(packer.parent / 'cache', tid, archives)
 
     # game.tsv as in scripts/build_ipa_from_nsp.py write_profile, without a build line (→ profile derived from the files)
     import shutil

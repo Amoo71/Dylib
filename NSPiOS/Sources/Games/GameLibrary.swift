@@ -478,6 +478,12 @@ final class GameLibrary: ObservableObject {
             entry.lastError = error.localizedDescription
             entry.needsJIT = JIT.needsJIT(entry.lastError) ? true : nil
             save(entry)
+            if case GameBuilderError.needsJIT = error {
+                message = L("\(entry.name) needs JIT: StikDebug opens, the build starts when you come back.",
+                            "\(entry.name) braucht JIT: StikDebug öffnet sich, der Bau startet, sobald du zurückkommst.")
+                JIT.request(rebuild: entry.titleID)
+                return
+            }
             errorMessage = error.localizedDescription
         }
     }

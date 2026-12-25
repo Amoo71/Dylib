@@ -74,6 +74,7 @@ enum GameBuilderError: LocalizedError {
     case shellChecksum
     case packerMissing
     case pack(String)
+    case needsJIT
 
     var errorDescription: String? {
         switch self {
@@ -81,6 +82,9 @@ enum GameBuilderError: LocalizedError {
         case .shellChecksum: return L("Shell checksum mismatch.", "Prüfsumme der Shell stimmt nicht.")
         case .packerMissing: return L("Packer is missing from this build.", "Packer fehlt in diesem Build.")
         case .pack(let m): return m
+        case .needsJIT:
+            return L("Waiting for JIT (StikDebug). Enable it, then the build starts by itself – or use Rebuild.",
+                     "Wartet auf JIT (StikDebug). Einschalten, dann startet der Bau von selbst – oder „Neu bauen“.")
         }
     }
 }
@@ -452,6 +456,8 @@ final class GameBuilder: ObservableObject {
             }
         } else {
             try await prepareProvisional(program)   // Game without a profile: a provisional one from the files
+            // Only that analysis shows whether the game's own decoder is needed
+            if JIT.oodleScanNamesArchives(program.titleID), !JIT.enabled { throw GameBuilderError.needsJIT }
         }
         try checkCancel()
 

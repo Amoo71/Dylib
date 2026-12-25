@@ -713,6 +713,8 @@ def _run_nxn_pack(script):
         if callable(mod.__dict__.get('romfs_index_identity')):
             mod.romfs_index_identity = _folder_identity(mod.romfs_index_identity)
         _nro_hooks(mod)
+        from . import ue_paks
+        ue_paks.hook(mod)
         mod.main()
     finally:
         if saved_main is not None:

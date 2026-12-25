@@ -133,6 +133,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           ./scripts/fetch_deps.sh
+          python3 -I scripts/test_ue_paks.py py/packer
           echo "NS2IOS_TAG=$(python3 -c 'import json;print(json.load(open("py/upstream.json"))["tag"])')" >> "$GITHUB_ENV"
 
       # Own game shell from source (scripts/build_shell.sh), only for games without a profile; the others keep
