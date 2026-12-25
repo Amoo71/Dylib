@@ -5,7 +5,6 @@ NSPiOS unpacks your own NSP, NSZ, XCI and XCZ files on the iPhone and builds pla
 
 - Library as 3D cases, cartridges or a list, with 19 themes
 - Unpacks and builds on the device, no computer needed
-- Updates itself inside the app
 - English and German
 
 **You need:** iOS 26 or later, LiveContainer to play, your own game files and the `prod.keys` of your own console. No games and no keys are included.
@@ -17,7 +16,6 @@ NSPiOS entpackt deine eigenen NSP-, NSZ-, XCI- und XCZ-Dateien auf dem iPhone un
 
 - Bibliothek als 3D-Hüllen, Spielkarten oder Liste, dazu 19 Themes
 - Entpackt und baut direkt auf dem Gerät, ganz ohne Computer
-- Aktualisiert sich selbst in der App
 - Deutsch und Englisch
 
 **Du brauchst:** iOS 26 oder neuer, LiveContainer zum Spielen, deine eigenen Spieldateien und die `prod.keys` deiner eigenen Konsole. Spiele und Keys sind nicht enthalten.
@@ -28,4 +26,6 @@ NSPiOS entpackt deine eigenen NSP-, NSZ-, XCI- und XCZ-Dateien auf dem iPhone un
 - `NSPiOS-v1.0.0-beta.ipa` – the app, unsigned / die App, unsigniert
 - `NSPiOS-v1.0.0-beta-source.zip` – source code of this version / Quellcode dieser Version
 
-Built on / basiert auf [ns2ios-shell](https://github.com/xinerqu/ns2ios-shell) and / und [nxnative](https://github.com/seedds/nxnative).
+**Based on [nxnative](https://github.com/seedds/nxnative) by seedds and the work of its community**, using [ns2ios-shell](https://github.com/xinerqu/ns2ios-shell) by xinerqu. MIT License.
+
+**Basiert auf [nxnative](https://github.com/seedds/nxnative) von seedds und der Arbeit seiner Community**, mit [ns2ios-shell](https://github.com/xinerqu/ns2ios-shell) von xinerqu. MIT-Lizenz.

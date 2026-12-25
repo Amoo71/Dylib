@@ -15,10 +15,10 @@ struct FileItem: Identifiable, Hashable {
 }
 
 enum FileTypes {
-    static let nsp = UTType(importedAs: "de.amoo71.nspios.nsp", conformingTo: .data)
-    static let nsz = UTType(importedAs: "de.amoo71.nspios.nsz", conformingTo: .data)
-    static let xci = UTType(importedAs: "de.amoo71.nspios.xci", conformingTo: .data)
-    static let xcz = UTType(importedAs: "de.amoo71.nspios.xcz", conformingTo: .data)
+    static let nsp = UTType(importedAs: "app.nspios.nspios.nsp", conformingTo: .data)
+    static let nsz = UTType(importedAs: "app.nspios.nspios.nsz", conformingTo: .data)
+    static let xci = UTType(importedAs: "app.nspios.nspios.xci", conformingTo: .data)
+    static let xcz = UTType(importedAs: "app.nspios.nspios.xcz", conformingTo: .data)
     static let importable: [UTType] = [nsp, nsz, xci, xcz, .data]
 }
 

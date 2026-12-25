@@ -2,7 +2,7 @@
 # Startet die Simulator-App mit Beispielspielen (gezeichnete Titelbilder, keine Spieldaten) und fotografiert die Ansichten.
 # Aufruf: ui_shots.sh <NSPiOS.app> <Zielordner>
 set -euo pipefail
-APP=$1; OUT=$2; ID=de.amoo71.NSPiOS
+APP=$1; OUT=$2; ID=app.nspios.NSPiOS
 mkdir -p "$OUT"
 DEVICE=$(xcrun simctl list devices available -j | python3 -c "
 import json,sys

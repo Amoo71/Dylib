@@ -1,6 +1,6 @@
 name: NSPiOS
 options:
-  bundleIdPrefix: de.amoo71
+  bundleIdPrefix: app.nspios
   deploymentTarget:
     iOS: "26.0"
 settings:
@@ -11,8 +11,8 @@ settings:
     SWIFT_OPTIMIZATION_LEVEL: "-O"
     SWIFT_COMPILATION_MODE: wholemodule
     ENABLE_TESTABILITY: NO
-    # Repo, aus dessen Releases sich die App aktualisiert (CI setzt github.repository)
-    NSPIOS_UPDATE_REPO: Amoo71/Dylib
+    # GitHub-Repo (Besitzer/Name), aus dessen Releases sich die App aktualisiert; leer = ohne In-App-Updates
+    NSPIOS_UPDATE_REPO: ""
 targets:
   # Native Werkzeuge für die Engine: capstone (AArch64), SPIRV-Cross (CLI als Funktion), lz4, zstd.
   # Quellen lädt scripts/fetch_deps.sh nach Vendor/.
@@ -33,7 +33,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: NSPiOSNative
-        PRODUCT_BUNDLE_IDENTIFIER: de.amoo71.NSPiOS.native
+        PRODUCT_BUNDLE_IDENTIFIER: app.nspios.NSPiOS.native
         GENERATE_INFOPLIST_FILE: YES
         DEFINES_MODULE: NO
         SKIP_INSTALL: YES
@@ -57,7 +57,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: NSPiOSTV
-        PRODUCT_BUNDLE_IDENTIFIER: de.amoo71.NSPiOS.tv
+        PRODUCT_BUNDLE_IDENTIFIER: app.nspios.NSPiOS.tv
         GENERATE_INFOPLIST_FILE: YES
         DEFINES_MODULE: NO
         SKIP_INSTALL: YES
@@ -119,7 +119,7 @@ targets:
           cp "$SRC" "$FW/NSPiOSXlate"
           cp "$PROJECT_DIR/Support/dylib-Info-template.plist" "$FW/Info.plist"
           plutil -replace CFBundleExecutable -string NSPiOSXlate "$FW/Info.plist"
-          plutil -replace CFBundleIdentifier -string de.amoo71.NSPiOS.xlate "$FW/Info.plist"
+          plutil -replace CFBundleIdentifier -string app.nspios.NSPiOS.xlate "$FW/Info.plist"
           echo "Embedded $(du -h "$FW/NSPiOSXlate" | cut -f1) shader translator ($RID)"
       - name: Prepare Python binary modules
         basedOnDependencyAnalysis: false
@@ -155,7 +155,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: NSPiOS
-        PRODUCT_BUNDLE_IDENTIFIER: de.amoo71.NSPiOS
+        PRODUCT_BUNDLE_IDENTIFIER: app.nspios.NSPiOS
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -198,27 +198,27 @@ targets:
           - CFBundleTypeName: Nintendo Switch Package / Gamecard
             LSHandlerRank: Alternate
             LSItemContentTypes:
-              - de.amoo71.nspios.nsp
-              - de.amoo71.nspios.nsz
-              - de.amoo71.nspios.xci
-              - de.amoo71.nspios.xcz
+              - app.nspios.nspios.nsp
+              - app.nspios.nspios.nsz
+              - app.nspios.nspios.xci
+              - app.nspios.nspios.xcz
         UTImportedTypeDeclarations:
-          - UTTypeIdentifier: de.amoo71.nspios.nsp
+          - UTTypeIdentifier: app.nspios.nspios.nsp
             UTTypeDescription: Nintendo Switch Package
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [nsp]
-          - UTTypeIdentifier: de.amoo71.nspios.nsz
+          - UTTypeIdentifier: app.nspios.nspios.nsz
             UTTypeDescription: Komprimiertes Nintendo Switch Package
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [nsz]
-          - UTTypeIdentifier: de.amoo71.nspios.xci
+          - UTTypeIdentifier: app.nspios.nspios.xci
             UTTypeDescription: Nintendo Switch Gamecard Image
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [xci]
-          - UTTypeIdentifier: de.amoo71.nspios.xcz
+          - UTTypeIdentifier: app.nspios.nspios.xcz
             UTTypeDescription: Komprimiertes Nintendo Switch Gamecard Image
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:

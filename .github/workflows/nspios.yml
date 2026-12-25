@@ -83,8 +83,8 @@ jobs:
       BUILD_NUMBER: ${{ github.run_number }}
       # neuere Builds erkennt die App an der Build-Nummer, nicht an der Version
       APP_VERSION: 1.0.0
-      # öffentliche Ausgabe mit festem Link (IPA + Quellcode); wird einmal angelegt und danach nicht mehr verändert
-      PUBLIC_TAG: v1.0.0-beta
+      # Name der Ausgabe zum Weitergeben (IPA + Quellcode, nur als Artifact)
+      PUBLIC_NAME: v1.0.0-beta
     defaults:
       run:
         working-directory: NSPiOS
@@ -159,17 +159,18 @@ jobs:
             fi
           fi
           URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"
-          if ! curl -fsSL -o /dev/null "$URL"; then
+          get() { gh release download "$NAME" --repo "$REPO" --pattern "$NAME.zip" --output own-shell.zip --clobber; }
+          if ! get; then
             # Bau gescheitert (z. B. Intel-Runner: Swift-Typprüfung bricht ab, anderes SDK = anderer Schlüssel): die zuletzt
             # erfolgreich gebaute Shell nehmen statt gar keiner – sonst lässt NSPiOS Spiele ohne Profil nicht mehr bauen
             PREV=$(gh api "repos/$REPO/releases?per_page=100" --jq '[.[]|select(.tag_name|startswith("nspios-shell-"))]|sort_by(.created_at)|last|.tag_name' 2>/dev/null || true)
             if [ -n "$PREV" ] && [ "$PREV" != "null" ]; then
               echo "::warning::eigene Shell $NAME fehlt – nehme die letzte gebaute: $PREV"
-              NAME="$PREV"; URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"
+              NAME="$PREV"; URL="https://github.com/$REPO/releases/download/$NAME/$NAME.zip"; get || true
             fi
           fi
-          if curl -fsSL -o own-shell.zip "$URL"; then
-            SHA=$(shasum -a 256 own-shell.zip | cut -d' ' -f1); rm -f own-shell.zip
+          if [ -s own-shell.zip ]; then
+            SHA=$(shasum -a 256 own-shell.zip | cut -d' ' -f1)
             python3 - "$NAME.zip" "$URL" "$SHA" <<'PY'
           import json, sys
           p = 'py/upstream.json'; d = json.load(open(p))
@@ -259,7 +260,6 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             MARKETING_VERSION="$APP_VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            NSPIOS_UPDATE_REPO="${{ github.repository }}" \
             ${CCARGS[@]+"${CCARGS[@]}"} \
             SWIFT_COMPILATION_MODE=singlefile \
             OTHER_SWIFT_FLAGS="-Xfrontend -warn-long-function-bodies=500 -Xfrontend -warn-long-expression-type-checking=500" \
@@ -287,6 +287,10 @@ jobs:
           rm -rf Payload NSPiOS.ipa
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/NSPiOS.app Payload/
+          # Eigene Ausgabe mit In-App-Updates: Repo und Kennung kommen erst hier hinein, die gebaute App bleibt neutral
+          OWNER=$(printf %s "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          plutil -replace NSPiOSUpdateRepo -string "$GITHUB_REPOSITORY" Payload/NSPiOS.app/Info.plist
+          plutil -replace CFBundleIdentifier -string "de.$OWNER.NSPiOS" Payload/NSPiOS.app/Info.plist
           # Pseudo-Signatur, damit z. B. TrollStore die App annimmt
           if command -v ldid >/dev/null; then ldid -S Payload/NSPiOS.app/NSPiOS; fi
           zip -qry NSPiOS.ipa Payload
@@ -328,17 +332,19 @@ jobs:
           body_path: NSPiOS/release-notes.md
           files: NSPiOS/NSPiOS.ipa
 
-      - name: Öffentliche Ausgabe (IPA + Quellcode)
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # Ausgabe zum Weitergeben: ohne In-App-Updates und ohne Hinweis auf dieses Repo, deshalb nicht als Release
+      - name: Ausgabe zum Weitergeben (IPA + Quellcode)
         run: |
-          set -euo pipefail
-          REPO="${{ github.repository }}"
-          if gh release view "$PUBLIC_TAG" --repo "$REPO" >/dev/null 2>&1; then echo "$PUBLIC_TAG gibt es schon"; exit 0; fi
-          bash scripts/source_zip.sh "$PUBLIC_TAG" "$RUNNER_TEMP/public"
-          cp NSPiOS.ipa "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_TAG.ipa"
-          gh release create "$PUBLIC_TAG" "$RUNNER_TEMP"/public/*.ipa "$RUNNER_TEMP"/public/*.zip --repo "$REPO" --target "${{ github.sha }}" \
-            --title "NSPiOS 1.0.0 Beta" --notes-file Support/release-v1.0.0-beta.md --prerelease
+          bash scripts/source_zip.sh "$PUBLIC_NAME" "$RUNNER_TEMP/public"
+          bash scripts/public_ipa.sh build/Build/Products/Release-iphoneos/NSPiOS.app "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_NAME.ipa"
+
+      - name: Ausgabe zum Weitergeben hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: NSPiOS-public
+          path: ${{ runner.temp }}/public
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Alte NSPiOS-Releases aufräumen (letzte 5 behalten)
         working-directory: .

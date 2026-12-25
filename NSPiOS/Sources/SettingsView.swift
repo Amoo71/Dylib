@@ -79,7 +79,7 @@ struct SettingsView: View {
                     Button { open(.storage) } label: { StorageCard() }
                         .buttonStyle(TilePress())
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
-                        ForEach(SettingsPanel.allCases.filter { $0 != .storage }) { panel in
+                        ForEach(SettingsPanel.allCases.filter { $0 != .storage && ($0 != .updates || updater.isEnabled) }) { panel in
                             Button { open(panel) } label: {
                                 SettingsTile(title: panel.title, value: value(panel), icon: panel.icon, color: panel.color,
                                              badge: panel == .updates && updater.phase == .available)

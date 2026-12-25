@@ -107,12 +107,19 @@ final class GameBuilder: ObservableObject {
     nonisolated static let shellSHA256 = upstream["shellSHA256"] ?? "fb5175921a6ac63c82797093d2d66ddf7737952d7e2c56452eebfcc0c23dec4c"
 
     /// Eigene, aus dem Quellcode gebaute Shell (scripts/build_shell.sh, mit Symboltabelle im Release): nur für Spiele ohne
-    /// Profil. Fehlt sie im Build, nehmen auch diese die Upstream-Shell.
-    nonisolated static let ownShell: (file: String, url: URL, sha: String)? = {
-        guard let file = upstream["ownShellFile"], let u = upstream["ownShellURL"], let url = URL(string: u),
-              let sha = upstream["ownShellSHA256"] else { return nil }
+    /// Profil. Liegt entweder als Download bereit (url) oder schon in der App (shell/, scripts/public_ipa.sh).
+    nonisolated static let ownShell: (file: String, url: URL?, sha: String)? = {
+        guard let file = upstream["ownShellFile"], let sha = upstream["ownShellSHA256"] else { return nil }
+        let url = upstream["ownShellURL"].flatMap { URL(string: $0) }
+        guard url != nil || bundledShell(file) != nil else { return nil }
         return (file, url, sha)
     }()
+
+    private nonisolated static func bundledShell(_ file: String) -> URL? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("shell/\(file)"),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
 
     /// Commit von ns2ios-shell, zu dem der Packer gehört (Profile werden von genau diesem Stand geladen).
     nonisolated static let packerCommit = upstream["commit"] ?? "ba34f1ba3e22ed18d215d73f50f76dfdb60f015e"
@@ -293,6 +300,7 @@ final class GameBuilder: ObservableObject {
                                           "Diesem NSPiOS-Build fehlt die Spiel-Shell für Spiele ohne Profil (ihr CI-Bau ist fehlgeschlagen). Das installierte Spiel bleibt, wie es ist – NSPiOS später aktualisieren und neu versuchen."))
         }
         let mine = own ? Self.ownShell : nil
+        if let mine, let bundled = Self.bundledShell(mine.file) { return bundled }
         let path = mine.map { Self.root.appendingPathComponent("shell/\($0.file)") } ?? Self.shellPath
         let sha = mine?.sha ?? Self.shellSHA256
         if FileManager.default.fileExists(atPath: path.path), (try? Self.sha256(of: path)) == sha {

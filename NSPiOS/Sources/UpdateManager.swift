@@ -82,7 +82,9 @@ final class UpdateManager: ObservableObject {
 
     let currentBuild: Int
     let currentVersion: String
+    /// GitHub-Repo mit den Updates (Info.plist); leer = Ausgabe ohne In-App-Updates
     let repo: String
+    var isEnabled: Bool { !repo.isEmpty }
 
     private let defaults = UserDefaults.standard
 
@@ -91,7 +93,7 @@ final class UpdateManager: ObservableObject {
         currentBuild = Int(info["CFBundleVersion"] as? String ?? "") ?? 0
         currentVersion = (info["CFBundleShortVersionString"] as? String ?? "?") + " Beta"   // Info.plist erlaubt nur Zahlen
         let configured = (info["NSPiOSUpdateRepo"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-        repo = configured.isEmpty || configured.hasPrefix("$(") ? "Amoo71/Dylib" : configured
+        repo = configured.isEmpty || configured.hasPrefix("$(") ? "" : configured
         defaults.register(defaults: [Self.autoCheckKey: true, Self.autoInstallKey: false])
     }
 
@@ -112,14 +114,14 @@ final class UpdateManager: ObservableObject {
 
     /// Beim Start / Aktivieren: prüft höchstens alle 3 Stunden.
     func checkIfDue() {
-        guard defaults.bool(forKey: Self.autoCheckKey), phase != .checking else { return }
+        guard isEnabled, defaults.bool(forKey: Self.autoCheckKey), phase != .checking else { return }
         let last = defaults.double(forKey: Self.lastCheckKey)
         guard Date().timeIntervalSince1970 - last > Self.checkInterval else { return }
         Task { await check(userInitiated: false) }
     }
 
     func check(userInitiated: Bool) async {
-        guard phase != .checking, phase != .installing, phase != .installed else { return }
+        guard isEnabled, phase != .checking, phase != .installing, phase != .installed else { return }
         phase = .checking
         do {
             let release = try await fetchLatestRelease()

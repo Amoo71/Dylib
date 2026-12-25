@@ -17,7 +17,7 @@ enum EngineError: LocalizedError {
 final class PythonEngine: @unchecked Sendable {
     static let shared = PythonEngine()
 
-    private let queue = DispatchQueue(label: "de.amoo71.nspios.python", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "app.nspios.nspios.python", qos: .userInitiated)
     private var started = false
 
     /// Pfad der nativen Bibliothek (capstone, SPIRV-Cross, lz4).
