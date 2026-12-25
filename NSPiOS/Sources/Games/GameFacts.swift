@@ -117,7 +117,8 @@ struct GameHintList: View {
 struct GameStatusView: View {
     let game: GameEntry
     let captured: Int
-    let progress: String?
+    /// This game is the one being built right now
+    let live: Bool
     /// Do not show "Ready" before the first start in LiveContainer (the note is for that)
     var prepared = true
     var errorLines = 2
@@ -125,10 +126,13 @@ struct GameStatusView: View {
     var body: some View {
         switch game.state {
         case .building, .buildingFinal:
-            Text(progress ?? (game.state == .building ? L("Building …", "Baue …") : L("Finishing …", "Stelle fertig …")))
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            let idle = game.state == .building ? L("Building …", "Baue …") : L("Finishing …", "Stelle fertig …")
+            Group {
+                if live { BuildProgressText(progress: GameBuilder.shared.live, idle: idle) } else { Text(idle) }
+            }
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
         case .needsCapture:
             VStack(alignment: .leading, spacing: 4) {
                 Text(L("Start once – captures shaders (~1 min)", "Einmal starten – nimmt Shader auf (~1 Min.)"))
@@ -155,6 +159,12 @@ struct GameStatusView: View {
                 .lineLimit(errorLines)
         }
     }
+}
+
+private struct BuildProgressText: View {
+    @ObservedObject var progress: BuildProgress
+    let idle: String
+    var body: some View { Text(progress.text ?? idle) }
 }
 
 extension GameEntry {

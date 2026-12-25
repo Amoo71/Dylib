@@ -50,6 +50,7 @@ for i, (name, _, a, b) in enumerate(games[:4]):
     open(f"{docs}/NSP/{name} [0100%012X][v0].nsp" % (0xABC0000 + i * 0x2000), "wb").write(b"\0" * 5000)
     c = f"{docs}/Entpackt/{name}/control"; os.makedirs(c, exist_ok=True); png(f"{c}/icon_AmericanEnglish.dat", a, b, 128)
 PY
+if [ -n "${ONLY_DATA:-}" ]; then echo "$DEVICE" > "$OUT/device"; exit 0; fi   # ui-tests.yml
 # Blue Harbor: played two hours ago, 3 hr 20 min in total (PlayTime.swift)
 PLAYED="-playStart-010000000ABC2000 $(($(date +%s) - 978307200 - 7200)) -playTotal-010000000ABC2000 12000"
 shot() {   # shot <name> <waiting time> <launch arguments …>

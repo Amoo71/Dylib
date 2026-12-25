@@ -89,6 +89,10 @@ enum GameBuilderError: LocalizedError {
     }
 }
 
+@MainActor final class BuildProgress: ObservableObject {
+    @Published var text: String?
+}
+
 /// Builds an nxnative app (ns2ios-shell) from unpacked game files, entirely on the device.
 @MainActor
 final class GameBuilder: ObservableObject {
@@ -227,7 +231,23 @@ final class GameBuilder: ObservableObject {
     private func checkCancel() throws {
         if cancelRequested { throw GameBuilderError.pack(L("Build cancelled.", "Bau abgebrochen.")) }
     }
-    @Published private(set) var progress: String?
+    /// What the build is doing. An object of its own: it changes twice a second, and only the line that shows it is to be
+    /// redrawn (redrawing the whole view replaced an open menu each time, which then could not be scrolled).
+    let live = BuildProgress()
+    private(set) var progress: String? {
+        get { live.text }
+        set { if live.text != newValue { live.text = newValue } }
+    }
+    #if targetEnvironment(simulator)
+    /// Only for the UI test (UITests): looks like a running build whose progress changes all the time.
+    func demoBuild() async {
+        running = true
+        for n in 0..<100_000 {
+            progress = "Translating shaders: \(n)"
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+    #endif
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     private func endBackgroundWork() {

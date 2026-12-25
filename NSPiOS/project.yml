@@ -224,3 +224,27 @@ targets:
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
               public.filename-extension: [xcz]
+
+  # The menu in the simulator (.github/workflows/ui-tests.yml); not part of the app
+  NSPiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: NSPiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.nspios.NSPiOS.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: NSPiOS
+        SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+schemes:
+  NSPiOSUITests:
+    build:
+      targets:
+        NSPiOS: [test]
+        NSPiOSUITests: [test]
+    test:
+      config: Release
+      targets: [NSPiOSUITests]

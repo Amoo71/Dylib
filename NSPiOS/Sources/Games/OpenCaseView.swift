@@ -6,7 +6,7 @@ struct OpenCaseView<MenuContent: View>: View {
     let art: GameArt?
     let facts: GameFacts
     let captured: Int
-    let progress: String?
+    let live: Bool
     let busy: Bool
     /// Where the closed case is right now (global coordinates); nil = from the middle
     let start: CGRect?
@@ -168,7 +168,7 @@ struct OpenCaseView<MenuContent: View>: View {
                 if !line.isEmpty {
                     Text(line).font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
-                GameStatusView(game: game, captured: captured, progress: progress, prepared: facts.prepared, errorLines: 6)
+                GameStatusView(game: game, captured: captured, live: live, prepared: facts.prepared, errorLines: 6)
                 GameHintList(hints: hints)
                 Divider()
                 VStack(alignment: .leading, spacing: 3) {

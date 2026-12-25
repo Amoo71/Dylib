@@ -1,0 +1,68 @@
+name: UI tests
+
+# Opens and scrolls the menu of a game in the simulator (NSPiOS/UITests). Runs beside the build of the app.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "NSPiOS/Sources/Games/**"
+      - "NSPiOS/UITests/**"
+      - ".github/workflows/ui-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  menu:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: NSPiOS
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Tools
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+            echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/fetch_deps.sh
+      - name: Build the app for the simulator
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project NSPiOS.xcodeproj -scheme NSPiOSUITests -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            SWIFT_COMPILATION_MODE=singlefile SWIFT_OPTIMIZATION_LEVEL=-Onone COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing 2>&1 | tee build-sim.log | grep -E "error:|\.swift:[0-9]+:[0-9]+: warning:|BUILD (SUCCEEDED|FAILED)" | sort -u || true
+          grep -q "BUILD SUCCEEDED" build-sim.log
+      - name: Sample games
+        run: ONLY_DATA=1 ./scripts/ui_shots.sh build-sim/Build/Products/Release-iphonesimulator/NSPiOS.app shots
+      - name: Menu
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project NSPiOS.xcodeproj -scheme NSPiOSUITests -configuration Release \
+            -destination "id=$(cat shots/device)" -derivedDataPath build-sim -resultBundlePath shots/menu.xcresult \
+            2>&1 | tee shots/test.log | grep -E "error:|Test Case|TEST EXECUTE|Failing"
+      - name: Pictures
+        if: always()
+        run: xcrun xcresulttool export attachments --path shots/menu.xcresult --output-path shots/pictures && rm -rf shots/menu.xcresult
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: menu-test
+          path: NSPiOS/shots
+          if-no-files-found: ignore
