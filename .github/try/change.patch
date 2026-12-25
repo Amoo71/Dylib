@@ -124,7 +124,7 @@ index 7fe123f..e42f78d 100644
              v = first or self._interpreter()
              err = self._call(v, '_boot', self._boot_data(v, boot))
 diff --git a/NSPiOS/scripts/test_fork_workers.py b/NSPiOS/scripts/test_fork_workers.py
-index 70d20b7..2af315e 100644
+index 70d20b7..45f3a0e 100644
 --- a/NSPiOS/scripts/test_fork_workers.py
 +++ b/NSPiOS/scripts/test_fork_workers.py
 @@ -22,8 +22,8 @@ if len(sys.argv) > 1:
@@ -149,3 +149,34 @@ index 70d20b7..2af315e 100644
          files = {}
          for p in sorted((w / 'ios').glob('b-*.img')): files[p.name] = p.read_bytes()
          return rc, out, t, files
+@@ -174,6 +176,30 @@ if len(sys.argv) > 1:
+     check('the same summary', drop(out1) == drop(out2), [l for l in drop(out1) + drop(out2) if (l in drop(out1)) != (l in drop(out2))][:12])
+     print('%d shaders: %.1f s with workers, %.1f s with threads' % (len(jobs), t1, t2), flush=True)
+     check('faster', t1 < 0.7 * t2)
++    if os.environ.get('PROFILE'):   # where one worker spends its time
++        import cProfile, pstats
++        real = engine._run_script
++        def profiled(*x):
++            p = cProfile.Profile(); p.enable()
++            try: return real(*x)
++            finally:
++                p.disable(); f = io.StringIO(); st = pstats.Stats(p, stream=f); st.sort_stats('tottime').print_stats(45); st.sort_stats('cumtime').print_stats(70); print(f.getvalue())
++        import threading
++        class T:   # everything on this thread, so that the profile sees it
++            def __init__(self, *a, **k): pass
++            def __enter__(self): return self
++            def __exit__(self, *e): pass
++            def submit(self, fn, *a):
++                import concurrent.futures as cf; f = cf.Future()
++                try: f.set_result(fn(*a))
++                except BaseException as e: f.set_exception(e)
++                return f
++            def map(self, fn, *it): return [fn(*a) for a in zip(*it)]
++            def shutdown(self, *a, **k): pass
++        import concurrent.futures as cf
++        was, cf.ThreadPoolExecutor, engine._run_script = cf.ThreadPoolExecutor, T, profiled
++        build('profile', 'off')
++        cf.ThreadPoolExecutor, engine._run_script = was, real
+     shutil.rmtree(game, ignore_errors=True)
+ 
+ shutil.rmtree(work, ignore_errors=True)

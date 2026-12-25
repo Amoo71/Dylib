@@ -47,7 +47,7 @@ jobs:
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install --no-install-recommends glslang-tools spirv-cross libzstd-dev
-          python3 -IB scripts/test_fork_workers.py "$RUNNER_TEMP/packer"
+          PROFILE=1 python3 -IB scripts/test_fork_workers.py "$RUNNER_TEMP/packer"
       - name: Register x18
         run: |
           sudo apt-get -qy install --no-install-recommends qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross libcapstone-dev clang
