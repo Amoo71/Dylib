@@ -131,6 +131,9 @@ def toc(path, chunks):
     path.with_suffix('.ucas').write_bytes(bytes(ucas))
 
 
+os.environ['DM_GAME'] = '010099C022B96000'   # shader_split.py wants a profile; which one does not matter here
+
+
 def split_globals():
     """shader_split.py's globals without running it, the search replaced by a recorder."""
     script = gfx / 'shader_split.py'
@@ -183,7 +186,7 @@ toc(paks / 'Game-Switch.utoc', [d for d in list(files.values())[:50]])
 listing = [(str(p), p.relative_to(Path(tmp.name) / 'RomFS').as_posix()) for p in sorted(paks.iterdir())]
 
 
-def everything(g, seen):
+def everything(g, seen, listing):
     jobs, taken = g['ue_legacy_jobs'](listing)
     lost = 0
     for path, rel, what in jobs:
@@ -193,15 +196,25 @@ def everything(g, seen):
     return dict(seen), taken, lost
 
 
-g, seen = split_globals()
-before, taken, lost = everything(g, seen)
-g2, seen2 = split_globals()
-assert ue_split.hook(g2), 'shader_split.py has other functions than expected'
-after, taken2, lost2 = everything(g2, seen2)
-assert taken == taken2 and lost == lost2 == 2, (lost, lost2)
-assert len(before) == 168 and any(l.endswith('.ubulk') for l in before)
-want = {l: d for l, d in before.items() if not l.endswith('.ubulk') and candidate(d)}
-assert after == want, (len(after), len(want))
-assert all(isinstance(d, bytes) for d in after.values())
-assert len(used) > 100
-print('test_ue_split: ok (%d of %d packages left to search)' % (len(after), len(before)))
+def compare(listing):
+    g, seen = split_globals()
+    before, taken, lost = everything(g, seen, listing)
+    g2, seen2 = split_globals()
+    assert ue_split.hook(g2), 'shader_split.py has other functions than expected'
+    used.clear()
+    after, taken2, lost2 = everything(g2, seen2, listing)
+    assert taken == taken2 and lost == lost2 == 2, (lost, lost2)
+    assert len(before) == 168 and any(l.endswith('.ubulk') for l in before), len(before)
+    want = {l: d for l, d in before.items() if not l.endswith('.ubulk') and candidate(d)}
+    assert after == want, (len(after), len(want))
+    assert all(isinstance(d, bytes) for d in after.values())
+    assert len(used) > 100, len(used)
+    print('test_ue_split: ok (%d of %d packages left to search, %d files read at once)' % (len(after), len(before), len(used)))
+
+
+compare(listing)
+# the same game as one RomFS image: every file is a range of it
+import romfs_image
+image = Path(tmp.name) / 'RomFS.img'
+romfs_image.pack(str(Path(tmp.name) / 'RomFS'), str(image))
+compare([(str(image / rel), rel) for _, rel in listing])

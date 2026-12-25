@@ -12,7 +12,7 @@ every byte held Python's lock: a pak of several gigabytes took most of an hour. 
 
 Whatever does not fit (encrypted, other methods, a block that fails) takes the way shader_split.py goes by itself.
 """
-import array, ctypes, os, re, threading, time
+import array, contextlib, ctypes, os, re, threading, time
 
 from . import gamedec
 
@@ -58,6 +58,13 @@ def _decoder():
     return get
 
 
+def _place(f):
+    """(first byte, size) of an open file inside its descriptor. A RomFS image (dm/tools/romfs.py) opens its files as
+    ranges of the image; an ordinary file starts at 0 and any size is left to the read (None)."""
+    raw = getattr(f, 'raw', f)
+    return getattr(raw, 'start', 0), getattr(raw, 'length', None)
+
+
 def pak_file(pk, name, decoder):
     """A file of a pak, all blocks in one call; None: read it with Pak.read."""
     e = pk.entry(name)
@@ -65,11 +72,13 @@ def pak_file(pk, name, decoder):
     if e.get('deleted') or e.get('encrypted') or e['method'] in PLAIN or not blocks or not 0 < raw < MAX_RAW:
         return None
     step, left, table = raw if len(blocks) == 1 else e['block_size'], raw, array.array('Q')
+    base, end = _place(pk.f)
     for start, size in blocks:
         n = min(left, step)
-        if n <= 0 or size <= 0 or start < 0:
+        at = e['off'] + start
+        if n <= 0 or size <= 0 or at < 0 or (end is not None and at + size > end):
             return None
-        table.extend((e['off'] + start, size, n, 0))
+        table.extend((base + at, size, n, 0))
         left -= n
     handle = None if left else decoder()
     return handle and gamedec.decode_blocks(handle, pk.f.fileno(), table, raw)
@@ -90,10 +99,14 @@ def toc_chunk(toc, i, decoder):
         table.extend((at % toc.part_size, size, raw, int(not method)))
         total += raw
     skip = off - first * toc.block_size
-    if skip + ln > total:
+    f = toc.ucas(part)
+    base, end = _place(f)
+    if skip + ln > total or (end is not None and any(table[k] + table[k + 1] > end for k in range(0, len(table), 4))):
         return None
+    for k in range(0, len(table) if base else 0, 4):
+        table[k] += base
     handle = decoder()
-    d = handle and gamedec.decode_blocks(handle, toc.ucas(part).fileno(), table, total)
+    d = handle and gamedec.decode_blocks(handle, f.fileno(), table, total)
     if not d:
         return None
     return d if not skip and ln == total else d[skip:skip + ln]
@@ -120,6 +133,7 @@ def hook(g):
     uepak, paks, oodle = g['uepak'], g['_PAKS'], g['oodle']
     find_jobs, search, supposed, main = g['ue_legacy_jobs'], g['ue_inline_shaders'], g['oodle_supposed'], g['main']
     may_hold, decoder, progress, opening = _scanner(), _decoder(), Progress(), threading.Lock()
+    seeking = threading.RLock()
 
     def ue_legacy_jobs(*a, **k):
         jobs, taken = find_jobs(*a, **k)
@@ -145,32 +159,40 @@ def hook(g):
                 paks[path] = make()
             return paks[path]
 
-    def reader(fast, slow):
+    def reader(fast, slow, image):   # image: the files are ranges of a RomFS image, whose open files are not among
+        #                              those shared_files.py keeps apart per thread: one reader at a time
         def read():
             try:
                 try:
                     d = fast()
                 except Exception:   # noqa: BLE001 - a damaged entry: the slow way says what is wrong with it
                     d = None
-                return slow() if d is None else d
+                if d is not None:
+                    return d
+                with seeking if image else contextlib.nullcontext():
+                    return slow()
             finally:
                 progress.step()
         return read
 
     def ue_legacy_shaders(path, rel, names, out, key=None):
         pk = cached(path, lambda: uepak.Pak(path, key))
+        image = _place(pk.f)[1] is not None
         return g['ue_packages'](
             ((f'/{rel}#' + re.sub(r'^(\.\./)+', '', os.path.normpath(pk.mount + n)),
-              reader(lambda n=n: pak_file(pk, n, decoder), lambda n=n: pk.read(n, decode=oodle))) for n in names), out)
+              reader(lambda n=n: pak_file(pk, n, decoder), lambda n=n: pk.read(n, decode=oodle), image)) for n in names), out)
 
     def ue_io_shaders(path, rel, chunks, out, key=None):
         def make():
             t = uepak.Toc(path, key)
             return t, t.names()
         t, names = cached(path, make)
+        with opening, contextlib.suppress(OSError):   # ucas() opens a part when it is first asked for
+            image = False
+            image = _place(t.ucas(0))[1] is not None
         return g['ue_packages'](
             ((f'/{rel}#{names.get(i) or t.ids[i].hex()}',
-              reader(lambda i=i: toc_chunk(t, i, decoder), lambda i=i: t.read(i, decode=oodle))) for i in chunks), out)
+              reader(lambda i=i: toc_chunk(t, i, decoder), lambda i=i: t.read(i, decode=oodle), image)) for i in chunks), out)
 
     def oodle_supposed(comp, n):
         gamedec.guess.on = True
