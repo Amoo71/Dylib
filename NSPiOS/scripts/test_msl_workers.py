@@ -29,6 +29,7 @@ LONG = 'float4 a = foo(b.xyz, c[1]);\n' * 200
     def outer(src): return where(src), inner(src)
     def swap(src, a, b='x'): return re.sub(a, b, src), {'n': len(src)}
     def refuses(src): raise ValueError('no such shape')
+    def exits(src): raise SystemExit('[RED] no main')
     def changes(src, table): table['seen'] = 1; return len(table)
     def gives_function(src): return lambda: src
     def reads(src, table): return sorted(table)
@@ -52,6 +53,8 @@ with mw.active(said.append, 4) as on:
     check('the source of a rule can still be read', 're.sub(a, b, src)' in inspect.getsource(r.swap))
     try: r.refuses(LONG); check('an error comes through', False)
     except ValueError as e: check('an error comes through', str(e) == 'no such shape')
+    try: r.exits(LONG); check('sys.exit comes through', False)
+    except SystemExit as e: check('sys.exit comes through', str(e) == '[RED] no main' and not on.workers.never)
     t = {}
     check('a rule that changes its arguments runs here', r.changes(LONG, t) == 1 and t == {'seen': 1} and ('dmsh_rewrite', 'changes') in on.workers.never)
     check('a rule that returns a function runs here', r.gives_function(LONG)() == LONG and ('dmsh_rewrite', 'gives_function') in on.workers.never)
@@ -135,7 +138,7 @@ void main() {
 
     def answer(f, *a):
         try: v = f(*a)
-        except Exception as e: return 'raises ' + type(e).__name__ + ': ' + str(e)
+        except BaseException as e: return 'raises ' + type(e).__name__ + ': ' + str(e)
         try: return pickle.dumps(v, 5)
         except Exception: return 'returns ' + type(v).__name__
     def rules():

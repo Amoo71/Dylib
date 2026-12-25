@@ -935,12 +935,14 @@ struct GameSettingsSheet: View {
     }
 
     /// DM_PSO_ASYNC only exists in our own game shell (ShellPatches/0006): scene objects do not wait for their shader.
+    /// DM_NVN_STORE_HOT=1 (ShellPatches/0007) turns off a saving: targets drawn in every frame are not copied into the game's memory.
     /// DM_PRESENT_DRAIN: after a stutter one frame otherwise stays in the queue for good (33 ms at 30 fps);
     /// nxnative has it on for the Mac and off for iOS because it was never measured there, hence a switch here.
     private var smoothSection: some View {
         Section {
             if game.program.isExperimental {
                 toggle("DM_PSO_ASYNC", L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind")
+                toggle("DM_NVN_STORE_HOT", L("Copy every picture back", "Jedes Bild zurückkopieren"), icon: "doc.on.doc")
             }
             toggle("DM_PRESENT_DRAIN", L("More direct controls", "Direktere Steuerung"), icon: "bolt.fill")
         } header: {
@@ -948,7 +950,9 @@ struct GameSettingsSheet: View {
         } footer: {
             Text((game.program.isExperimental
                   ? L("Don't wait for new shaders: fewer stutters, an object can appear a moment later. Needs the current game shell (hold the game › Update game shell).\n",
-                      "Nicht auf neue Shader warten: weniger Ruckler, ein Objekt kann einen Moment später erscheinen. Braucht die aktuelle Spiel-Shell (Spiel halten › Spiel-Shell aktualisieren).\n") : "")
+                      "Nicht auf neue Shader warten: weniger Ruckler, ein Objekt kann einen Moment später erscheinen. Braucht die aktuelle Spiel-Shell (Spiel halten › Spiel-Shell aktualisieren).\n")
+                    + L("Copy every picture back: slower. Only for a game where something is missing or old pictures appear since the last game shell.\n",
+                        "Jedes Bild zurückkopieren: langsamer. Nur für ein Spiel, in dem seit der letzten Spiel-Shell etwas fehlt oder alte Bilder auftauchen.\n") : "")
                  + L("More direct controls: clears the picture that stays queued after a stutter – up to 33 ms less delay at 30 fps.",
                      "Direktere Steuerung: räumt das Bild weg, das nach einem Ruckler in der Warteschlange stehen bleibt – bis zu 33 ms weniger Verzögerung bei 30 fps."))
         }

@@ -15,3 +15,11 @@ They only apply to the shell we build ourselves, that is, to games without a pro
   fragment only) and a shader library or pipeline is still missing for it, that is built in the background and the object
   is left out until then instead of stopping the picture. Full-screen passes, compute, transform feedback and interfaces
   wait as before: a wrong picture would otherwise stay there. Log: "DM_PSO_ASYNC: N draws left out so far".
+
+0007-no-copies-of-targets-drawn-every-frame.patch
+  After every pass the shell copies what the GPU drew back into the game's memory, for games that read or move it there. A
+  large target that is drawn again in every frame is overwritten before anybody could use the copy: after 30 frames in a
+  row its copies are left out (Amnesia: Collection made 72-132 MB of them per frame, Outlast 2 18-28 MB). Log: "NSPiOS:
+  GPU texture storage … not copied". DM_NVN_STORE_HOT=1: copy every time, as before.
+  And: when the game starts while shaders are still unprepared ("Play now"), it does not wait for them (0006) unless
+  DM_PSO_ASYNC says otherwise.

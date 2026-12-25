@@ -33,7 +33,7 @@ def _work(data):
         before = _pickle.dumps(some, 5) if some else None
         value = getattr(_importlib.import_module(mod), name)(*args, **kw)
         if some and _pickle.dumps(some, 5) != before: return _pickle.dumps((n, 2, None), 5)
-    except Exception: return _pickle.dumps((n, 1, None), 5)
+    except BaseException: return _pickle.dumps((n, 1, None), 5)   # sys.exit as well: some rules end the build so
     try: return _pickle.dumps((n, 0, value), 5)
     except Exception: return _pickle.dumps((n, 2, None), 5)
 '''
