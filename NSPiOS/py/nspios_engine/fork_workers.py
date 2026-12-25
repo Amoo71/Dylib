@@ -12,8 +12,9 @@ a socket pair. The packer's files stay as they are, and with them the version of
 Pool stands in for concurrent.futures.ProcessPoolExecutor when dmsh_build.py makes it. When anything does not work, the
 script fails, `failed` says why, and packer._run_python runs it again with threads (what is finished is in the cache).
 """
+import ast
 import concurrent.futures as cf
-import os, pickle, queue, socket, struct, sys, threading, types
+import os, pickle, queue, socket, struct, symtable, sys, threading, types
 
 SCRIPT = 'dmsh_build.py'
 failed = []   # why the workers of the running script did not work
@@ -74,6 +75,38 @@ class _Pickler(pickle.Pickler):
         return None
 
 
+def bare(node):
+    """A function without its annotations: they are evaluated when it is defined, and name things no worker has."""
+    for n in ast.walk(node):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)): n.returns = None
+        elif isinstance(n, ast.arg): n.annotation = None
+    return node
+
+
+def needs(g, *starts):
+    """The global names that these functions of the script and all functions they call read."""
+    with open(g['__file__'], encoding='utf-8') as f: source = f.read()
+    defs = {n.name: n for n in ast.parse(source).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    tables = {t.get_name(): t for t in symtable.symtable(source, g['__file__'], 'exec').get_children()}
+
+    def read(t):
+        names = {s.get_name() for s in t.get_symbols() if s.is_global()}
+        for c in t.get_children(): names |= read(c)
+        return names
+
+    def when_defined(node):   # defaults and decorators are read where the function is defined
+        parts = [] if isinstance(node, ast.ClassDef) else [*node.args.defaults, *(d for d in node.args.kw_defaults if d)]
+        return {n.id for p in [*parts, *node.decorator_list] for n in ast.walk(p) if isinstance(n, ast.Name)}
+
+    seen, todo = set(), list(starts)
+    while todo:
+        name = todo.pop()
+        if name in seen: continue
+        seen.add(name)
+        if name in defs: todo += (read(tables[name]) | when_defined(bare(defs[name]))) & set(g)
+    return seen
+
+
 def _dump(value, g, store):
     import io
     f = io.BytesIO(); _Pickler(f, g, store).dump(value)
@@ -82,7 +115,7 @@ def _dump(value, g, store):
 
 # In a worker's interpreter, once: _boot(data) builds the script there and returns what is wrong with it ('' = nothing)
 WORKER = r'''
-import _interpqueues, ast, builtins, dis, importlib, io, os, pickle, sys, threading, traceback, types
+import _interpqueues, ast, builtins, importlib, io, os, pickle, sys, threading, traceback, types
 _g = {}
 class _Loader(pickle.Unpickler):
     store = None
@@ -94,17 +127,6 @@ class _Loader(pickle.Unpickler):
         if kind == 'rlock': return threading.RLock()
         return lambda *a, **k: _g[name](*a, **k)   # the script's functions come after its variables
 def _load(data): return _Loader(io.BytesIO(data)).load()
-def _needs(name, seen):   # the global names a function and all it calls read
-    f = _g.get(name)
-    if name in seen: return seen
-    seen.add(name)
-    if not isinstance(f, types.FunctionType) or f.__globals__ is not _g: return seen
-    todo = [f.__code__]
-    while todo:
-        c = todo.pop(); todo += [k for k in c.co_consts if isinstance(k, types.CodeType)]
-        for i in dis.get_instructions(c):
-            if i.opname in ('LOAD_GLOBAL', 'LOAD_NAME'): _needs(i.argval, seen)
-    return seen
 def _boot(data):
     boot = pickle.loads(data)
     sys.path[:] = boot['path']; sys.argv[:] = boot['argv']
@@ -128,14 +150,12 @@ def _boot(data):
     _g.update({'__name__': 'dmsh_build_worker', '__file__': boot['file'], '__builtins__': builtins})
     _g.update(_load(boot['vars']))
     with open(boot['file'], encoding='utf-8') as f: tree = ast.parse(f.read(), boot['file'])
-    tree.body = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+    tree.body = [fork_workers.bare(n) for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in boot['needs']]
     exec(compile(tree, boot['file'], 'exec'), _g)
     _g['pread'] = lambda fd, n, off: os.pread(fd, n, off)   # the descriptors are shared: no seek of another worker in between
     class Served:
         def worker(self): return _Loader.store
     _g['SERVED'] = Served()
-    gone = sorted((_needs('fin_worker', set()) | _needs('worker_start', set())) & set(boot['left']) - set(_g))
-    if gone: return 'the workers would miss ' + ', '.join(gone)
     _g['worker_start']()
     return ''
 def _work(data):
@@ -178,18 +198,17 @@ class Pool:
         nometal = sys.modules['subprocess'].run.__globals__
         self.side = nometal if os.path.basename(str(nometal.get('__file__'))) == 'nometal_run.py' else None
         store, one = g['STORE'], {}
-        for name, value in list(g.items()):   # what the script has set so far; what cannot go over must not be needed there
-            if name.startswith('__') or value is store: continue
-            if isinstance(value, types.FunctionType) and value.__globals__ is g: continue
+        need = needs(g, 'fin_worker', 'worker_start')
+        for name in sorted(need & set(g)):   # only what the workers read: the script's tables are large
+            value = g[name]
+            if name in ('STORE', 'SERVED') or name.startswith('__') or isinstance(value, types.FunctionType) and value.__globals__ is g: continue
             try: one[name] = _dump(value, g, store)
-            except Exception: pass
-        boot = {'path': sys.path, 'argv': sys.argv, 'file': g['__file__'], 'nometal': bool(self.side), 'v2': store.v2, 'resets': store.resets, 'try': one}
+            except Exception as e: raise RuntimeError('the workers would miss %s (%s)' % (name, str(e)[:200])) from None
+        boot = {'path': sys.path, 'argv': sys.argv, 'file': g['__file__'], 'nometal': bool(self.side), 'v2': store.v2, 'resets': store.resets, 'needs': need, 'try': one}
         w = self._interpreter()
-        bad = self._call(w, '_boot', self._boot_data(w, boot))
-        if not isinstance(bad, list): raise RuntimeError(str(bad)[-1500:])
-        names = [n for n in one if n not in bad]
-        boot.update({'try': None, 'vars': _dump({n: g[n] for n in names} | {'STORE': store}, g, store),   # in one piece: what two variables share stays shared
-                     'left': [n for n in g if n not in names and n not in ('STORE', 'SERVED') and not isinstance(g[n], types.FunctionType)]})
+        bad = self._call(w, '_boot', self._boot_data(w, boot))   # whether each arrives, by name
+        if bad: raise RuntimeError('the workers would miss ' + ', '.join(bad) if isinstance(bad, list) else str(bad)[-1500:])
+        boot.update({'try': None, 'vars': _dump({n: g[n] for n in one} | {'STORE': store}, g, store)})   # in one piece: what two variables share stays shared
         def ready(first):
             v = first or self._interpreter()
             err = self._call(v, '_boot', self._boot_data(v, boot))
