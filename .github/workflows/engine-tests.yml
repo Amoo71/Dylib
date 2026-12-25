@@ -40,8 +40,12 @@ jobs:
       - run: python3 -IB scripts/test_ue_paks.py "$RUNNER_TEMP/packer"
       - run: python3 -IB scripts/test_fps60.py
       - run: python3 -IB scripts/test_ue_split.py "$RUNNER_TEMP/packer"
-      - name: Register x18
+      - name: Shader text rules on several cores
         run: |
           sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends glslang-tools spirv-cross
+          python3 -IB scripts/test_msl_workers.py "$RUNNER_TEMP/packer"
+      - name: Register x18
+        run: |
           sudo apt-get -qy install --no-install-recommends qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross libcapstone-dev clang
           python3 -IB scripts/test_x18.py
