@@ -329,10 +329,10 @@ index 2a0c88a..fbb08a7 100644
      while i < len(args) and args[i].startswith('-'):
 diff --git a/NSPiOS/scripts/test_fork_workers.py b/NSPiOS/scripts/test_fork_workers.py
 new file mode 100644
-index 0000000..b071a9c
+index 0000000..bcbe3e5
 --- /dev/null
 +++ b/NSPiOS/scripts/test_fork_workers.py
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,241 @@
 +"""py/nspios_engine/fork_workers.py: interpreters in place of the shader translator's forked workers.
 +
 +    python3 -IB scripts/test_fork_workers.py [packer]
@@ -346,7 +346,7 @@ index 0000000..b071a9c
 +
 +HERE = Path(__file__).resolve().parent
 +sys.path.insert(0, str(HERE.parent / 'py'))
-+real_run = subprocess.run
++real_run, real_popen = subprocess.run, subprocess.Popen   # the engine replaces both
 +work = Path(tempfile.mkdtemp(prefix='fork-workers-'))
 +fails = []
 +def check(what, ok, more=''):
@@ -517,10 +517,11 @@ index 0000000..b071a9c
 +            rows.append('%s_test.bin\t0\t%s\t%s\ttest %s\n' % (st, {'ps': 'pixel', 'vs': 'vertex', 'cs': 'compute'}[st], key, key))
 +            if st == 'cs': facts.append('%s\t{"local": [8, 8, 1], "shared": 0}\n' % key)
 +        (pkg / (st + '_test.bin')).write_bytes(blob)
-+    import concurrent.futures.thread as cft
-+    def glslang(j): return os.spawnvp(os.P_WAIT, 'glslangValidator', ['glslangValidator', '-V', str(j[0]), '-o', str(j[1])])
-+    with cft.ThreadPoolExecutor(4) as ex: rcs = list(ex.map(glslang, jobs))
-+    check('%d SPIR-V shaders made' % len(jobs), not any(rcs))
++    said = []
++    for at in range(0, len(jobs), 8):
++        ps = [real_popen(['glslangValidator', '-V', str(a), '-o', str(b)], stdout=subprocess.PIPE, text=True) for a, b in jobs[at:at + 8]]
++        said += [o for o, p in [(p.communicate()[0], p) for p in ps] if p.returncode]
++    check('%d SPIR-V shaders made' % len(jobs), not said, said[:1])
 +    game.mkdir(parents=True, exist_ok=True)
 +    (game / 'game.tsv').write_text('\n'.join('\t'.join(r) for r in (
 +        ('title_id', TID), ('program_id', TID), ('name', 'Test'), ('ipa', 'Test.ipa'), ('app_category', 'public.app-category.games'),
