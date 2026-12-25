@@ -329,7 +329,7 @@ index 2a0c88a..fbb08a7 100644
      while i < len(args) and args[i].startswith('-'):
 diff --git a/NSPiOS/scripts/test_fork_workers.py b/NSPiOS/scripts/test_fork_workers.py
 new file mode 100644
-index 0000000..6545827
+index 0000000..b071a9c
 --- /dev/null
 +++ b/NSPiOS/scripts/test_fork_workers.py
 @@ -0,0 +1,240 @@
@@ -337,8 +337,8 @@ index 0000000..6545827
 +
 +    python3 -IB scripts/test_fork_workers.py [packer]
 +
-+Part 1 runs a small script of the same shape as dmsh_build.py. Part 2 (with a packer; needs gcc, glslang-tools and
-+spirv-cross) runs dmsh_build.py itself on shaders made here, with workers and with threads: the same library, faster.
++Part 1 runs a small script of the same shape as dmsh_build.py. Part 2 (with a packer; needs gcc, libzstd-dev, glslang-tools
++and spirv-cross) runs dmsh_build.py itself on shaders made here, with workers and with threads: the same library, faster.
 +Only the translator from Switch code is a stand-in there; it hands out SPIR-V that glslangValidator made.
 +"""
 +import io, json, os, shutil, struct, subprocess, sys, tempfile, textwrap, time
@@ -373,7 +373,7 @@ index 0000000..6545827
 +int nspios_dmsh_xlate_main(int argc, const char **argv) { return go(getenv("STAND_IN_XLATE"), argc, argv, -1, -1); }
 +''')
 +lib = work / 'libnative.so'
-+real_run(['gcc', '-shared', '-fPIC', '-O1', '-o', str(lib), str(work / 'native.c')], check=True)
++real_run(['gcc', '-shared', '-fPIC', '-O1', '-o', str(lib), str(work / 'native.c'), '-Wl,--no-as-needed', *(['-lzstd'] if len(sys.argv) > 1 else [])], check=True)
 +os.environ['NSPIOS_NATIVE_LIB'] = os.environ['NSPIOS_XLATE_LIB'] = str(lib)
 +from nspios_engine import packer as engine, fork_workers   # noqa: E402
 +engine._install()
@@ -518,7 +518,7 @@ index 0000000..6545827
 +            if st == 'cs': facts.append('%s\t{"local": [8, 8, 1], "shared": 0}\n' % key)
 +        (pkg / (st + '_test.bin')).write_bytes(blob)
 +    import concurrent.futures.thread as cft
-+    def glslang(j): return os.spawnvp(os.P_WAIT, 'glslangValidator', ['glslangValidator', '-V', '--quiet', str(j[0]), '-o', str(j[1])])
++    def glslang(j): return os.spawnvp(os.P_WAIT, 'glslangValidator', ['glslangValidator', '-V', str(j[0]), '-o', str(j[1])])
 +    with cft.ThreadPoolExecutor(4) as ex: rcs = list(ex.map(glslang, jobs))
 +    check('%d SPIR-V shaders made' % len(jobs), not any(rcs))
 +    game.mkdir(parents=True, exist_ok=True)

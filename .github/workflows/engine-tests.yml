@@ -46,7 +46,7 @@ jobs:
       - name: Shader translation on all cores
         run: |
           sudo apt-get -q update
-          sudo apt-get -qy install --no-install-recommends glslang-tools spirv-cross
+          sudo apt-get -qy install --no-install-recommends glslang-tools spirv-cross libzstd-dev
           python3 -IB scripts/test_fork_workers.py "$RUNNER_TEMP/packer"
       - name: Register x18
         run: |
