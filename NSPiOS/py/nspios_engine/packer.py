@@ -722,6 +722,35 @@ def _run_nxn_pack(script):
     return True
 
 
+def _run_shader_split(script):
+    """Run shader_split.py as __main__ with the faster reading of Unreal paks (ue_split.py). The file itself stays as it
+    is: its content is part of the key under which finished splits are kept. False: start as before."""
+    import types
+    try:
+        src = Path(script).read_text(encoding='utf-8')
+    except OSError:
+        return False
+    cut = src.rfind("\nif __name__ == '__main__':")
+    if cut < 0:
+        return False
+    mod = types.ModuleType('__main__')
+    mod.__file__, mod.__builtins__ = script, __builtins__
+    saved_main = sys.modules.get('__main__')
+    sys.modules['__main__'] = mod
+    try:
+        exec(compile(src[:cut] + '\n', script, 'exec'), mod.__dict__)
+        try:
+            from . import ue_split
+            ue_split.hook(mod.__dict__)
+        except Exception as e:   # noqa: BLE001 - slower, but complete
+            print('Unreal paks are read the slow way (%s: %s)' % (type(e).__name__, e), flush=True)
+        exec(compile('\n' * src.count('\n', 0, cut) + src[cut:], script, 'exec'), mod.__dict__)
+    finally:
+        if saved_main is not None:
+            sys.modules['__main__'] = saved_main
+    return True
+
+
 # Unreal games with shaders directly in the paks (ue_legacy, e.g. Stray): step_ue_shaders only looks for shader archives
 # (.ushaderbytecode) and stopped without one, although shader_split.py extracts these shaders itself (ue_legacy_jobs,
 # with the game's decoder through gamedec). Without an archive but with inline shaders it therefore continues.
@@ -1817,6 +1846,8 @@ def _run_python(args, cwd, env, stdout, stderr):
                     sys.path.insert(0, os.path.dirname(script))
                     if os.path.basename(script) == 'nxn_pack.py' and _run_nxn_pack(script):
                         pass
+                    elif os.path.basename(script) == 'shader_split.py' and _run_shader_split(script):
+                        pass
                     else:
                         runpy.run_path(script, run_name='__main__')
             except _Exec as e:
@@ -1996,6 +2027,7 @@ def pack(args):
         from . import gamedec as _gd
         _gd.LOG_PATH = str(Path(args['dump']).parent / 'gamedec.log')
         open(_gd.LOG_PATH, 'w').close()
+        _gd.new_run()
         _gd.log('JIT %s' % ('on' if _gd.available() else 'off'))
     except Exception:
         pass

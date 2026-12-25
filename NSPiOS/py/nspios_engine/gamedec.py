@@ -19,6 +19,33 @@ TOOL_NAMES = ('gamedec', 'gamedec.exe')
 # by whoever asks after an error; a decoder failing silently (shaders are then simply missing) would stay invisible.
 LOG_PATH = None
 
+# Requests of this run over all threads (the app reads them from the log): answered or not, failed, and guesses refused.
+# A blind scan only supposes many streams (shader_split.oodle_supposed); that the decoder refuses one is no failure.
+_count_lock = threading.Lock()
+asked = failed = refused = 0
+guess = threading.local()       # .on: the request of this thread is such a guess
+
+
+def new_run():
+    global asked, failed, refused
+    with _count_lock:
+        asked = failed = refused = 0
+
+
+def count(n=1, bad=0, no=0):
+    global asked, failed, refused
+    with _count_lock:
+        before, asked = asked, asked + n
+        failed += bad
+        refused += no
+        if asked in (1, 10, 100, 1000) or before // 50000 != asked // 50000:
+            log('DM_OODLE_SERVE: %d requests so far, %d failed' % (asked, failed))
+        return before, failed
+
+
+def totals():
+    return 'DM_OODLE_SERVE: %d requests, %d failed (%d guesses refused)' % (asked, failed, refused)
+
 
 def log(text):
     if not LOG_PATH:
@@ -44,6 +71,12 @@ def _lib():
         lib.nspios_gamedec_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_void_p,
                                               ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
         lib.nspios_gamedec_decode.restype = ctypes.c_int64
+        try:
+            lib.nspios_gamedec_blocks.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint64,
+                                                  ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+            lib.nspios_gamedec_blocks.restype = ctypes.c_int64
+        except AttributeError:
+            pass
         _fn = lib
     return _fn
 
@@ -99,6 +132,19 @@ def decode(handle, comp, n, legacy=False):
     return None, err.value.decode(errors='replace')
 
 
+def decode_blocks(handle, fd, table, raw):
+    """Blocks [offset, stored size, unpacked size, 1 when not compressed] of an open file (array 'Q', four values each)
+    → their `raw` bytes (bytearray), or None. Runs beside other calls and without Python's lock (Native/gamedec.c)."""
+    out = bytearray(raw)
+    err = ctypes.create_string_buffer(256)
+    n = len(table) // 4
+    if _lib().nspios_gamedec_blocks(handle, fd, table.buffer_info()[0], n, ctypes.byref(ctypes.c_char.from_buffer(out)),
+                                    err, len(err)) != n:
+        return None
+    count(n)
+    return out
+
+
 class Popen:
     """Replacement for subprocess.Popen([gamedec, game folder], stdin=PIPE, stdout=PIPE, stderr=…)."""
 
@@ -109,10 +155,8 @@ class Popen:
         # Here the packer's workers are threads and share this object (shader_split.py keeps one decoder per
         # 'process'): request and reply buffers are therefore per thread, otherwise the bytes of two requests get mixed up
         self._tls = threading.local()
-        self._cond = threading.Condition()
         self._closed = False
         self._bad = 0
-        self._n = 0
         self._err = stderr if hasattr(stderr, 'write') else None
         argv = [os.fspath(a) for a in args]
         self.stdin = _In(self)
@@ -161,15 +205,12 @@ class Popen:
             comp = bytes(buf[16:16 + cl])
             del buf[:16 + cl]
             body, why = decode(self._h, comp, rl, legacy) if rl else (b'', '')   # C side: a mutex of its own
-            with self._cond:
-                n = self._n
-                self._n += 1
-                if body is None:
-                    self._bad += 1
-                if self._n in (1, 10, 100, 1000) or self._n % 5000 == 0:
-                    log('DM_OODLE_SERVE: %d requests so far, %d failed' % (self._n, self._bad))
+            guessed = body is None and getattr(guess, 'on', False)
+            n, bad = count(1, int(body is None and not guessed), int(guessed))
             if body is None:
-                if self._bad <= 8:
+                if not guessed:
+                    self._bad += 1
+                if not guessed and bad <= 8:
                     self._say('[RED] DM_OODLE_SERVE: request %d (%d -> %d bytes) failed: %s\n' % (n, cl, rl, why))
                 out += struct.pack('<Q', 0)
             else:
@@ -188,7 +229,7 @@ class Popen:
     def _close_in(self):
         if not self._closed:
             self._closed = True
-            self._say('DM_OODLE_SERVE: %d requests, %d failed\n' % (self._n, self._bad))
+            self._say(totals() + '\n')
             if self.returncode is None:
                 self.returncode = 1 if self._bad else 0
 

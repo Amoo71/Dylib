@@ -610,6 +610,7 @@ static __thread sigjmp_buf *t_jb;
 static __thread int t_fault_sig;
 static __thread uint64_t t_fault_addr, t_unknown;
 
+#define MAX_LANES 8
 struct gd {
     region_t r;
     uint64_t base;                     // main's address: text at the end of the code part, data right after it
@@ -622,6 +623,8 @@ struct gd {
     uint64_t scratch; uint64_t scratch_size;
     char desc[768];
     pthread_mutex_t lock;
+    struct gd *lane[MAX_LANES]; int lane_busy[MAX_LANES];   // see nspios_gamedec_blocks
+    pthread_mutex_t lane_lock; pthread_cond_t lane_free;
 };
 
 static uint64_t heap_alloc(gd_t *g, uint64_t n, uint64_t align) {
@@ -828,8 +831,11 @@ static void gd_free(gd_t *g) {
     for (int i = 0; i < g->nimports; i++) free(g->imports[i]);
     free(g->imports);
     if (g->heap) munmap(g->heap, g->heap_size);
+    for (int i = 0; i < MAX_LANES; i++) if (g->lane[i]) { munmap(g->lane[i]->heap, g->lane[i]->heap_size); free(g->lane[i]); }
     region_put(&g->r);
     pthread_mutex_destroy(&g->lock);
+    pthread_mutex_destroy(&g->lane_lock);
+    pthread_cond_destroy(&g->lane_free);
     free(g);
 }
 
@@ -850,6 +856,8 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
            (unsigned long long)n.nrel, (unsigned long long)n.nsym);
     g = calloc(1, sizeof *g);
     pthread_mutex_init(&g->lock, NULL);
+    pthread_mutex_init(&g->lane_lock, NULL);
+    pthread_cond_init(&g->lane_free, NULL);
 
     // The decoder
     uint64_t lz5 = nso_export(&n, "LZ5_decompress_safe");
@@ -1048,11 +1056,10 @@ static int64_t run_api(gd_t *g, uint64_t c, int64_t cl, uint64_t r, int64_t rl) 
     return pos;
 }
 
-static void *decode_thread(void *arg) {
-    job_t *j = arg; gd_t *g = j->g;
+__attribute__((noinline)) static void decode_one(job_t *j) {   // on a guarded thread with a stack of its own
+    gd_t *g = j->g;
     sigjmp_buf jb;
     t_gd = g; t_unknown = 0; t_fault_sig = 0; t_fault_pc = 0;
-    exc_guard_this_thread();
     g->brk = g->mark;
     uint64_t c = heap_alloc(g, j->clen ? j->clen : 1, 16), r = heap_alloc(g, j->rlen + 0x10000, 16);
     if (!c || !r) { snprintf(j->err, j->el, "the decoder's heap is full (%llu → %llu bytes)", (unsigned long long)j->clen, (unsigned long long)j->rlen); j->got = -7; goto out; }
@@ -1095,6 +1102,11 @@ static void *decode_thread(void *arg) {
 out:
     g->brk = g->mark;
     t_gd = NULL;
+}
+
+static void *decode_thread(void *arg) {
+    exc_guard_this_thread();
+    decode_one(arg);
     return NULL;
 }
 
@@ -1137,4 +1149,121 @@ __attribute__((visibility("default"))) int64_t nspios_gamedec_decode(void *h, co
     trace_cur("block #%llu done, %llu failed so far; %llu tried again, %llu of them decoded then", (unsigned long long)no,
               (unsigned long long)bad, (unsigned long long)retried, (unsigned long long)rescued);
     return j.got;
+}
+
+// MARK: - Many blocks at once
+// An Unreal pak is hundreds of thousands of 64 KB blocks. One request per block, one at a time, keeps a single core busy
+// for a long time. Here a whole file's blocks are read and decoded in one call, and several calls run side by side: each
+// takes a lane, which shares main's code and data and has a heap and scratch memory of its own (the engine calls the same
+// function from many threads too). A failure is only reported: the caller then takes the way above, block by block.
+
+#define LANE_HEAP (96ull << 20)
+#define LANE_BLOCK (24ull << 20)   // larger blocks go block by block
+
+typedef struct { uint64_t off, clen, rlen, stored; } block_t;
+typedef struct { gd_t *lane; int fd; const block_t *b; uint64_t n; uint8_t *out; int64_t done; char err[256]; } batch_t;
+
+static int lane_take(gd_t *g) {
+    int k = -1;
+    pthread_mutex_lock(&g->lane_lock);
+    for (;;) {
+        for (int i = 0; i < MAX_LANES; i++) if (!g->lane_busy[i]) { k = i; g->lane_busy[i] = 1; break; }
+        if (k >= 0) break;
+        pthread_cond_wait(&g->lane_free, &g->lane_lock);
+    }
+    pthread_mutex_unlock(&g->lane_lock);
+    if (g->lane[k]) return k;
+    gd_t *l = calloc(1, sizeof *l);
+    void *heap = l ? mmap(NULL, LANE_HEAP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
+    if (heap == MAP_FAILED) {
+        free(l);
+        pthread_mutex_lock(&g->lane_lock);
+        g->lane_busy[k] = 0; pthread_cond_signal(&g->lane_free);
+        pthread_mutex_unlock(&g->lane_lock);
+        return -1;
+    }
+    l->base = g->base; l->image_size = g->image_size; l->kind = g->kind;
+    l->f_dec = g->f_dec; l->f_some = g->f_some; l->f_msn = g->f_msn; l->f_create = g->f_create;
+    l->imports = g->imports; l->nimports = g->nimports;
+    l->heap = heap; l->heap_size = LANE_HEAP; l->scratch_size = g->scratch_size;
+    l->scratch = heap_alloc(l, l->scratch_size, 64);
+    l->mark = l->brk;
+    g->lane[k] = l;
+    return k;
+}
+
+static void lane_give(gd_t *g, int k) {
+    pthread_mutex_lock(&g->lane_lock);
+    g->lane_busy[k] = 0;
+    pthread_cond_signal(&g->lane_free);
+    pthread_mutex_unlock(&g->lane_lock);
+}
+
+static int read_all(int fd, uint8_t *to, uint64_t n, uint64_t off) {
+    while (n) {
+        ssize_t k = pread(fd, to, n, (off_t)off);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return -1;
+        to += k; off += (uint64_t)k; n -= (uint64_t)k;
+    }
+    return 0;
+}
+
+static void *batch_thread(void *arg) {
+    batch_t *t = arg;
+    exc_guard_this_thread();
+    uint64_t most = 0;
+    for (uint64_t i = 0; i < t->n; i++) if (!t->b[i].stored && t->b[i].clen > most) most = t->b[i].clen;
+    uint8_t *comp = malloc(most ? most : 1), *out = t->out;
+    if (!comp) { snprintf(t->err, sizeof t->err, "no memory"); return NULL; }
+    for (uint64_t i = 0; i < t->n; i++) {
+        const block_t *b = &t->b[i];
+        if (read_all(t->fd, b->stored ? out : comp, b->stored ? b->rlen : b->clen, b->off) != 0) {
+            snprintf(t->err, sizeof t->err, "read error at %#llx", (unsigned long long)b->off); break;
+        }
+        if (!b->stored) {
+            job_t j = { t->lane, comp, b->clen, out, b->rlen, 0, -1, t->err, sizeof t->err };
+            for (int tries = 0; tries < 4; tries++) {   // again: see nspios_gamedec_decode
+                j.got = -1; t->err[0] = 0;
+                decode_one(&j);
+                if (j.got == (int64_t)b->rlen) break;
+            }
+            if (j.got != (int64_t)b->rlen) {
+                if (!t->err[0]) snprintf(t->err, sizeof t->err, "the decoder returned %lld", (long long)j.got);
+                break;
+            }
+        }
+        out += b->rlen;
+        t->done++;
+    }
+    free(comp);
+    return NULL;
+}
+
+// n blocks of the open file, decoded one after the other into out (the sum of all rlen). Blocks decoded; less than n: err says why.
+__attribute__((visibility("default"))) int64_t nspios_gamedec_blocks(void *h, int fd, const uint64_t *table, uint64_t n, uint8_t *out,
+                                                                    char *err, size_t el) {
+    gd_t *g = h;
+    const block_t *b = (const block_t *)table;
+    if (err && el) err[0] = 0;
+    if (!g) return -1;
+    for (uint64_t i = 0; i < n; i++)
+        if (!b[i].stored && (b[i].clen > LANE_BLOCK || b[i].rlen > LANE_BLOCK)) { snprintf(err, el, "block too large"); return -1; }
+    int k = lane_take(g);
+    if (k < 0) { snprintf(err, el, "no memory for a decoder lane"); return -1; }
+    batch_t t = { g->lane[k], fd, b, n, out, 0, "" };
+    pthread_attr_t at; pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 64u << 20);
+    pthread_t th;
+    int rc = pthread_create(&th, &at, batch_thread, &t);
+    pthread_attr_destroy(&at);
+    if (rc == 0) pthread_join(th, NULL);
+    lane_give(g, k);
+    if (rc != 0) { snprintf(err, el, "no thread"); return -1; }
+    if (t.done != (int64_t)n) {
+        static _Atomic int told;
+        if (told++ < 20) tracef("batch of %llu blocks stopped at block %lld: %s", (unsigned long long)n, (long long)t.done, t.err);
+        snprintf(err, el, "%s", t.err);
+    }
+    return t.done;
 }

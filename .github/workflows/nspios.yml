@@ -134,6 +134,7 @@ jobs:
         run: |
           ./scripts/fetch_deps.sh
           python3 -IB scripts/test_ue_paks.py py/packer
+          python3 -IB scripts/test_ue_split.py py/packer
           python3 -IB scripts/test_fps60.py
           # no bytecode in the app: it contains the paths of the build machine
           find py -name __pycache__ -type d -prune -exec rm -rf {} +

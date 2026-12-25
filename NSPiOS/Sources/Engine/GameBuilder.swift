@@ -526,7 +526,8 @@ final class GameBuilder: ObservableObject {
         let watcher = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
-                if let line = Self.lastLine(of: log) { self?.progress = line }
+                guard let line = Self.lastLine(of: log) else { continue }
+                self?.progress = line.contains("splitting the shaders") ? Self.splitProgress(in: dump) ?? line : line
             }
         }
         defer { watcher.cancel() }
@@ -617,6 +618,26 @@ final class GameBuilder: ObservableObject {
         for id in Set([titleID, profile ?? titleID]) {
             try? fm.removeItem(at: packerPath.appendingPathComponent("dm/games/\(id)", isDirectory: true))
         }
+    }
+
+    /// How far the shader split is: py/nspios_engine/ue_split.py writes "packages: 120/4000" to its log.
+    nonisolated static func splitProgress(in dump: URL) -> String? {
+        let fm = FileManager.default
+        let work = (try? fm.contentsOfDirectory(at: dump, includingPropertiesForKeys: nil)) ?? []
+        for dir in work where dir.lastPathComponent.hasSuffix("_pack") {
+            guard let handle = try? FileHandle(forReadingFrom: dir.appendingPathComponent("logs/shader_split.log")) else { continue }
+            defer { try? handle.close() }
+            let size = (try? handle.seekToEnd()) ?? 0
+            try? handle.seek(toOffset: size > 4096 ? size - 4096 : 0)
+            guard let data = try? handle.readToEnd(),
+                  let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last(where: { $0.hasPrefix("packages: ") })
+            else { continue }
+            let n = line.dropFirst("packages: ".count).split(separator: "/").compactMap { Int($0) }
+            guard n.count == 2, n[1] > 0 else { continue }
+            return L("Reading the game's shaders: \(n[0] * 100 / n[1]) % (\(n[0]) of \(n[1]) files)",
+                     "Lese die Shader des Spiels: \(n[0] * 100 / n[1]) % (\(n[0]) von \(n[1]) Dateien)")
+        }
+        return nil
     }
 
     nonisolated static func lastLine(of url: URL) -> String? {
