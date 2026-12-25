@@ -74,10 +74,54 @@ print('native scan: ok (%d of 60000 with a candidate; %.0f MB/s)' % (yes, 16 / f
 
 # 2. Many decoders side by side (needs Apple's headers and an ARM CPU, as on the iPhone)
 if sys.platform == 'darwin' and platform.machine() == 'arm64':
-    exe = Path(tmp.name) / 'lanes'
-    subprocess.run(['clang', '-O2', '-w', '-I', str(root / 'Vendor/lz4/lib'), str(root / 'scripts/test_gamedec.c'),
+    exe, cap = Path(tmp.name) / 'lanes', root / 'Vendor/capstone'
+    subprocess.run(['clang', '-O2', '-w', '-I', str(root / 'Vendor/lz4/lib'), '-DCAPSTONE_HAS_ARM64', '-DCAPSTONE_USE_SYS_DYN_MEM',
+                    '-I', str(cap / 'include'), '-I', str(cap), str(root / 'scripts/test_gamedec.c'), str(root / 'Native/x18.c'),
+                    *(str(cap / f) for f in ('cs.c', 'Mapping.c', 'MCInst.c', 'MCInstrDesc.c', 'MCRegisterInfo.c', 'SStream.c', 'utils.c')),
+                    *map(str, (cap / 'arch/AArch64').glob('*.c')),
                     str(root / 'Vendor/lz4/lib/lz4.c'), '-lz', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True, timeout=300)
+
+# A build after one that was ended in the middle goes on from there, with fewer files at a time
+game = Path(tmp.name) / 'game'
+game.mkdir()
+pak_file = game / 'a.pak'
+pak_file.write_bytes(b'pak')
+gamedec.LOG_PATH = str(game / 'gamedec.log')
+asked = []
+
+
+def session(jobs, end=True, bad=()):
+    """One 'process' of the split over jobs; end=False: the app is gone before main returns."""
+    def scan(job):
+        asked.append(job[2][1])
+        return job[1], {'k' + job[2][1][0]: (b'code', 1)}, {('a', 'b')}, ('unreadable', 'why', 1) if job[2][1] in bad else {}
+    g = dict.fromkeys(ue_split.NEEDED, lambda *a: None)
+    g.update(UE_LEGACY='L', UE_IO='I', _PAKS={}, scan_file=scan, __file__=__file__)
+    g['main'] = lambda: [g['scan_file']((str(pak_file), 'a.pak', ('L', (n,)))) for n in jobs]
+    assert ue_split.hook(g)
+    if end:
+        return g['main']()
+    clear, unlink = ue_split.Parts.clear, ue_split.Lanes.end
+    ue_split.Parts.clear = ue_split.Lanes.end = lambda self: None
+    try:
+        return g['main']()
+    finally:
+        ue_split.Parts.clear, ue_split.Lanes.end = clear, unlink
+
+
+first = session('abc', end=False, bad=[('b',)])
+assert len(asked) == 3 and os.environ['NSPIOS_DECODER_LANES'] == '8'
+again = session('abcd', end=False)
+assert asked[3:] == [('b',), ('d',)] and again[0] == first[0] and again[2] == first[2] and os.environ['NSPIOS_DECODER_LANES'] == '2'
+pak_file.write_bytes(b'other')
+session('a')
+assert asked[5:] == [('a',)] and os.environ['NSPIOS_DECODER_LANES'] == '1'
+assert sorted(p.name for p in game.iterdir()) == ['a.pak'], list(game.iterdir())
+session('a')
+assert len(asked) == 7 and os.environ['NSPIOS_DECODER_LANES'] == '8'
+gamedec.LOG_PATH = None
+print('interrupted builds: ok')
 if len(sys.argv) < 2:
     sys.exit()
 

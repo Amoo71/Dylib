@@ -9,10 +9,13 @@ every byte held Python's lock: a pak of several gigabytes took most of an hour. 
     shader_split.py then runs on those packages only, unchanged
   * .ubulk/.uptnl are left out: the bulk data of textures, meshes and sounds; shader maps are in the .uexp
   * the number of files done goes to the log, where the app reads it
+  * what a part of the files gave is kept until the split is done: if iOS ends the app, the next build goes on from there
+    (Parts), with fewer decoders at a time (Lanes)
 
 Whatever does not fit (encrypted, other methods, a block that fails) takes the way shader_split.py goes by itself.
 """
-import array, contextlib, ctypes, os, re, threading, time
+import array, contextlib, ctypes, hashlib, os, pickle, re, shutil, threading, time
+from pathlib import Path
 
 from . import gamedec
 
@@ -20,7 +23,7 @@ PLAIN = {'', 'Zlib', 'LZ4', 'Zstd'}
 BULK = ('.ubulk', '.uptnl')
 MAX_RAW = 1 << 31
 NEEDED = ('ue_legacy_jobs', 'ue_legacy_shaders', 'ue_io_shaders', 'ue_packages', 'ue_inline_shaders', 'oodle',
-          'oodle_supposed', 'uepak', '_PAKS', 'UE_LEGACY', 'UE_IO', 'main')
+          'oodle_supposed', 'uepak', '_PAKS', 'UE_LEGACY', 'UE_IO', 'scan_file', 'main')
 
 
 def _scanner():
@@ -116,14 +119,90 @@ class Progress:
     def __init__(self):
         self.lock, self.done, self.total, self.shown = threading.Lock(), 0, 0, 0.0
 
-    def step(self):
+    def step(self, n=1):
         with self.lock:
-            self.done += 1
+            self.done += n
             now = time.monotonic()
             if now - self.shown < 1 and self.done != self.total:
                 return
             self.shown = now
             print('packages: %d/%d' % (self.done, self.total), flush=True)
+
+
+class Lanes:
+    """How many files the decoder takes at a time. The file exists while a split runs; one left over means the app was ended in
+    the middle: the next split takes a third of the number."""
+
+    def __init__(self, folder):
+        self.path = folder and folder / 'decoder.lanes'
+
+    def start(self):
+        if not self.path:
+            return
+        n = 8
+        with contextlib.suppress(OSError, ValueError):
+            n = max(1, int(self.path.read_text()) // 3)
+            print('the last build ended in the middle: at most %d file(s) at once' % n, flush=True)
+        os.environ['NSPIOS_DECODER_LANES'] = str(n)
+        with contextlib.suppress(OSError):
+            self.path.write_text(str(n))
+
+    def end(self):
+        if self.path:
+            with contextlib.suppress(OSError):
+                self.path.unlink(missing_ok=True)
+
+
+class Parts:
+    """Results of finished parts of the split, one file each, for the build after an interrupted one."""
+
+    def __init__(self, folder, script):
+        self.root = folder and folder / 'split_parts'
+        self.dir = None
+        if self.root:
+            with contextlib.suppress(OSError):
+                self.dir = self.root / hashlib.sha256(Path(script).read_bytes() + b'1').hexdigest()[:16]
+
+    def path(self, job):
+        """The file for a job, or None: not kept."""
+        if not self.dir:
+            return None
+        try:
+            stamp = []
+            base = str(job[0])
+            real = base[:base.index('.img') + 4] if '.img' in base and not os.path.exists(base) else base
+            for p in (real, real[:-5] + '.ucas'):
+                if os.path.exists(p):
+                    st = os.stat(p)
+                    stamp.append((st.st_size, st.st_mtime_ns))
+            return self.dir / hashlib.sha256(repr((os.path.basename(base), job[1], stamp, job[2])).encode()).hexdigest()[:32]
+        except (OSError, TypeError):
+            return None
+
+    @staticmethod
+    def load(path):
+        try:
+            with open(path, 'rb') as f:
+                return pickle.load(f)
+        except Exception:   # noqa: BLE001 - not there or not whole: the part is read again
+            return None
+
+    def save(self, path, result):
+        part = path.with_name(path.name + '.part')
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(self.dir).free < 2 << 30:
+                return
+            with open(part, 'wb') as f:
+                pickle.dump(result, f, protocol=5)
+            os.replace(part, path)
+        except Exception:   # noqa: BLE001 - only a help for later
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
+
+    def clear(self):
+        if self.root:
+            shutil.rmtree(self.root, ignore_errors=True)
 
 
 def hook(g):
@@ -134,6 +213,9 @@ def hook(g):
     find_jobs, search, supposed, main = g['ue_legacy_jobs'], g['ue_inline_shaders'], g['oodle_supposed'], g['main']
     may_hold, decoder, progress, opening = _scanner(), _decoder(), Progress(), threading.Lock()
     seeking = threading.RLock()
+    scan = g['scan_file']
+    folder = Path(gamedec.LOG_PATH).parent if gamedec.LOG_PATH else None
+    lanes, parts = Lanes(folder), Parts(folder, g.get('__file__', __file__))
 
     def ue_legacy_jobs(*a, **k):
         jobs, taken = find_jobs(*a, **k)
@@ -201,13 +283,31 @@ def hook(g):
         finally:
             gamedec.guess.on = False
 
+    def scan_file(job, *a, **k):
+        kind = job[2] if len(job) > 2 and isinstance(job[2], tuple) and job[2] else None
+        path = parts.path(job) if kind and kind[0] in (g['UE_LEGACY'], g['UE_IO']) else None
+        if path is None:
+            return scan(job, *a, **k)
+        kept = parts.load(path)
+        if kept is not None:
+            progress.step(len(kind[1]))
+            return kept
+        result = scan(job, *a, **k)
+        if not isinstance(result[-1], tuple):   # a tuple: some files could not be read
+            parts.save(path, result)
+        return result
+
     def run():
+        lanes.start()
         try:
-            return main()
+            result = main()
+            parts.clear()
+            return result
         finally:
+            lanes.end()
             if gamedec.asked:
                 gamedec.log(gamedec.totals())
 
     g.update(ue_legacy_jobs=ue_legacy_jobs, ue_inline_shaders=ue_inline_shaders, ue_legacy_shaders=ue_legacy_shaders,
-             ue_io_shaders=ue_io_shaders, oodle_supposed=oodle_supposed, main=run)
+             ue_io_shaders=ue_io_shaders, oodle_supposed=oodle_supposed, scan_file=scan_file, main=run)
     return True

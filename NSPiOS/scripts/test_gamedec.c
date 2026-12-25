@@ -54,7 +54,7 @@ int main(void) {
     }
     G = calloc(1, sizeof *G);
     pthread_mutex_init(&G->lock, NULL); pthread_mutex_init(&G->lane_lock, NULL); pthread_cond_init(&G->lane_free, NULL);
-    G->kind = 3; G->base = 0; G->f_dec = (uint64_t)(uintptr_t)fake_decoder; G->scratch_size = 16ull << 20;
+    G->lanes = MAX_LANES; G->kind = 3; G->base = 0; G->f_dec = (uint64_t)(uintptr_t)fake_decoder; G->scratch_size = 16ull << 20;
     pthread_t t[12];
     for (int i = 0; i < 12; i++) pthread_create(&t[i], NULL, work, NULL);
     for (int i = 0; i < 12; i++) pthread_join(t[i], NULL);

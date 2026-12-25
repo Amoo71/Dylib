@@ -27,7 +27,7 @@ targets:
       - path: Vendor/lz4/lib
         includes: [lz4.c]
       - path: Native
-        includes: [zstd_lib.c, gamedec.c, ue_scan.c]
+        includes: [zstd_lib.c, gamedec.c, ue_scan.c, x18.c]
         # zstd ships a module.modulemap; imported as a module, ZSTD_STATIC_LINKING_ONLY was missing
         compilerFlags: ["-fno-modules", "-DZSTD_STATIC_LINKING_ONLY"]
     settings:

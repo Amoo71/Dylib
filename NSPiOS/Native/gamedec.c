@@ -35,6 +35,7 @@
 #include <mach/thread_status.h>
 #include <libkern/OSCacheControl.h>
 #include "lz4.h"
+#include "x18.h"
 
 #define PAGE16 0x4000ull
 #define ROUND16(x) (((x) + PAGE16 - 1) & ~(PAGE16 - 1))
@@ -621,11 +622,22 @@ struct gd {
     char **imports; int nimports;
     uint8_t *heap; uint64_t heap_size, brk, mark;
     uint64_t scratch; uint64_t scratch_size;
-    char desc[768];
+    char desc[1280];
     pthread_mutex_t lock;
     struct gd *lane[MAX_LANES]; int lane_busy[MAX_LANES];   // see nspios_gamedec_blocks
     pthread_mutex_t lane_lock; pthread_cond_t lane_free;
+    int lanes;                         // how many may run side by side
 };
+
+// Memory with an unmapped page on both sides: code that runs past its end faults (the block fails) and changes nothing else
+static uint8_t *guarded_map(uint64_t n) {
+    uint8_t *p = mmap(NULL, n + 2 * PAGE16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) return NULL;
+    mprotect(p, PAGE16, PROT_NONE);
+    mprotect(p + PAGE16 + n, PAGE16, PROT_NONE);
+    return p + PAGE16;
+}
+static void guarded_unmap(uint8_t *p, uint64_t n) { if (p) munmap(p - PAGE16, n + 2 * PAGE16); }
 
 static uint64_t heap_alloc(gd_t *g, uint64_t n, uint64_t align) {
     if (align < 16) align = 16;
@@ -824,14 +836,107 @@ static void install_handlers(void) {
     }
 }
 
+// MARK: - Register x18
+// Apple's kernel clears x18 whenever a thread is interrupted; the decoder keeps values there (x18.c). Its functions are
+// rewritten to keep them in a slot of the thread. Which functions: everything the decoder can reach by calls, jumps and
+// function addresses in its code, and what lies around it (the rest of the Oodle library, reached through tables).
+
+#define X18_ROOM (4ull << 20)          // for the blocks, right in front of main's code
+#define X18_NEAR (1ull << 20)
+
+static pthread_key_t g_x18_key;
+static uint32_t g_x18_slot;            // byte offset from the thread register, 0: not known
+static pthread_once_t g_x18_once = PTHREAD_ONCE_INIT;
+static void x18_slot_setup(void) {
+    if (pthread_key_create(&g_x18_key, NULL) != 0) return;
+    uint64_t mark = 0x5a17c0de18ull, base;
+    pthread_setspecific(g_x18_key, (void *)(uintptr_t)mark);
+    __asm__("mrs %0, tpidrro_el0" : "=r"(base));
+    base &= ~7ull;
+    if (g_x18_key > 0 && g_x18_key < 4096 && *(volatile uint64_t *)(uintptr_t)(base + (uint64_t)g_x18_key * 8) == mark) g_x18_slot = (uint32_t)g_x18_key * 8;
+    pthread_setspecific(g_x18_key, NULL);
+}
+
+static uint64_t ftab_index(const ftab_t *t, uint64_t off) {   // the function holding off, t->n when there is none
+    uint64_t lo = 0, hi = t->n;
+    while (lo < hi) { uint64_t mid = (lo + hi) / 2; if (t->starts[mid] <= off) lo = mid + 1; else hi = mid; }
+    return lo ? lo - 1 : t->n;
+}
+
+static uint64_t ftab_end(const nso_t *m, const ftab_t *t, uint64_t f) { return f + 1 < t->n ? t->starts[f + 1] : m->text_end; }
+
+// Marks in pick (1) every function reachable from those already marked; returns how many are marked
+static uint64_t x18_reach(const nso_t *m, const ftab_t *t, uint8_t *pick) {
+    uint64_t *todo = malloc((t->n + 1) * 8), n = 0, count = 0;
+    if (!todo) return 0;
+    for (uint64_t f = 0; f < t->n; f++) if (pick[f]) todo[n++] = f;
+    while (n) {
+        uint64_t f = todo[--n], a = t->starts[f], e = ftab_end(m, t, f);
+        count++;
+        if (a + 4 <= m->text_end && W(m, a) == 0x58000050u) { pick[f] = 0; count--; continue; }   // an allocator taken over (our jump, with an address in it)
+        for (uint64_t pc = a; pc + 4 <= e; pc += 4) {
+            uint32_t w = W(m, pc); uint64_t to;
+            if ((w & 0x7C000000u) == 0x14000000u) {                       // b / bl
+                int64_t imm = w & 0x3FFFFFF; if (imm & 1 << 25) imm -= 1 << 26;
+                to = (uint64_t)((int64_t)pc + imm * 4);
+            } else if ((w & 0x9F000000u) == 0x90000000u && pc + 8 <= e) {  // adrp + add: the address of a function
+                uint32_t w2 = W(m, pc + 4); int k = 4;
+                while (k < 32 && pc + (uint64_t)k + 4 < e && !((w2 & 0xFFC00000u) == 0x91000000u && (w2 >> 5 & 31) == (w & 31))) { k += 4; w2 = W(m, pc + (uint64_t)k); }
+                if ((w2 & 0xFFC00000u) != 0x91000000u || (w2 >> 5 & 31) != (w & 31)) continue;
+                int64_t imm = (int64_t)((w >> 29 & 3) | (w >> 5 & 0x7FFFF) << 2); if (imm & 1 << 20) imm -= 1 << 21;
+                to = (uint64_t)((int64_t)(pc & ~0xFFFull) + imm * 4096) + (w2 >> 10 & 0xFFF);
+                uint64_t i = to < m->text_end ? ftab_index(t, to) : t->n;
+                if (i == t->n || t->starts[i] != to) continue;
+            } else continue;
+            if (to >= m->text_end || (to >= a && to < e)) continue;
+            uint64_t i = ftab_index(t, to);
+            if (i < t->n && !pick[i]) { pick[i] = 1; todo[n++] = i; }
+        }
+    }
+    free(todo);
+    return count;
+}
+
+// Rewrites main's image; blocks: X18_ROOM bytes that will stand right in front of it. 0 when all the decoder reaches is done.
+static int x18_apply(gd_t *g, nso_t *m, ftab_t *t, uint8_t *blocks, char *say, size_t sl) {
+    pthread_once(&g_x18_once, x18_slot_setup);
+    if (!g_x18_slot) { snprintf(say, sl, "x18 NOT replaced (no thread slot)"); return -1; }
+    if (!t->starts && ftab_load(m, t) != 0) { snprintf(say, sl, "x18 NOT replaced (no function table)"); return -1; }
+    uint8_t *pick = calloc(t->n + 1, 1);
+    uint64_t entry[4] = { g->f_dec, g->f_some, g->f_msn, g->f_create };
+    if (!pick) { snprintf(say, sl, "x18 NOT replaced (no memory)"); return -1; }
+    for (int i = 0; i < 4; i++) { uint64_t f = entry[i] ? ftab_index(t, entry[i]) : t->n; if (f < t->n) pick[f] = 1; }
+    uint64_t reached = x18_reach(m, t, pick), mid = g->f_dec ? g->f_dec : g->f_some;
+    // 1: the decoder itself; 2: what it reaches elsewhere in main (error paths) and its neighbours
+    uint8_t *rest = calloc(t->n + 1, 1);
+    x18_stats a, b;
+    int rc = rest ? 0 : -1;
+    for (uint64_t f = 0; rest && f < t->n; f++) {
+        uint64_t s = t->starts[f];
+        int near_it = s + X18_NEAR > mid && s < mid + X18_NEAR;
+        rest[f] = near_it ? !pick[f] && s + 4 <= m->text_end && W(m, s) != 0x58000050u : pick[f];
+        if (!near_it) pick[f] = 0;
+    }
+    int64_t at = -(int64_t)X18_ROOM;
+    if (!rc) rc = x18_rewrite(m->img, m->text_end, t->starts, t->n, pick, blocks, at, X18_ROOM, 0xD53BD060u, g_x18_slot, &a);
+    if (!rc) rc = x18_rewrite(m->img, m->text_end, t->starts, t->n, rest, blocks + a.used, at + (int64_t)a.used, X18_ROOM - a.used, 0xD53BD060u, g_x18_slot, &b);
+    if (!rc) snprintf(say, sl, "x18 replaced in %u functions of the decoder (%u places), %u left%s%s; elsewhere %u (%u), %u left; %llu reached",
+                      a.functions, a.sites, a.skipped, a.skipped ? ": main+" : "", a.skipped ? a.first_skipped : "",
+                      b.functions, b.sites, b.skipped, (unsigned long long)reached);
+    else snprintf(say, sl, "x18 NOT replaced (disassembler or memory)");
+    free(rest);
+    free(pick);
+    return rc == 0 && !a.skipped ? 0 : -1;
+}
+
 // MARK: - Open
 
 static void gd_free(gd_t *g) {
     if (!g) return;
     for (int i = 0; i < g->nimports; i++) free(g->imports[i]);
     free(g->imports);
-    if (g->heap) munmap(g->heap, g->heap_size);
-    for (int i = 0; i < MAX_LANES; i++) if (g->lane[i]) { munmap(g->lane[i]->heap, g->lane[i]->heap_size); free(g->lane[i]); }
+    guarded_unmap(g->heap, g->heap_size);
+    for (int i = 0; i < MAX_LANES; i++) if (g->lane[i]) { guarded_unmap(g->lane[i]->heap, g->lane[i]->heap_size); free(g->lane[i]); }
     region_put(&g->r);
     pthread_mutex_destroy(&g->lock);
     pthread_mutex_destroy(&g->lane_lock);
@@ -896,7 +1001,7 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         if (!imp_of_sym[r->sym]) { g->imports[g->nimports] = strdup(n.syms[r->sym].name); imp_of_sym[r->sym] = ++g->nimports; }
     }
     uint64_t stub_bytes = (uint64_t)(g->nimports + 1) * 24;
-    uint64_t code_need = ROUND16(stub_bytes) + g->text_pages, data_need = g->image_size - g->text_pages + PAGE16;
+    uint64_t code_need = ROUND16(stub_bytes) + X18_ROOM + g->text_pages, data_need = g->image_size - g->text_pages + PAGE16;
     g->stub_off = 0;                   // from the code part's start
     g->tls_off = g->image_size;        // from main's base
     tracef("asking for %llu MB of executable memory + %llu MB data (%s)", (unsigned long long)(code_need >> 20),
@@ -966,10 +1071,20 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
         }
     }
 
+    uint8_t *blocks = calloc(1, X18_ROOM);
+    char x18[256] = "x18 NOT replaced (no memory)";
+    int steady = blocks && x18_apply(g, &n, &ft, blocks, x18, sizeof x18) == 0;
+    const char *most = getenv("NSPIOS_DECODER_LANES");   // fewer after a build that did not end (ue_split.py)
+    g->lanes = most && atoi(most) > 0 && atoi(most) < MAX_LANES ? atoi(most) : MAX_LANES;
+    if (!steady && g->lanes > 2) g->lanes = 2;
+    tracef("%s; up to %d file(s) at once", x18, g->lanes);
+
     // Copy into place: text and stubs through the writable alias, data, bss and TLS directly
     uint8_t *text_w = (uint8_t *)(uintptr_t)(base + rw_off);
     uint8_t *data = (uint8_t *)(uintptr_t)(base + g->text_pages);
     memcpy(text_w, n.img, g->text_pages < n.size ? g->text_pages : n.size);
+    if (blocks) memcpy(text_w - X18_ROOM, blocks, X18_ROOM);
+    free(blocks);
     if (n.size < g->text_pages) memset(text_w + n.size, 0, g->text_pages - n.size);
     uint64_t dlen = n.size > g->text_pages ? n.size - g->text_pages : 0;
     if (dlen) memcpy(data, n.img + g->text_pages, dlen);
@@ -985,19 +1100,19 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
     }
     if (g->r.script) {
         sys_dcache_flush(stubs, ROUND16(stub_bytes));
-        sys_dcache_flush(text_w, g->text_pages);
+        sys_dcache_flush(text_w - X18_ROOM, X18_ROOM + g->text_pages);
     } else {
         if (mprotect(rx, g->r.size, PROT_READ | PROT_EXEC) != 0 || !is_executable(rx))
             FAIL("this device does not let the code run (TXM): start JIT from NSPiOS so StikDebug loads its iOS 26 script");
     }
     tracef("code in place");
     sys_icache_invalidate(rx, ROUND16(stub_bytes));
-    sys_icache_invalidate((void *)(uintptr_t)base, g->text_pages);
+    sys_icache_invalidate((void *)(uintptr_t)(base - X18_ROOM), X18_ROOM + g->text_pages);
 
     // Heap: 1 GB reserved, pages come when touched
     g->heap_size = 1ull << 30;
-    g->heap = mmap(NULL, g->heap_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (g->heap == MAP_FAILED) { g->heap = NULL; FAIL("the decoder's heap cannot be reserved"); }
+    g->heap = guarded_map(g->heap_size);
+    if (!g->heap) FAIL("the decoder's heap cannot be reserved");
     g->scratch_size = 16ull << 20;
     t_gd = g;
     g->scratch = heap_alloc(g, g->scratch_size, 64);
@@ -1006,9 +1121,9 @@ __attribute__((visibility("default"))) void *nspios_gamedec_open(const char *mai
 
     const char *what = g->kind == 3 ? "LZ5_decompress_safe" : g->kind == 1 ? "OodleLZ_Decompress" : "OodleLZDecoder MemorySizeNeeded / Create / DecodeSome";
     uint64_t at = g->kind == 2 ? g->f_some : g->f_dec;
-    snprintf(g->desc, sizeof g->desc, "%s at main+%llx, run natively (%s JIT, %d import(s)%s%s, %d TLS / %d svc instruction(s) adapted%s)",
+    snprintf(g->desc, sizeof g->desc, "%s at main+%llx, run natively (%s JIT, %d import(s)%s%s, %d TLS / %d svc instruction(s) adapted%s; %s; up to %d at once)",
              what, (unsigned long long)at, g->r.script ? "StikDebug iOS 26" : "debugger", g->nimports,
-             *taken ? "; main's own allocators taken over: " : "", taken, tls_fix, svc_fix, quiet);
+             *taken ? "; main's own allocators taken over: " : "", taken, tls_fix, svc_fix, quiet, x18, g->lanes);
     tracef("ready: %s", g->desc);
     free(ft.starts);
     nso_free(&n);
@@ -1122,8 +1237,8 @@ __attribute__((visibility("default"))) int64_t nspios_gamedec_decode(void *h, co
     uint64_t no = ++blocks;
     trace_cur("block #%llu: %llu -> %llu bytes%s, running", (unsigned long long)no, (unsigned long long)clen,
               (unsigned long long)rlen, legacy ? " (LZNA)" : "");
-    // A failed block is run again: Apple's kernel clears x18 whenever a thread is interrupted, and Switch code may keep
-    // a value there (the same block then decodes on another try). Up to three more tries; the trace counts them.
+    // A failed block is run again: where x18 could not be replaced (x18_apply), a block can fail because the thread was
+    // interrupted and decode on another try. Up to three more tries; the trace counts them.
     static uint64_t retried, rescued;
     int tries = 0;
     pthread_mutex_lock(&g->lock);
@@ -1167,15 +1282,15 @@ static int lane_take(gd_t *g) {
     int k = -1;
     pthread_mutex_lock(&g->lane_lock);
     for (;;) {
-        for (int i = 0; i < MAX_LANES; i++) if (!g->lane_busy[i]) { k = i; g->lane_busy[i] = 1; break; }
+        for (int i = 0; i < g->lanes; i++) if (!g->lane_busy[i]) { k = i; g->lane_busy[i] = 1; break; }
         if (k >= 0) break;
         pthread_cond_wait(&g->lane_free, &g->lane_lock);
     }
     pthread_mutex_unlock(&g->lane_lock);
     if (g->lane[k]) return k;
     gd_t *l = calloc(1, sizeof *l);
-    void *heap = l ? mmap(NULL, LANE_HEAP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
-    if (heap == MAP_FAILED) {
+    uint8_t *heap = l ? guarded_map(LANE_HEAP) : NULL;
+    if (!heap) {
         free(l);
         pthread_mutex_lock(&g->lane_lock);
         g->lane_busy[k] = 0; pthread_cond_signal(&g->lane_free);
