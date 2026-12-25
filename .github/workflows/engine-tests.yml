@@ -34,14 +34,18 @@ jobs:
         run: |
           tag=$(gh api repos/xinerqu/ns2ios-shell/releases/latest --jq .tag_name)
           git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$tag" https://github.com/xinerqu/ns2ios-shell "$RUNNER_TEMP/packer"
-          git -C "$RUNNER_TEMP/packer" sparse-checkout set --no-cone '/dm/gfx/tools/' '/dm/tools/' '/dm/games/*.py'
+          git -C "$RUNNER_TEMP/packer" sparse-checkout set --no-cone '/dm/gfx/' '!/dm/gfx/tests/' '/dm/tools/' '/dm/mac/' '/dm/ios/' '/dm/host/' '/dm/games/*.py' '/dm/third_party/ryujinx/src/' '/scripts/'
           git -C "$RUNNER_TEMP/packer" checkout -q
           pip -q install lz4 zstandard backports.zstd
       - run: python3 -IB scripts/test_ue_paks.py "$RUNNER_TEMP/packer"
       - run: python3 -IB scripts/test_fps60.py
       - run: python3 -IB scripts/test_ue_split.py "$RUNNER_TEMP/packer"
-      - name: Register x18
+      - name: Shader translation on all cores
         run: |
           sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends glslang-tools spirv-cross libzstd-dev
+          python3 -IB scripts/test_fork_workers.py "$RUNNER_TEMP/packer"
+      - name: Register x18
+        run: |
           sudo apt-get -qy install --no-install-recommends qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross libcapstone-dev clang
           python3 -IB scripts/test_x18.py

@@ -7,6 +7,7 @@ on:
     paths:
       - "NSPiOS/Sources/Games/**"
       - "NSPiOS/UITests/**"
+      - "NSPiOS/py/**"
       - ".github/workflows/ui-tests.yml"
 
 permissions:
@@ -51,6 +52,11 @@ jobs:
           grep -q "BUILD SUCCEEDED" build-sim.log
       - name: Sample games
         run: ONLY_DATA=1 ./scripts/ui_shots.sh build-sim/Build/Products/Release-iphonesimulator/NSPiOS.app shots
+      # The engine on iOS itself: native libraries, and the shader translation in several interpreters (no fork there)
+      - name: Engine
+        run: |
+          perl -e 'alarm 120; exec @ARGV' xcrun simctl launch --console-pty "$(cat shots/device)" app.nspios.NSPiOS -nspios-selftest 2>&1 | tee shots/selftest.log || true
+          grep -q NSPIOS_SELFTEST_OK shots/selftest.log
       - name: Menu
         run: |
           set -o pipefail

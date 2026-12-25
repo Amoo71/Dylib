@@ -237,6 +237,12 @@ def _install():
     import concurrent.futures as cf
 
     class ThreadPoolAsProcessPool(cf.ThreadPoolExecutor):
+        def __new__(cls, max_workers=None, mp_context=None, initializer=None, initargs=(), **_):
+            from nspios_engine import fork_workers   # dmsh_build.py's forked workers: interpreters of their own
+            if initializer is not None and fork_workers.ours(initializer):
+                return fork_workers.Pool(max_workers or 4, initializer)   # not of this class: __init__ below does not run
+            return super().__new__(cls)
+
         def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=(), **_):
             super().__init__(max_workers=max_workers or int(os.environ.get('J', '4')),
                              initializer=initializer, initargs=initargs)
@@ -1804,6 +1810,28 @@ def _fix_nxn_pack(src):
 
 def _run_python(args, cwd, env, stdout, stderr):
     """A Python 'process' in the same interpreter. Returns (return value, stdout, stderr)."""
+    from nspios_engine import fork_workers
+    if not any(os.path.basename(str(a)) == fork_workers.SCRIPT for a in args[:3]) or not fork_workers.wanted():
+        return _run_script(args, cwd, env, stdout, stderr)
+    # The shader translator with its worker processes (as interpreters, fork_workers.py). When they do not work here, it
+    # runs again with threads; what the first run finished is in the shader cache
+    env = dict(os.environ if env is None else env)
+    count = str(max(2, min(os.cpu_count() or 4, 8)))
+    had_fork, fork_workers.failed[:] = hasattr(os, 'fork'), []
+    if not had_fork:
+        os.fork = lambda: (_ for _ in ()).throw(OSError('no processes on iOS'))   # the script asks whether it exists
+    try:
+        rc, out, err = _run_script(args, cwd, dict(env, DMSH_PROCS=count), stdout, stderr)
+    finally:
+        fork_workers.clean_up()
+        if not had_fork: del os.fork
+    if rc == 0 or not fork_workers.failed: return rc, out, err
+    why = 'NSPiOS: the shader workers stopped, the translation goes on without them: %s\n' % fork_workers.failed[0].strip()
+    rc, o2, e2 = _run_script(args, cwd, dict(env, DMSH_PROCS='0'), stdout, stderr)
+    return rc, out + why + o2, err + e2
+
+
+def _run_script(args, cwd, env, stdout, stderr):
     code = None
     i = 0
     while i < len(args) and args[i].startswith('-'):

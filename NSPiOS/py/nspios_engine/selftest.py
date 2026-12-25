@@ -20,6 +20,81 @@ def _minimal_compute_spirv():
     words += op(56)                         # OpFunctionEnd
     return struct.pack(f'<{len(words)}I', *words)
 
+# A script of the shape of dmsh_build.py, small, for fork_workers.py: here and in scripts/test_fork_workers.py
+SMALL_CACHE = '''
+import threading
+class Store:
+    v2, resets = True, 0
+    def __init__(self): self.d, self.lock = {}, threading.Lock()
+    def put(self, k, v): self.d[k] = v
+    def get(self, k): return self.d.get(k)
+    def forget(self): pass
+class Served:
+    def __init__(self, store, n): self.store = store
+    def start(self): pass
+    def _serve(self, conn):
+        try:
+            while True: op, a = conn.recv(); conn.send(getattr(self.store, op)(*a))
+        except (EOFError, OSError): pass
+class Remote:
+    def __init__(self, conn, v2, resets): self.conn = conn
+    def put(self, *a): self.conn.send(('put', a)); return self.conn.recv()
+    def get(self, *a): self.conn.send(('get', a)); return self.conn.recv()
+'''
+SMALL_BUILD = '''
+import collections, concurrent.futures as cf, json, multiprocessing, os, sys, threading, shader_cache, _interpreters
+PROCS = int(os.environ.get('DMSH_PROCS', 0))
+if PROCS and not hasattr(os, 'fork'): PROCS = 0
+STORE = shader_cache.Store()
+keys = ['k%d' % i for i in range(200)]
+TABLE = {k: i for i, k in enumerate(keys)}; STATS = collections.Counter(); COUNTERS = (STATS,); GUARD = threading.Lock()
+RULES = [(lambda x: x, 1)]   # cannot be copied, and no worker needs it
+HANDLE = open(os.devnull)    # the same
+def rule(n):
+    s = 0
+    for i in range(400000): s += i ^ n
+    return s
+def fin(key):
+    with GUARD: STATS['n'] += 1
+    STORE.put(key, rule(TABLE[key]))
+    if key == os.environ.get('BREAK'): raise ValueError('broken shader')
+    EXTRA
+    if key == 'k7': print('a line from', key)
+    return key, STORE.get(key), _interpreters.get_current()[0]
+def worker_start():
+    global STORE
+    STORE = SERVED.worker()
+def fin_worker(key):
+    for c in COUNTERS: c.clear()
+    return fin(key), [dict(c) for c in COUNTERS]
+SERVED = shader_cache.Served(STORE, PROCS) if PROCS else None
+px = cf.ProcessPoolExecutor(PROCS, mp_context=multiprocessing.get_context('fork'), initializer=worker_start) if PROCS else None
+if px: px.submit(int).result(); SERVED.start()
+if px:
+    got = []
+    for f in [px.submit(fin_worker, k) for k in keys]:
+        r, counts = f.result(); got.append(r)
+        for c, n in zip(COUNTERS, counts): c.update(n)
+    px.shutdown()
+else:
+    with cf.ThreadPoolExecutor(4) as ex: got = list(ex.map(fin, keys))
+print('RESULT', json.dumps([[g[:2] for g in got], STATS['n'], len(STORE.d), len({g[2] for g in got})]))
+'''
+
+
+def small_build(folder, extra='pass', env=None):
+    """Runs it like the packer runs dmsh_build.py -> (return value, [results, count, stored, interpreters used] or None, seconds, output)"""
+    import json, os, subprocess, time
+    from nspios_engine import packer
+    packer._install()
+    with open(os.path.join(folder, 'shader_cache.py'), 'w') as f: f.write(SMALL_CACHE)
+    script = os.path.join(folder, 'dmsh_build.py')
+    with open(script, 'w') as f: f.write(SMALL_BUILD.replace('EXTRA', extra))
+    t0 = time.time()
+    rc, out, _ = packer._run_python([script], None, dict(os.environ, **(env or {})), subprocess.PIPE, subprocess.STDOUT)
+    line = [l for l in out.splitlines() if l.startswith('RESULT ')]
+    return rc, json.loads(line[-1][7:]) if line else None, time.time() - t0, out
+
 
 def _step(name):
     print(f'[selftest] {name}', flush=True)
@@ -63,5 +138,11 @@ def run(_args=None):
         result['dmsh_xlate'] = sha
     else:
         result['dmsh_xlate'] = 'missing'
+    _step('interpreters')   # the shader translation on all cores (fork_workers.py)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d: rc, got, seconds, out = small_build(d)
+    assert rc == 0 and got and got[1:3] == [200, 200], out[-2000:]
+    assert got[3] >= 2, 'the shader workers fell back to threads: ' + out[-2000:]
+    result['interpreters'] = '%d, %.1f s' % (got[3], seconds)
     _step('done')
     return result
