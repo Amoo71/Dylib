@@ -1,0 +1,42 @@
+name: Engine tests
+
+# The Python side against the newest packer, on Linux: an answer within a minute, without waiting for a free Mac.
+on:
+  push:
+    paths:
+      - "NSPiOS/py/**"
+      - "NSPiOS/Native/**"
+      - "NSPiOS/scripts/test_*"
+      - ".github/workflows/engine-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: NSPiOS
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Packer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/xinerqu/ns2ios-shell/releases/latest --jq .tag_name)
+          git clone -q --depth 1 --filter=blob:none --no-checkout --branch "$tag" https://github.com/xinerqu/ns2ios-shell "$RUNNER_TEMP/packer"
+          git -C "$RUNNER_TEMP/packer" sparse-checkout set --no-cone '/dm/gfx/tools/' '/dm/tools/' '/dm/games/*.py'
+          git -C "$RUNNER_TEMP/packer" checkout -q
+          pip -q install lz4 zstandard backports.zstd
+      - run: python3 -IB scripts/test_ue_paks.py "$RUNNER_TEMP/packer"
+      - run: python3 -IB scripts/test_fps60.py
+      - run: python3 -IB scripts/test_ue_split.py "$RUNNER_TEMP/packer"

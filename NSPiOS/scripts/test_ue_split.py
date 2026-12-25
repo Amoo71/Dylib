@@ -131,7 +131,11 @@ def toc(path, chunks):
     path.with_suffix('.ucas').write_bytes(bytes(ucas))
 
 
-os.environ['DM_GAME'] = '010099C022B96000'   # shader_split.py wants a profile; which one does not matter here
+# shader_split.py wants a game profile: one of our own
+profile = Path(tmp.name) / 'profile/0100000000000001'
+profile.mkdir(parents=True)
+(profile / 'game.tsv').write_text('title_id\t0100000000000001\nname\ttest\nmodules\tmain\nshader_groups\t/=romfs\nshader_note\ttest\n')
+os.environ.update(DM_GAME=profile.name, DM_GAMES_DIR=str(profile.parent))
 
 
 def split_globals():
