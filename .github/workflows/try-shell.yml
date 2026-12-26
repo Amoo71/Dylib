@@ -1,0 +1,29 @@
+name: Try shell
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/try-shell.yml"]
+permissions:
+  contents: read
+jobs:
+  queue:
+    strategy:
+      fail-fast: false
+      matrix:
+        with: ["new", "before"]
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        run: |
+          cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          [ "${{ matrix.with }}" = new ] || rm ShellPatches/0010-*.patch
+          sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
+          bash scripts/prep.sh "$RUNNER_TEMP/out" x
+          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests; export GAME=0100000000010000
+          for t in t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait t_queue_lifetime t_wait_event; do
+            if make GAME=$GAME -j4 $t > $t.build 2>&1; then echo "== $t"; set +e; perl -e 'alarm 120; exec @ARGV' ./$t > $t.out 2>&1; r=$?; set -e; tail -8 $t.out; echo "exit $r"
+            else echo "== $t: not built"; grep -E "error|No rule|not found|Undefined|FAIL" $t.build | head -12; tail -4 $t.build; fi; done
