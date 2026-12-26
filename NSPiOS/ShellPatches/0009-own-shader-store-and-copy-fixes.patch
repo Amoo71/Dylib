@@ -1,0 +1,476 @@
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index a76246c..e677bf4 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -1822,11 +1822,33 @@ static void pool_gone_release(NSMutableArray<id<MTLBuffer>> *gone) {   // caller
+     uint64_t fence = open ? open : atomic_load(&g_fence);
+     for (id<MTLBuffer> b in gone) defer_obj_at(b, 0, fence);
+ }
++// NSPiOS: the last pools the game removed, so that a red line about an address in no pool can say why (addr_story)
++enum { PGONE_N = 256 };
++static struct { uint64_t lo, hi, ns; } g_pgone[PGONE_N]; static unsigned g_pgone_n;   // under g_mu
++static void pool_gone_note(const void *mem) {   // caller holds g_mu
++    uint64_t lo = 0, hi = 0;
++    for (int i = 0; i < g_nbig && !hi; i++) if (g_big[i].mem == mem) { lo = g_big[i].lo; hi = g_big[i].hi; }
++    for (int i = 0; i < g_npool && !hi; i++) if (g_pools[i].key == mem) { lo = g_pools[i].lo; hi = g_pools[i].hi; }
++    if (!hi) return;
++    unsigned k = g_pgone_n++ % PGONE_N; g_pgone[k].lo = lo; g_pgone[k].hi = hi; g_pgone[k].ns = clock_gettime_nsec_np(CLOCK_MONOTONIC);
++}
++static const char *addr_story(uint64_t a, uint64_t len, char *out, size_t cap) {
++    uint64_t lo, hi;
++    if (mtl_pool_span(a, &lo, &hi)) { snprintf(out, cap, "%#llx + %llu: its pool ends %llu bytes short", (unsigned long long)a, (unsigned long long)len, (unsigned long long)(a + len - hi)); return out; }
++    snprintf(out, cap, "%#llx + %llu: no pool was ever there", (unsigned long long)a, (unsigned long long)len);
++    pthread_mutex_lock(&g_mu);
++    for (unsigned i = 0; i < PGONE_N && i < g_pgone_n; i++) {
++        unsigned k = (g_pgone_n - 1 - i) % PGONE_N; if (a < g_pgone[k].lo || a >= g_pgone[k].hi) continue;
++        snprintf(out, cap, "%#llx + %llu: the game removed its pool %.1f ms ago", (unsigned long long)a, (unsigned long long)len, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - g_pgone[k].ns) / 1e6); break;
++    }
++    pthread_mutex_unlock(&g_mu);
++    return out;
++}
+ void mtl_pool_del(const void *mem) {
+     reg_bump(-1, REG_POOL);
+     @autoreleasepool {
+     NSMutableArray<id<MTLBuffer>> *gone = [NSMutableArray array];
+-    pthread_mutex_lock(&g_mu); pool_take_out(mem, gone, 0); pool_gone_release(gone); pthread_mutex_unlock(&g_mu);
++    pthread_mutex_lock(&g_mu); pool_gone_note(mem); pool_take_out(mem, gone, 0); pool_gone_release(gone); pthread_mutex_unlock(&g_mu);
+     }
+ }
+ // Pools that take the place of others, in one step under g_mu: a lookup finds the old ones or the new ones, never neither. A sparse pool's mapped run is a pool of its own, replaced
+@@ -6129,7 +6151,8 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
+     }
+     int use_gpu = !linear && !rb_shift && g_nvn_deswz_gpu && (sparse ? spt != NULL : upsrc || mtl_addr((uint64_t)t->mem, t->L.size, &mb, &mo));
+     t_tex_upload_lookup = 0;
+-    if (g_nvn_deswz_gpu && !use_gpu && !sparse && !rb_shift && !linear) RED_ONCE(40, "swizzled texture storage is not in a memory pool; falling back to the CPU");
++    if (g_nvn_deswz_gpu && !use_gpu && !sparse && !rb_shift && !linear) { static uint64_t n; char st[160];
++        if (n++ < 6 || !(n & (n - 1))) MLOG("[RED] swizzled texture storage is not in a memory pool; falling back to the CPU (%s; %ux%u format %#x levels %d; %llu so far)", addr_story((uint64_t)t->mem, t->L.size, st, sizeof st), t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)n); }
+     if (use_gpu) {
+         // The GPU reads the memory pool at execution time, which is closer to a real Switch than a snapshot at CPU upload time; the dirty-page stamp is still taken before encoding, and later writes still trigger a re-upload.
+         up_begin();
+@@ -6808,7 +6831,7 @@ static id<MTLBuffer> zero_buf(size_t need) {
+     }
+     return zb;
+ }
+-static uint64_t g_tex_zeroed;
++static uint64_t g_tex_zeroed; static int bc_block_bytes(MTLPixelFormat f);
+ static void tex_zero_fill(id<MTLTexture> mt) {
+     static int warned;
+     if (!atomic_load(&g_sub_thread_set) || !on_sub_thread()) return;   // the upload batch belongs to the submit thread only
+@@ -6858,6 +6881,23 @@ static void tex_zero_fill(id<MTLTexture> mt) {
+         return;
+     }
+     if (tt == MTLTextureTypeTextureBuffer) return;
++    int bb = bc_block_bytes(pf);
++    if (bb) {   // NSPiOS: a compressed texture filled by copies later (a streamed one gets its large levels first): blocks of zeros instead of whatever the memory held
++        NSUInteger bslices = mt.arrayLength * (tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray ? 6 : 1);
++        id<MTLBuffer> zb = zero_buf((size_t)((mt.width + 3) / 4) * (size_t)bb); if (!zb) return;
++        up_begin();
++        for (NSUInteger l = 0; l < mt.mipmapLevelCount; l++) {
++            NSUInteger w = MAX(mt.width >> l, 1u), h = MAX(mt.height >> l, 1u), z = tt == MTLTextureType3D ? MAX(mt.depth >> l, 1u) : 1;
++            NSUInteger row = (w + 3) / 4 * (NSUInteger)bb, step = MAX((NSUInteger)1, zb.length / row) * 4;
++            for (NSUInteger slice = 0; slice < bslices; slice++) for (NSUInteger d = 0; d < z; d++) for (NSUInteger y = 0; y < h; y += step) {
++                NSUInteger n = MIN(step, h - y);
++                up_blit_add_at(zb, 0, row, row * ((n + 3) / 4), MTLSizeMake(w, n, 1), mt, slice, l, MTLOriginMake(0, y, d));
++            }
++        }
++        [g_up_texs addObject:mt];
++        if (!g_cb) up_flush();
++        return;
++    }
+     size_t bpp = mtl_pf_bytes(mt.pixelFormat);
+     if (!bpp) { if (!warned++) MLOG("new-texture zeroing: pixel format %lu not cleared (compressed / unsupported)", (unsigned long)mt.pixelFormat); return; }
+     NSUInteger slices = mt.arrayLength * (tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray ? 6 : 1);
+@@ -10622,6 +10662,8 @@ static id<MTLLibrary> lib_from_slice(dispatch_data_t whole, const void *bytes, s
+     }
+     return lib;
+ }
++// NSPiOS: a library compiled from source is kept in a file of our own (dm/ios/Sources/nspios_lib_store.m): the system's cache takes nothing new after 1024 MB. This one: a build without it
++__attribute__((weak)) id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) { return [dev newLibraryWithSource:src options:o error:err]; }
+ static id<MTLLibrary> lib_from_map(msl_map f, NSError **err) {
+     // A package made on a machine without Apple's Metal compiler carries its shaders as source in these entries
+     // (dm/gfx/tools/nometal_run.py), and Metal builds a library from a binary only: compile the source here, through the
+@@ -10633,7 +10675,7 @@ static id<MTLLibrary> lib_from_map(msl_map f, NSError **err) {
+             MLOG("shader libraries: this package holds Metal source, compiled on the device (the packing machine had no Metal compiler)");
+         NSString *src = [[NSString alloc] initWithBytes:f.data length:f.size encoding:NSUTF8StringEncoding];
+         munmap(f.base, f.base_len);
+-        id<MTLLibrary> lib = src ? [g_dev newLibraryWithSource:src options:src_compile_options() error:err] : nil;
++        id<MTLLibrary> lib = src ? nspios_library(g_dev, src, src_compile_options(), err) : nil;
+         if (!lib && !src && err) *err = [NSError errorWithDomain:@"dm" code:1 userInfo:@{NSLocalizedDescriptionKey: @"not a compiled library and not readable source"}];
+         return lib;
+     }
+@@ -16698,7 +16740,7 @@ static id<MTLFunction> learn_fn(NvShader *fs, unsigned mask) {
+     free(w);
+     if (!t2) { MLOG("[RED] shader %s: the rewritten source is not text", fs->key); return nil; }
+     NSError *ce = nil;
+-    id<MTLLibrary> lib = [g_dev newLibraryWithSource:t2 options:src_compile_options() error:&ce];   // the same call dm_shader_prep makes, with the packing chain's flags (src_compile_options): the cache answers at once
++    id<MTLLibrary> lib = nspios_library(g_dev, t2, src_compile_options(), &ce);   // the same call dm_shader_prep makes, with the packing chain's flags (src_compile_options): the cache answers at once
+     if (!lib) { MLOG("[RED] shader %s: the rewritten source does not compile: %s", fs->key, ce.localizedDescription.UTF8String); return nil; }
+     id<MTLFunction> fn = fn4_note([lib newFunctionWithName:fs->ventry], lib, fs->ventry, nil);
+     if (!fn) { MLOG("[RED] shader %s: the rewritten source has no %s", fs->key, fs->ventry.UTF8String); return nil; }
+@@ -26644,7 +26686,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
+     else if (!g_mtk.on) {
+         int bad = bind_vbufs_(en, vertex, g_geo_vrange ? g_geo_vrange : dw, g_geo_vrange ? NULL : di, vbuf_bias);
+         if (bad >= 0) {
+-            RED_ONCE(158, "vertex stream %d's buffer %#llx is in no memory pool; draw skipped", bad, (unsigned long long)S.vbuf[bad].address);
++            { static uint64_t n; char st[160]; if (n++ < 6 || !(n & (n - 1))) MLOG("[RED] vertex stream %d's buffer is in no memory pool (%s); draw skipped (%llu so far)", bad, addr_story(S.vbuf[bad].address, S.vbuf[bad].size, st, sizeof st), (unsigned long long)n); }
+             PD("Z %llu draw skipped: stream %d range %#llx+%llu has no mapped vertex binding", g_stat_pass, bad,
+                (unsigned long long)S.vbuf[bad].address, (unsigned long long)S.vbuf[bad].size);
+             return;
+@@ -27358,6 +27400,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+        c->tex->d.format, level, layer0, c->r.xoffset, c->r.yoffset, c->r.zoffset, c->r.width, c->r.height, c->r.depth, (unsigned long long)c->src, row, img);
+     id<MTLBuffer> sb;
+     uint64_t mo;
++    size_t have = img * (size_t)nz;   // NSPiOS: the bytes at the source; without the padding after the last row where the pool ends before it
+     if (c->flags & DM_COPY_SNAPSHOT) {
+         size_t bytes;
+         if (!cs || __builtin_mul_overflow(img, (size_t)nz, &bytes) || bytes > size - (8 + COPY_STRIDES_OFF + sizeof *cs))
+@@ -27366,8 +27409,19 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+         memcpy((uint8_t *)sb.contents + mo, cs + 1, bytes);
+     } else if (!b2tq_find_clean(c, img * (size_t)nz, &sb, &mo)) {
+         void *mb;
+-        if (!mtl_addr(c->src, img * nz, &mb, &mo)) { RED_ONCE(23, "buffer→texture copy source is in no memory pool"); return; }
+-        sb = (__bridge id<MTLBuffer>)mb;
++        size_t used = rows && wb ? img * (size_t)(nz - 1) + row * (rows - 1) + wb : 0;
++        if (mtl_addr(c->src, have, &mb, &mo)) sb = (__bridge id<MTLBuffer>)mb;
++        else if (used && used < have && mtl_addr(c->src, used, &mb, &mo)) { sb = (__bridge id<MTLBuffer>)mb; have = used; }
++        else {
++            // NSPiOS: left out, the texture kept undefined blocks (coloured noise). The bytes are taken from the game's memory by the CPU, if it can still be read
++            static uint64_t n; char st[160]; vm_size_t got = 0; int ok = 0;
++            if (used && used <= (128u << 20)) {
++                mo = arena_alloc(have, &sb);
++                ok = vm_read_overwrite(mach_task_self(), (vm_address_t)c->src, used, (vm_address_t)((uint8_t *)sb.contents + mo), &got) == KERN_SUCCESS && got == used;
++            }
++            if (n++ < 6 || !(n & (n - 1))) MLOG("[RED] buffer→texture copy source is in no memory pool (%s): %s (%llu so far)", addr_story(c->src, have, st, sizeof st), ok ? "read by the CPU" : "left out", (unsigned long long)n);
++            if (!ok) return;
++        }
+     }
+     g_cut_copy = 1;
+     if (is3d && passdump()) { const char *dd = getenv("DM_NVN_CBDUMP"); if (dd) {   // the source bytes of a 3D upload, beside the uniform dumps (F<frame>_c3d_<serial>.bin)
+@@ -27378,7 +27432,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+     int bad_row = align > 1 && (row % align != 0);
+     int bad_img = align > 1 && nz > 1 && (img % align != 0);
+     if ((bad_off || bad_row || bad_img) && wb && rows && nz > 0) {
+-        size_t avail = img * (size_t)nz;
++        size_t avail = have;
+         size_t drow = bad_row ? (wb + align - 1) / align * align : row;
+         size_t dimg = (bad_row || bad_img) ? drow * rows : (nz > 1 ? img : row * rows);
+         size_t need = dimg * (size_t)nz;
+diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
+index f9826b0..9d8fc90 100644
+--- a/dm/ios/Sources/dm_shader_prep.m
++++ b/dm/ios/Sources/dm_shader_prep.m
+@@ -36,6 +36,10 @@
+ #include "dm_shader_learn.h"
+ #include "msl_image.h"   // romfs_image.h: the shader library as one image, read in place (dm/tools/shader_lib.py)
+ 
++id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err);   // nspios_lib_store.m
++int nspios_lib_has(NSString *src, MTLCompileOptions *o);
++NSString *nspios_lib_report(void);
++int nspios_lib_complete(void);
+ static void pl(NSString *s) { fprintf(stderr, "[dm] %s\n", s.UTF8String); }
+ static int lg(void) { NSString *l = NSLocale.preferredLanguages.firstObject; return [l hasPrefix:@"zh"] ? 1 : [l hasPrefix:@"es"] ? 2 : 0; }   // 系统首选语言：1 中文 / 2 西语 / 0 其余英文 | System preferred language: 1 Chinese / 2 Spanish / 0 English otherwise
+ #define L3(zh, en, es) (lg() == 1 ? (zh) : lg() == 2 ? (es) : (en))
+@@ -177,8 +181,11 @@ static NSSet<NSString *> *used_keys(void) {
+ // One shader, compiled the way the game does it: 1 when the system's cache now holds it
+ static int compile_one(id<MTLDevice> dev, DmSrc *s, NSString **why) {
+     NSString *txt = text_of(s); NSError *e = nil;
+-    id<MTLLibrary> l = txt ? [dev newLibraryWithSource:txt options:game_options(s) error:&e] : nil;
+-    if (!l) { *why = e.localizedDescription ?: @"读不了"; return 0; }
++    // NSPiOS: in our own store already: nothing to build
++    // The .metal files of GL / Vulkan (no options) are few and stay with the system's cache, where hle_gl.m / hle_vk.m look
++    MTLCompileOptions *o = game_options(s); int has = txt && o && nspios_lib_has(txt, o);
++    id<MTLLibrary> l = has || !txt ? nil : o ? nspios_library(dev, txt, o, &e) : [dev newLibraryWithSource:txt options:nil error:&e];
++    if (!l && !has) { *why = e.localizedDescription ?: @"读不了"; return 0; }
+     // 这个着色器以前被拒过管线：把它「输出声明成整数」的版本也编一遍（同一个调用、同样的文本，游戏里建库时缓存直接命中，不再卡）
+     // This shader had a pipeline refused before, so the version with those outputs declared integer is compiled here too:
+     // the game then builds that library out of the cache instead of stalling the first time it is drawn.
+@@ -188,13 +195,19 @@ static int compile_one(id<MTLDevice> dev, DmSrc *s, NSString **why) {
+         char *w = dm_shader_learn_rewrite(cs, strlen(cs), lm, &on);
+         NSString *t2 = w ? [[NSString alloc] initWithBytes:w length:on encoding:NSUTF8StringEncoding] : nil;
+         free(w);
+-        NSError *e2 = nil; id<MTLLibrary> l2 = t2 ? [dev newLibraryWithSource:t2 options:game_options(s) error:&e2] : nil;
++        NSError *e2 = nil; id<MTLLibrary> l2 = t2 ? (o ? nspios_library(dev, t2, o, &e2) : [dev newLibraryWithSource:t2 options:nil error:&e2]) : nil;
+         if (!l2) { *why = [@"整数输出版本：" stringByAppendingString:e2.localizedDescription ?: @"改写没做成"]; return 0; }
+     }
+     return 1;
+ }
+ // NSPiOS: what the page left out, one shader at a time at low priority while the game runs. It waits first (the game builds its own pipelines then) and rests longer when the phone is
+ // warm. The marker is written only when everything compiled; until then the next start goes on from here (what is compiled answers from the cache in under 1 ms)
++static NSString *keep_dir(void);
++static NSString *lib_all_mark(void) { return [keep_dir() stringByAppendingPathComponent:@"lib-all"]; }
++static void lib_all_note(NSArray<DmSrc *> *src) {   // every shader is in our own store: the system's gigabyte of the same libraries can go at the next start (dm_metal_cache_keep)
++    for (DmSrc *s in src) if (![s.name hasSuffix:@".metallib"]) return;
++    if (nspios_lib_complete()) [@"ok" writeToFile:lib_all_mark() atomically:YES encoding:NSUTF8StringEncoding error:nil];
++}
+ static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, NSString *mk, int bad) {
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+         sleep(90);
+@@ -212,7 +225,9 @@ static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, NSString *m
+             }
+         }
+         pl([NSString stringWithFormat:@"NSPiOS: background shaders: all %d done after %.0f s, %d failed", n, CFAbsoluteTimeGetCurrent() - t0, nb]);
++        pl([@"NSPiOS: shader store: " stringByAppendingString:nspios_lib_report()]);
+         if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        lib_all_note(src);
+     });
+ }
+ static NSString *marker(NSArray<DmSrc *> *src) {
+@@ -239,7 +254,9 @@ static NSString *marker(NSArray<DmSrc *> *src) {
+     if (n) tag = [tag stringByAppendingFormat:@"-%llux%llu", n, bytes];
+     NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+     long v = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion * 100 + NSProcessInfo.processInfo.operatingSystemVersion.minorVersion;
+-    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_o2.done", tag, v]];
++    // NSPiOS: _o3: into our own store too. The older marker only says that each was compiled once, and the system's cache had dropped what came after its 1024 MB
++    int own = [src.firstObject.name hasSuffix:@".metallib"];
++    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_%@.done", tag, v, own ? @"o3" : @"o2"]];
+ }
+ // 要不要做：返回 1 = 已接手（显示进度页，做完调 done）；0 = 不用做（没源码着色器、上次已做完、或用户在设置里选了边玩边编）
+ // Whether it needs to run: 1 = taken over (the page shows, done is called when it ends); 0 = nothing to do (no source shaders, done
+@@ -300,6 +317,18 @@ void dm_metal_cache_keep(void) { @autoreleasepool {
+         NSString *d = [n hasPrefix:@"com.apple.metal"] ? n : [n stringByAppendingPathComponent:@"com.apple.metal"]; BOOL dir = NO;
+         if ([fm fileExistsAtPath:[root stringByAppendingPathComponent:d] isDirectory:&dir] && dir) [subs addObject:d];
+     }
++    if ([fm fileExistsAtPath:lib_all_mark()]) {
++        unsigned long long gone = 0;
++        for (NSString *root in @[caches, kept]) for (NSString *d in subs) {
++            NSString *top = [root stringByAppendingPathComponent:d]; NSMutableArray<NSString *> *drop = [NSMutableArray array]; unsigned long long n = 0;
++            NSDirectoryEnumerator *en = [fm enumeratorAtPath:top];
++            for (NSString *f in en) if ([f.lastPathComponent hasPrefix:@"libraries."] && [en.fileAttributes.fileType isEqual:NSFileTypeRegular]) { n += en.fileAttributes.fileSize; [drop addObject:f]; }
++            if (n < 128ull << 20) continue;   // what other sources leave there (the shell's own few) stays
++            for (NSString *f in drop) [fm removeItemAtPath:[top stringByAppendingPathComponent:f] error:nil];
++            gone += n;
++        }
++        if (gone) pl([NSString stringWithFormat:@"NSPiOS: Metal cache: %.0f MB of compiled libraries dropped, they are in the shader store", gone / 1048576.0]);
++    }
+     unsigned long long now = 0, was = tree_bytes(kept);
+     for (NSString *d in subs) now += tree_bytes([caches stringByAppendingPathComponent:d]);
+     if (now < was / 2) {
+@@ -405,7 +434,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+     int total = (int)src.count, threads = (int)MAX(2, MIN(6, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount - 2));
+     const char *te = getenv("DM_SHADER_PREP_THREADS"); if (te && atoi(te) > 0) threads = atoi(te);   // 测试开关：指定并行数 | test switch: set the degree of parallelism
+     pl([NSString stringWithFormat:@"着色器准备：开始，共 %d 个，%d 线程，库 %@", total, threads, g_imgpath ? g_imgpath.lastPathComponent : msldir()]);
+-    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); __block _Atomic int fin = 0, bad = 0;
++    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); __block _Atomic int fin = 0, bad = 0, need = first;   // need: shaders the game has drawn with that are not ready yet
+     // NSPiOS: after the one complete pass nobody waits longer than 180 s for the page. DM_SHADER_PREP_MAX_S sets the longest wait for every start
+     const char *ce = getenv("DM_SHADER_PREP_MAX_S"); double cap = ce && atof(ce) > 0 ? atof(ce) : full ? 180 : 1e9;
+     void (^tick)(void) = ^{ int n = atomic_load(&fin); double el = CFAbsoluteTimeGetCurrent() - t0, left = n > 20 ? el / n * (total - n) : -1;
+@@ -415,7 +444,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+     tick();
+     NSTimer *tm = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+         tick();
+-        if (CFAbsoluteTimeGetCurrent() - t0 > cap && !atomic_exchange(&stop, 1))
++        if (CFAbsoluteTimeGetCurrent() - t0 > cap && atomic_load(&need) <= 0 && !atomic_exchange(&stop, 1))
+             pl([NSString stringWithFormat:@"NSPiOS: %.0f s of waiting are enough (%d of %d done): the game starts, the others are prepared while it runs", cap, atomic_load(&fin), total]);
+     }];
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+@@ -430,6 +459,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+                 NSString *err = nil;
+                 if (!compile_one(dev, s, &err) && atomic_fetch_add(&bad, 1) < 5) pl([NSString stringWithFormat:@"【红】着色器准备：%@ 编不过：%@", s.name, err]);
+                 ok[i] = 1;   // tried: a failure counts in bad
++                if (i < first) atomic_fetch_sub(&need, 1);
+                 int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
+                 dispatch_semaphore_signal(sem); } });
+         }
+@@ -438,6 +468,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+         double el = CFAbsoluteTimeGetCurrent() - t0; int nb = atomic_load(&bad), done_n = atomic_load(&fin);
+         pl([NSString stringWithFormat:@"着色器准备：%@ %d 个（共 %d），编不过 %d 个，用时 %.1f 秒，%d 线程，结束时温控档位 %ld",
+             cancelled ? @"中途进游戏，已编" : @"完成", done_n, total, nb, el, threads, (long)NSProcessInfo.processInfo.thermalState]);
++        pl([@"NSPiOS: shader store: " stringByAppendingString:nspios_lib_report()]);
+         // 有编不过的、或玩家中途进了游戏，都不记完成：下次启动再过一遍（已编的很快）
+         // Neither a failure nor a player who chose to play now records completion: the next launch runs it again (the already
+         // compiled ones are fast).
+@@ -450,7 +481,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+         // are left out for the moment their shader takes instead (nvn_mtl.m pso_async_on). A value from env.txt stays
+         if (cancelled && done_n < total) { setenv("DM_PSO_ASYNC", "1", 0); pl([NSString stringWithFormat:@"NSPiOS: %d shaders are not prepared yet: the game does not wait for them while it runs (DM_PSO_ASYNC=%s)", total - done_n, getenv("DM_PSO_ASYNC")]); }
+         if (cancelled) rest_in_background(src, ready, mk, nb);
+-        else if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        else { if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil]; lib_all_note(src); }
+         dispatch_async(dispatch_get_main_queue(), ^{ [tm invalidate]; [v removeFromSuperview]; UIApplication.sharedApplication.idleTimerDisabled = NO; done(); });
+     });
+     return 1;
+diff --git a/dm/ios/Sources/nspios_lib_store.m b/dm/ios/Sources/nspios_lib_store.m
+new file mode 100644
+index 0000000..373efba
+--- /dev/null
++++ b/dm/ios/Sources/nspios_lib_store.m
+@@ -0,0 +1,180 @@
++// NSPiOS: compiled shader libraries, kept in a file of our own.
++// The system's Metal cache stores compiled sources (com.apple.metal/<n>/libraries.data) up to 1024 MB; once it is full, nothing new goes in, and every later shader is compiled again
++// at each start (measured with a generated set of 1.5 GB). A package made on the phone holds its shaders as source, and one Unreal game brings 20,000 of them, about 2 GB compiled.
++// So the compiled library is written to Library/Application Support/nspios-metal/lib.data once, found again by the SHA-256 of its source, and handed to Metal as a slice of the mapped file.
++// A failure anywhere falls back to newLibraryWithSource. DM_LIB_STORE=0 switches the store off.
++#import <CommonCrypto/CommonDigest.h>
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#import <objc/message.h>
++#import <objc/runtime.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <os/lock.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/mount.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++enum { WIN_SHIFT = 26, NWIN = 256 };   // the data file grows in windows of 64 MB, each mapped as a whole; a library never crosses a window's end
++#define WIN ((uint64_t)1 << WIN_SHIFT)
++typedef struct { uint8_t key[32]; uint64_t off, size, sum, magic; } rec_t;   // one record of lib.idx, 64 bytes
++#define REC_MAGIC 0x31534c4e50534eull
++_Static_assert(sizeof(rec_t) == 64, "the index file's record");
++
++static os_unfair_lock g_lk = OS_UNFAIR_LOCK_INIT;
++static rec_t *g_rec; static uint32_t g_n, g_cap;      // every library stored, in the index file's order
++static uint32_t *g_tab, g_tabn;                       // open addressing over g_rec: index + 1, 0 = empty
++static uint64_t g_end, g_len;                         // end of the last library; length of the data file
++static int g_fd = -1, g_fi = -1, g_state;             // g_state: 0 not opened, 1 ready, 2 off
++static const uint8_t *g_win[NWIN];
++static dispatch_data_t g_wd[NWIN];
++static _Atomic uint64_t g_hit, g_made, g_kept, g_nobytes, g_bad, g_full;
++
++static void say(NSString *s) { fprintf(stderr, "[dm] NSPiOS: shader store: %s\n", s.UTF8String); }
++static uint64_t sum64(const uint8_t *p, size_t n) {
++    uint64_t h = 0xcbf29ce484222325ull ^ n, w;
++    for (; n >= 8; p += 8, n -= 8) { memcpy(&w, p, 8); h = (h ^ w) * 0x100000001b3ull; h ^= h >> 29; }
++    for (; n; p++, n--) h = (h ^ *p) * 0x100000001b3ull;
++    return h;
++}
++static uint32_t slot_of(const uint8_t key[32]) {   // the key's slot, or the empty one it would go to
++    uint32_t h; memcpy(&h, key, 4);
++    for (uint32_t i = h & (g_tabn - 1);; i = (i + 1) & (g_tabn - 1)) if (!g_tab[i] || !memcmp(g_rec[g_tab[i] - 1].key, key, 32)) return i;
++}
++static int add_rec(const rec_t *r) {   // a later record of the same key replaces the earlier one
++    if (g_n == g_cap) {
++        uint32_t c = g_cap ? g_cap * 2 : 4096; rec_t *p = realloc(g_rec, c * sizeof *p); if (!p) return 0;
++        g_rec = p; g_cap = c;
++    }
++    if (!g_tab || (g_n + 1) * 2 > g_tabn) {
++        uint32_t tn = g_tabn ? g_tabn * 2 : 16384, *t = calloc(tn, sizeof *t); if (!t) return 0;
++        free(g_tab); g_tab = t; g_tabn = tn;
++        for (uint32_t i = 0; i < g_n; i++) g_tab[slot_of(g_rec[i].key)] = i + 1;
++    }
++    g_rec[g_n++] = *r; g_tab[slot_of(r->key)] = g_n;
++    return 1;
++}
++static NSString *store_dir(void) { return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"nspios-metal"]; }
++static int ready(void) {   // caller holds g_lk
++    if (g_state) return g_state == 1;
++    g_state = 2;
++    const char *e = getenv("DM_LIB_STORE"); if (e && !strcmp(e, "0")) { say(@"off (DM_LIB_STORE=0)"); return 0; }
++    NSString *dir = store_dir();
++    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
++    [[NSURL fileURLWithPath:dir isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
++    g_fd = open([dir stringByAppendingPathComponent:@"lib.data"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
++    g_fi = open([dir stringByAppendingPathComponent:@"lib.idx"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
++    struct stat d, x;
++    if (g_fd < 0 || g_fi < 0 || fstat(g_fd, &d) || fstat(g_fi, &x)) { say([NSString stringWithFormat:@"cannot be opened: %s", strerror(errno)]); return 0; }
++    g_len = (uint64_t)d.st_size;
++    size_t n = (size_t)x.st_size / sizeof(rec_t); rec_t *all = n ? malloc(n * sizeof *all) : NULL;
++    if (n && (!all || pread(g_fi, all, n * sizeof *all, 0) != (ssize_t)(n * sizeof *all))) { free(all); say(@"its index cannot be read"); return 0; }
++    for (size_t i = 0; i < n; i++) {
++        const rec_t *r = &all[i];
++        if (r->magic != REC_MAGIC || !r->size || r->size > WIN || r->off > g_len || r->size > g_len - r->off || (r->off & (WIN - 1)) + r->size > WIN) continue;
++        if (!add_rec(r)) { free(all); return 0; }
++        if (r->off + r->size > g_end) g_end = r->off + r->size;
++    }
++    free(all);
++    if ((size_t)x.st_size != n * sizeof(rec_t)) (void)ftruncate(g_fi, (off_t)(n * sizeof(rec_t)));   // a record cut off when the app was ended
++    g_state = 1;
++    say([NSString stringWithFormat:@"%u compiled libraries, %.0f MB", g_n, g_end / 1048576.0]);
++    return 1;
++}
++static void key_of(NSString *src, MTLCompileOptions *o, uint8_t key[32]) {
++    CC_SHA256_CTX c; CC_SHA256_Init(&c);
++    char opt[64]; int inv = o ? o.preserveInvariance : 0, mm = -1; if (@available(iOS 18.0, macOS 15.0, *)) mm = o ? (int)o.mathMode : -1;
++    int n = snprintf(opt, sizeof opt, "v1 options %d %d %d\n", o != nil, inv, mm); CC_SHA256_Update(&c, opt, (CC_LONG)n);
++    const char *s = src.UTF8String; CC_SHA256_Update(&c, s, (CC_LONG)strlen(s));
++    CC_SHA256_Final(key, &c);
++}
++static dispatch_data_t slice(const rec_t *r) {   // the stored library's bytes; NULL when they cannot be read or are not what was written
++    uint32_t w = (uint32_t)(r->off >> WIN_SHIFT); size_t in = (size_t)(r->off & (WIN - 1)); if (w >= NWIN) return nil;
++    os_unfair_lock_lock(&g_lk);
++    if (!g_win[w] && ((uint64_t)w + 1) << WIN_SHIFT <= g_len) {
++        void *p = mmap(NULL, (size_t)WIN, PROT_READ, MAP_SHARED, g_fd, (off_t)((uint64_t)w << WIN_SHIFT));
++        if (p != MAP_FAILED) { g_wd[w] = dispatch_data_create(p, (size_t)WIN, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{}); g_win[w] = p; }   // stays mapped
++    }
++    const uint8_t *b = g_win[w]; dispatch_data_t wd = g_wd[w];
++    os_unfair_lock_unlock(&g_lk);
++    if (b && wd) return !memcmp(b + in, "MTLB", 4) && sum64(b + in, (size_t)r->size) == r->sum ? dispatch_data_create_subrange(wd, in, (size_t)r->size) : nil;
++    uint8_t *m = malloc((size_t)r->size); if (!m) return nil;   // no room to map the window
++    if (pread(g_fd, m, (size_t)r->size, (off_t)r->off) != (ssize_t)r->size || memcmp(m, "MTLB", 4) || sum64(m, (size_t)r->size) != r->sum) { free(m); return nil; }
++    return dispatch_data_create(m, (size_t)r->size, NULL, DISPATCH_DATA_DESTRUCTOR_FREE);
++}
++// The compiled library as bytes (MTLB). Metal has no public call for it, so each way is tried only if this system's class has it with the expected types
++static NSData *nspios_lib_bytes(id<MTLLibrary> l) {
++    Class c = object_getClass(l);
++    for (NSString *n in @[@"libraryDataContents", @"libraryData", @"serializedData", @"data"]) {
++        Method m = class_getInstanceMethod(c, NSSelectorFromString(n)); char t[8] = ""; if (!m) continue;
++        method_getReturnType(m, t, sizeof t); if (t[0] != '@') continue;
++        id d = ((id (*)(id, SEL))objc_msgSend)(l, NSSelectorFromString(n));
++        if ([d isKindOfClass:NSData.class] && [d length] > 32 && !memcmp([d bytes], "MTLB", 4)) return d;
++    }
++    SEL se = NSSelectorFromString(@"serializeToURL:error:"); Method m = class_getInstanceMethod(c, se); char t[8] = "";
++    if (m) method_getReturnType(m, t, sizeof t);
++    if (t[0] == 'B' || t[0] == 'c') {
++        static _Atomic unsigned n;
++        NSURL *u = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"nspios-%d-%u.metallib", getpid(), atomic_fetch_add(&n, 1)]]];
++        NSError *e = nil; NSData *d = ((BOOL (*)(id, SEL, NSURL *, NSError **))objc_msgSend)(l, se, u, &e) ? [NSData dataWithContentsOfURL:u] : nil;
++        [NSFileManager.defaultManager removeItemAtURL:u error:nil];
++        if (d) return d;
++        static _Atomic int said; if (!atomic_exchange(&said, 1)) say([NSString stringWithFormat:@"a library cannot be written out: %@", e.localizedDescription ?: @"no reason given"]);
++    }
++    return nil;
++}
++static void keep(const uint8_t key[32], NSData *d) {
++    if (d.length < 32 || d.length > WIN || memcmp(d.bytes, "MTLB", 4)) { if (!atomic_fetch_add(&g_nobytes, 1)) say(@"Metal does not hand out this library's bytes: it stays with the system's cache"); return; }
++    rec_t r = {.size = d.length, .sum = sum64(d.bytes, d.length), .magic = REC_MAGIC}; memcpy(r.key, key, 32);
++    os_unfair_lock_lock(&g_lk);
++    uint64_t off = (g_end + 63) & ~63ull; if ((off & (WIN - 1)) + r.size > WIN) off = (off + WIN - 1) & ~(WIN - 1);
++    int ok = (off + r.size) >> WIN_SHIFT < NWIN;
++    if (ok && off + r.size > g_len) {
++        struct statfs fs; static int said;
++        uint64_t nl = (off + r.size + WIN - 1) & ~(WIN - 1);
++        ok = !fstatfs(g_fd, &fs) && (uint64_t)fs.f_bavail * fs.f_bsize > 2 * 1073741824ull && !ftruncate(g_fd, (off_t)nl);   // the phone keeps 2 GB free
++        if (ok) g_len = nl; else if (!said++) say(@"less than 2 GB of storage free (or the file cannot grow): new shaders are not kept");
++    }
++    if (ok) { r.off = off; g_end = off + r.size; }
++    os_unfair_lock_unlock(&g_lk);
++    if (!ok) { atomic_fetch_add(&g_full, 1); return; }
++    if (pwrite(g_fd, d.bytes, d.length, (off_t)off) != (ssize_t)d.length) { atomic_fetch_add(&g_full, 1); return; }
++    os_unfair_lock_lock(&g_lk);   // the record last: what it names is complete
++    if (pwrite(g_fi, &r, sizeof r, lseek(g_fi, 0, SEEK_END)) == (ssize_t)sizeof r && add_rec(&r)) atomic_fetch_add(&g_kept, 1);
++    os_unfair_lock_unlock(&g_lk);
++}
++static int find(const uint8_t key[32], rec_t *r) {
++    os_unfair_lock_lock(&g_lk);
++    int ok = ready(); uint32_t i = ok && g_tab ? g_tab[slot_of(key)] : 0; if (i) *r = g_rec[i - 1];
++    os_unfair_lock_unlock(&g_lk);
++    return i ? 1 : ok ? 0 : -1;   // -1: no store
++}
++int nspios_lib_has(NSString *src, MTLCompileOptions *o) {
++    uint8_t key[32]; rec_t r; key_of(src, o, key); return find(key, &r) == 1;
++}
++id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) {
++    uint8_t key[32]; rec_t r; key_of(src, o, key); int f = find(key, &r);
++    if (f == 1) {
++        dispatch_data_t d = slice(&r); NSError *e = nil; id<MTLLibrary> l = d ? [dev newLibraryWithData:d error:&e] : nil;
++        if (l) { atomic_fetch_add(&g_hit, 1); return l; }
++        if (atomic_fetch_add(&g_bad, 1) < 5) say([NSString stringWithFormat:@"a stored library is not usable (%@): compiled again", e.localizedDescription ?: @"its bytes are damaged"]);
++    }
++    id<MTLLibrary> l = [dev newLibraryWithSource:src options:o error:err];
++    if (l) atomic_fetch_add(&g_made, 1);
++    if (l && f >= 0) @autoreleasepool { keep(key, nspios_lib_bytes(l)); }
++    return l;
++}
++NSString *nspios_lib_report(void) {
++    os_unfair_lock_lock(&g_lk); uint32_t n = g_n; uint64_t end = g_end; int st = g_state; os_unfair_lock_unlock(&g_lk);
++    return [NSString stringWithFormat:@"%@, %u libraries, %.0f MB; this start: %llu from the store, %llu from the system or compiled, %llu of them stored, %llu without bytes, %llu damaged",
++            st == 1 ? @"on" : @"off", n, end / 1048576.0, atomic_load(&g_hit), atomic_load(&g_made), atomic_load(&g_kept), atomic_load(&g_nobytes), atomic_load(&g_bad)];
++}
++int nspios_lib_complete(void) {   // whether everything asked for in this start is stored
++    os_unfair_lock_lock(&g_lk); int st = g_state; os_unfair_lock_unlock(&g_lk);
++    return st == 1 && !atomic_load(&g_nobytes) && !atomic_load(&g_full);
++}

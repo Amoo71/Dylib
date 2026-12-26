@@ -32,3 +32,14 @@ They only apply to the shell we build ourselves, that is, to games without a pro
   its 3D scene is drawn at ("NSPiOS: 3D scene up to frame ...").
   And: an event that is closed between a thread's wake and its reset counts as reset instead of stopping the game
   (Wwise's audio thread when the app comes back to the front).
+
+0009-own-shader-store-and-copy-fixes.patch
+  Metal's system cache keeps libraries compiled from source up to 1024 MB; after that nothing new goes in, and every later
+  shader was compiled again at each start (Mimic: 20,489 shaders, about 2 GB). dm/ios/Sources/nspios_lib_store.m keeps them
+  in Library/Application Support/nspios-metal/lib.data + lib.idx, found by the SHA-256 of their source, without that limit
+  (it stops when less than 2 GB of storage are free). DM_LIB_STORE=0: off. The page always waits for the shaders the game
+  has already drawn with; the cap of 3 min counts for the others. Once all are stored, the system's copy is dropped at the
+  next start. Log: "NSPiOS: shader store: ...".
+  And: a buffer-to-texture copy whose source is no longer in a memory pool (or ends at the pool's end) is made from what can
+  still be read instead of being left out; new block-compressed textures start as zeros instead of undefined blocks; the
+  red lines about addresses in no pool say whether the game removed the pool and when.
