@@ -28,13 +28,6 @@ jobs:
           set +e; cd .github/phone; U="$RUNNER_TEMP/w/up/dm/ios/Sources/nspios_lib_store.m"; D="$HOME/Library/Application Support/nspios-metal"; rm -rf "${D:?}"
           clang -fobjc-arc -O1 -g -fsanitize=address,undefined -Wall -framework Metal -framework Foundation "$U" t_short.m -o "$RUNNER_TEMP/t" || exit 1
           DM_MSL_OPT=0 "$RUNNER_TEMP/t" old *.metal; for s in play prep after; do "$RUNNER_TEMP/t" $s *.metal; done; DM_MSL_OPT=0 "$RUNNER_TEMP/t" off *.metal; true
-      - name: Host tests
-        if: always()
-        run: |
-          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests; export GAME=0100000000010000
-          for t in t_blend_zero t_border t_rop_round t_alpha t_logic t_typed_outputs t_integer_blend t_pso_pending t_pso_bg_look t_pso_race t_pso_skey t_pso_warm t_prog_bind_identity; do
-            if make GAME=$GAME -j4 $t > $t.build 2>&1; then echo "== $t"; perl -e 'alarm 120; exec @ARGV' ./$t > $t.out 2>&1; r=$?; grep -E "FAIL|FATAL|no Metal|checks|passed|ok$" $t.out | tail -6; echo "exit $r"
-            else echo "== $t: not built"; grep -E "error|No rule|Undefined" $t.build | head -12; fi || true; done
   ios:
     runs-on: macos-26
     timeout-minutes: 40

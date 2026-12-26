@@ -307,7 +307,7 @@ index 01d01cb..ec7cd52 100644
          if (!ps) MLOG("[RED] same-pass feedback sampling: no tile-reading pipeline for vertex %s fragment %s: %s (its draws keep the snapshot)", vs->key, fs->key, e.localizedDescription.UTF8String);
          os_unfair_lock_lock(&g_fb_tp_lock); g_fb_tp[i].ps = ps; g_fb_tp[i].done = 1; os_unfair_lock_unlock(&g_fb_tp_lock); } });
 diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
-index 3150268..11d1a5e 100644
+index 3150268..7d00d78 100644
 --- a/dm/ios/Sources/dm_shader_prep.m
 +++ b/dm/ios/Sources/dm_shader_prep.m
 @@ -36,8 +36,9 @@
@@ -388,7 +388,7 @@ index 3150268..11d1a5e 100644
  static NSString *marker(NSArray<DmSrc *> *src) {
      // The key has to name this package's shaders, not just the source tree: the chain version (b-<V>) follows the source tree and
      // is the same for every game, so a marker keyed by it alone says "done" for a different game's package, or for a repack whose
-@@ -256,9 +274,9 @@ static NSString *marker(NSArray<DmSrc *> *src) {
+@@ -256,9 +274,10 @@ static NSString *marker(NSArray<DmSrc *> *src) {
      if (n) tag = [tag stringByAppendingFormat:@"-%llux%llu", n, bytes];
      NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
      long v = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion * 100 + NSProcessInfo.processInfo.operatingSystemVersion.minorVersion;
@@ -396,11 +396,12 @@ index 3150268..11d1a5e 100644
 +    // NSPiOS: _o4: the shortened sources (nspios_msl_opt.h). _o3: into our own store too. The older marker only says that each was compiled once, and the system's cache had dropped what came after its 1024 MB
      int own = [src.firstObject.name hasSuffix:@".metallib"];
 -    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_%@.done", tag, v, own ? @"o3" : @"o2"]];
-+    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_%@.done", tag, v, own ? @"o4" : @"o2"]];
++    const char *mo = getenv("DM_MSL_OPT"); int as_is = mo && !strcmp(mo, "0");   // sources compiled as they are: other libraries, so a page of its own
++    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_%@.done", tag, v, own ? as_is ? @"o4s" : @"o4" : @"o2"]];
  }
  // 要不要做：返回 1 = 已接手（显示进度页，做完调 done）；0 = 不用做（没源码着色器、上次已做完、或用户在设置里选了边玩边编）
  // Whether it needs to run: 1 = taken over (the page shows, done is called when it ends); 0 = nothing to do (no source shaders, done
-@@ -371,7 +389,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -371,7 +390,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
          g_imgpath ? [@"/" stringByAppendingFormat:@"%@（%llu 条目）", g_imgpath.lastPathComponent, g_img ? g_img->n : 0] : @"（目录形态）", (int)src.count]);
      if (!src.count) { pl(@"着色器准备：这个包里没有以源码形式放的着色器，跳过（库已是编好的库，或路径不对）"); return 0; }
      NSString *mk = marker(src);
@@ -409,7 +410,7 @@ index 3150268..11d1a5e 100644
      // NSPiOS: the shaders this game has drawn with go first, all others after them. The first time the page waits for all of them, however long it takes (the button starts the game at any
      // time, the next start goes on). Once that has happened, everything answers from the system's cache in seconds; should the cache be lost, nobody waits longer than the cap below
      NSSet<NSString *> *used = used_keys(); int first = 0, full = [NSFileManager.defaultManager fileExistsAtPath:full_mark()];
-@@ -459,7 +477,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -459,7 +478,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
              dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
                  if (atomic_load(&stop)) { dispatch_semaphore_signal(sem); return; }
                  NSString *err = nil;
@@ -418,7 +419,7 @@ index 3150268..11d1a5e 100644
                  ok[i] = 1;   // tried: a failure counts in bad
                  if (i < first) atomic_fetch_sub(&need, 1);
                  int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
-@@ -482,7 +500,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+@@ -482,7 +501,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
          // NSPiOS: shaders are missing: a scene that brings many of them stopped the picture for up to 11 s (Mimic, 106 libraries in one frame). Until all are prepared, objects of the scene
          // are left out for the moment their shader takes instead (nvn_mtl.m pso_async_on). A value from env.txt stays
          if (cancelled && done_n < total) { setenv("DM_PSO_ASYNC", "1", 0); pl([NSString stringWithFormat:@"NSPiOS: %d shaders are not prepared yet: the game does not wait for them while it runs (DM_PSO_ASYNC=%s)", total - done_n, getenv("DM_PSO_ASYNC")]); }
