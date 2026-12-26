@@ -1,0 +1,775 @@
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index a77187d..99e090b 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -966,8 +966,31 @@ NVN(nvnProgramInitialize, NVNboolean, NVNprogram *p, NVNdevice *d) {
+     program_track_device(p, d);
+     return 1;
+ }
++// NSPiOS: giving a program up needs the submission lock, which the replay thread holds for a whole list of commands (milliseconds, and more while it waits for the shader compiler): the
++// game's thread streaming a level stood there at every program it replaced. If the lock is taken, a copy of the descriptor waits for the next one that holds it. Bindings and commands name
++// a program by the host's own copy (own_prog_record), found by the serial, so the game's memory is free at once
++typedef struct prog_late { struct prog_late *next; int forget; prog_t p; } prog_late;
++static _Atomic(prog_late *) g_prog_late;
++static void prog_late_drain(void) {   // caller holds g_sub_mu
++    if (!atomic_load_explicit(&g_prog_late, memory_order_relaxed)) return;
++    for (prog_late *l = atomic_exchange(&g_prog_late, NULL), *n; l; l = n) { n = l->next; if (l->forget) mtl_prog_forget(&l->p); mtl_prog_release(&l->p); free(l); }
++}
++static void prog_drop(prog_t *o, int forget) {
++    if (!forget && !o->serial) return;   // its first shaders: nothing to release
++    prog_late *l = NULL;
++    if (pthread_mutex_trylock(&g_sub_mu)) {
++        if (o->serial && (l = malloc(sizeof *l))) {
++            l->forget = forget; l->p = *o; l->next = atomic_load(&g_prog_late);
++            while (!atomic_compare_exchange_weak(&g_prog_late, &l->next, l)) {}
++            return;
++        }
++        pthread_mutex_lock(&g_sub_mu);
++    }
++    prog_late_drain(); if (forget) mtl_prog_forget(o);
++    mtl_prog_release(o); pthread_mutex_unlock(&g_sub_mu);
++}
+ NVN(nvnProgramFinalize, void, NVNprogram *p) {
+-    pthread_mutex_lock(&g_sub_mu); mtl_prog_forget((const prog_t *)p); mtl_prog_release((prog_t *)p); pthread_mutex_unlock(&g_sub_mu);
++    prog_drop((prog_t *)p, 1);
+     program_track_device(p, NULL);
+     ((prog_t *)p)->magic = 0;
+ }
+@@ -1059,7 +1082,7 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData
+     prog_t *o = (prog_t *)p;
+     if (n < 0 || n > 6) { LOG("[RED] ProgramSetShaders stage count %d", n); return 0; }
+     const dev_t_ *device = program_device(p, o->serial);
+-    pthread_mutex_lock(&g_sub_mu); mtl_prog_release(o); pthread_mutex_unlock(&g_sub_mu);
++    prog_drop(o, 0);
+     o->nstage = n; memcpy(o->sd, sd, n * sizeof *sd); o->serial = nvn_new_serial();
+     if (device) o->depth = device->depth_mode == NVN_DEPTH_MODE_NEAR_IS_ZERO ? PROG_DEPTH_ZERO : PROG_DEPTH_MINUS_W;
+     // The keys are computed here (see prog_key in nvn_obj.h): the control section is only guaranteed valid during this call; the code area lives in a memory pool and stays valid while the program is in use
+@@ -2933,10 +2956,11 @@ __attribute__((weak)) double dm_brightness_now(void) { return -1; }
+ __attribute__((weak)) void dm_perf_present(double iv_ms) { (void)iv_ms; }   // Default (unit tests); strong definition in the host's diag.c: always-on performance record perf.txt
+ uint64_t dm_nvn_sub_cpu_ns(void) { return atomic_load(&g_cum_sub_cpu_ns); }   // Cumulative CPU nanoseconds of submit (excluding present)
+ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // Default (Mac); overridden by iOS front_ios.m   // default (Mac); the strong definition in the iOS front end front_ios.m overrides it
++__attribute__((weak)) void dm_thread_cpu_frame(char *out, size_t n) { if (n) *out = 0; }   // hle_thread.c (not in the graphics unit tests)
+ __attribute__((weak)) int dm_low_power_now(void) { return 0; }   // Low Power Mode (iOS front_ios.m); off on the Mac
+ // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
+ #define LFN 16
+-typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup, hy; } lf_rec;   // hy: draws with a hybrid (pulling) pipeline
++typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup, hy; double sync, wait, cpu; char thr[112]; } lf_rec;   // hy: draws with a hybrid (pulling) pipeline
+ static lf_rec g_lf[LFN];
+ __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[longframe] %s", what); }   // Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
+ extern void mtl_create_ns(uint64_t *lib_ns, uint64_t *pso_ns); extern void mtl_hybrid_stats(uint64_t *draws, uint64_t *made, uint64_t *none); extern uint64_t mtl_upload_bytes(void); extern void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
+@@ -2971,6 +2995,7 @@ static void power_line(uint64_t frame) {
+         double nf = frame > pf ? (double)(frame - pf) : 1;   // per frame: the fair comparison when one build holds the frame rate better than another
+         LOG("[nvn] power up to frame %llu: CPU energy %.2f W, %.1f mJ per frame (%.1f fps); CPU %.0f%% (100 = one core), %.0f%% of it on performance cores; wakeups %.0f/s (out of platform idle %.0f); GPU %.1f ms/s; thermal %d; top yielders: %s", frame,
+             (e - pe) / 1e9 / s, (e - pe) / 1e6 / nf, nf / s, (cpu - pcpu) / 1e7 / s, cpu > pcpu ? 100.0 * (double)(p - pp) / (double)(cpu - pcpu) : 0, (iw - piw) / s, (idw - ppw) / s, (g - pg) / 1e6 / s, dm_thermal_now(), yt);
++        if (dm_log_detail()) {   // NSPiOS
+         void mtl_dispatch_barrier_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *); static uint64_t pdg, pdc, pdu, pdn; uint64_t dg, dc, du, dn; mtl_dispatch_barrier_stats(&dg, &dc, &du, &dn);
+         if (dg + dc + du + dn != pdg + pdc + pdu + pdn) LOG("[nvn] compute dispatches up to frame %llu: %llu after a barrier of the game's, %llu after a copy's range, %llu in the full order (a binding with no range), %llu with no barrier (DM_NVN_DISPATCH_BARRIER)", frame,
+             (unsigned long long)(dg - pdg), (unsigned long long)(dc - pdc), (unsigned long long)(du - pdu), (unsigned long long)(dn - pdn));
+@@ -3026,6 +3051,7 @@ static void power_line(uint64_t frame) {
+         void mtl_gsb_left_stats(uint64_t *, uint64_t *); static uint64_t pln, plb; uint64_t ln, lb; mtl_gsb_left_stats(&ln, &lb);   // NSPiOS: the stores left out (nvn_mtl.m gsb_hot)
+         if (ln != pln) LOG("[nvn] NSPiOS: GPU texture storage up to frame %llu: %.2f regions, %.2f MB per frame not copied (targets drawn again in every frame)", frame, (ln - pln) / nf, (lb - plb) / 1048576.0 / nf);
+         pln = ln; plb = lb;
++        }
+         void mtl_scene_size(int *, int *, unsigned *); int sw, sh; unsigned spc; mtl_scene_size(&sw, &sh, &spc);   // NSPiOS
+         if (sw) LOG("[nvn] NSPiOS: 3D scene up to frame %llu: drawn at %dx%d (%u%% of its draws)", frame, sw, sh, spc);
+         char tc[400]; dm_thread_cpu(tc, sizeof tc, s);
+@@ -3056,6 +3082,7 @@ static void tsummary(uint64_t frame) {
+       if (k) { qsort(v, k, sizeof *v, dcmp); LOG("[nvn] on-screen up to frame %llu: %u frames, dropped %u (discarded %u), p99 %.2f ms; intervals at the hold / one vsync longer / two or more %u / %u / %u; footprint %.0f MiB; brightness %.2f; thermal %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], over[0], over[1], over[2], fp, br, dm_thermal_now()); }
+       g_presn = 0; }
+     power_line(frame);
++    if (dm_log_detail()) {   // NSPiOS
+     { static uint64_t prev[6], pf; uint64_t v[6]; mtl_vbuf_stats(&v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+       if (pf && frame > pf) { double nf = (double)(frame - pf);
+           LOG("[nvn] vertex bindings up to frame %llu: per frame address lookups %.0f / reused %.0f, vertex table writes %.0f / skipped %.0f, streams not 4-byte aligned copied %.1f (%.2f MB)", frame,
+@@ -3081,6 +3108,7 @@ static void tsummary(uint64_t frame) {
+     { void mtl_pkg_dims(uint64_t *); uint64_t d[6]; mtl_pkg_dims(d);   // NSPiOS: whether the large mips of streamed textures ever arrive
+       LOG("[nvn] NSPiOS: packaged textures so far by their longer side: up to 128 %llu, 256 %llu, 512 %llu, 1024 %llu, 2048 %llu, more %llu", (unsigned long long)d[0], (unsigned long long)d[1], (unsigned long long)d[2],
+           (unsigned long long)d[3], (unsigned long long)d[4], (unsigned long long)d[5]); }
++    }
+     memset(g_tn, 0, sizeof g_tn);
+ }
+ // DM_SLOWFRAME=1 (test switch, read over the log port on a real device): per-frame timings are first stored in a ring of the last 16 frames; dropped frames are judged 8 frames late (GPU / on-screen present times are back by then),
+@@ -3892,9 +3920,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+     if (prev_in) {
+         double fr = (t0 - prev_in) / 1e6, wk = (t0 - prev_out) / 1e6, nv = atomic_exchange(&g_nvn_ns, 0) / 1e6;
+         tpush(0, fr); tpush(1, wk); tpush(2, nv);
+-        trow(f, "@frame_ms", fr); trow(f, "@work_ms", wk); trow(f, "@nvn_ms", nv); trow(f, "@sync_ms", atomic_exchange(&g_sync_ns, 0) / 1e6); trow(f, "@itv", (double)present_itv(o));
++        trow(f, "@frame_ms", fr); trow(f, "@work_ms", wk); trow(f, "@nvn_ms", nv); double w_sync = atomic_exchange(&g_sync_ns, 0) / 1e6, w_acq = atomic_exchange(&g_acq_wait_ns, 0) / 1e6, w_pq = atomic_exchange(&g_pq_wait_ns, 0) / 1e6; trow(f, "@sync_ms", w_sync); trow(f, "@itv", (double)present_itv(o));
+         // Slow-frame attribution (taken only when DM_NVN_TSV is on): this frame's present-thread CPU time (−1 if the thread changed), CPU of all threads in the process, acquire wait accumulated per frame, present call time (same base as the GPU / on-screen present times: ms since process start)
+-        trow(f, "@wait_ms", atomic_exchange(&g_acq_wait_ns, 0) / 1e6); trow(f, "@pq_wait_ms", atomic_exchange(&g_pq_wait_ns, 0) / 1e6);
++        trow(f, "@wait_ms", w_acq); trow(f, "@pq_wait_ms", w_pq);
+         if (frame_rec()) {
+             static pthread_t pth; static uint64_t pcpu, pproc;
+             uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID); pthread_t th = pthread_self();
+@@ -3926,6 +3954,8 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+             static uint64_t plns, ppns, pup, prup, pub, phy; uint64_t lns, pns, up, rup, ub, hy, hm_, hn_; mtl_create_ns(&lns, &pns); mtl_pkg_stats(&up, &rup); ub = mtl_upload_bytes(); mtl_hybrid_stats(&hy, &hm_, &hn_);
+             lf_rec *r = &g_lf[f % LFN]; r->f = f; r->fr = fr; r->nv = nv; r->t_s = (now_ns() - g_t0_ns) / 1e9; r->pso = (unsigned)(pso_ - ppso); r->lib = (unsigned)(lib_ - plib);
+             r->make_ms = ((lns - plns) + (pns - ppns)) / 1e6; r->up = (unsigned)(up - pup); r->rup = (unsigned)(rup - prup); r->up_mb = (ub - pub) / 1048576.0; r->up_ms = up_ms;
++            { static uint64_t pcpu_; struct rusage ru; getrusage(RUSAGE_SELF, &ru); uint64_t c = (uint64_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000ull + (uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec);
++              r->sync = w_sync; r->wait = w_acq + w_pq; r->cpu = pcpu_ ? (c - pcpu_) / 1e3 : 0; pcpu_ = c; dm_thread_cpu_frame(r->thr, sizeof r->thr); }   // NSPiOS: what the game's side did in a frame whose submissions were short
+             r->hy = (unsigned)(hy - phy); plns = lns; ppns = pns; pup = up; prup = rup; pub = ub; phy = hy;
+         }
+         plib = lib_; ppso = pso_;
+@@ -3940,9 +3970,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
+           static double ef = 16.7, eg = 8; int lf = r->fr > 20.0 && r->fr > 1.4 * ef, lg = g > 16.7 && g > 1.3 * eg;
+           if (r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
+-          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[512];
+-              snprintf(b, sizeof b, "frame %llu (%.2f s) whole frame %.1f ms, submit+present %.1f ms, GPU %.1f ms; new pipelines %u + shader libraries %u, %.1f ms in all; texture uploads %u first + %u re-uploads, %.1f MB / %.1f ms; draws with a hybrid pipeline %u",
+-                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, g, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms, r->hy);
++          if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[768];
++              snprintf(b, sizeof b, "frame %llu (%.2f s) whole frame %.1f ms, submit+present %.1f ms, GPU %.1f ms; new pipelines %u + shader libraries %u, %.1f ms in all; texture uploads %u first + %u re-uploads, %.1f MB / %.1f ms; draws with a hybrid pipeline %u; the game waited %.1f ms for the GPU and %.1f ms for an image; CPU of all threads %.1f ms (%s)",
++                       (unsigned long long)r->f, r->t_s, r->fr, r->nv, g, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms, r->hy, r->sync, r->wait, r->cpu, r->thr);
+               // Visibility: during the time a long frame "comes out late", what stays on screen is the previous frame; if the previous frame was a loading screen (or this frame itself is one), all the player sees is the loading screen staying a bit longer, with no motion interrupted
+               dm_longframe_note(b); } }
+         uint64_t g0, g1; if (frame_rec() && mtl_gpu_span(f - 8, &g0, &g1)) { trow(f - 8, "@gpu_beg_ms", (g0 - g_t0_ns) / 1e6); trow(f - 8, "@gpu_end_ms", (g1 - g_t0_ns) / 1e6); }
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index e677bf4..b5b2d2b 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -5736,7 +5736,7 @@ static void up_begin(void) {
+ // Diagnostic readout (low frequency; printed only when the block switch count changed and ≥ 1 second since the last line, at most 200 lines per game): how many times an upload batch ran out of staging block and switched blocks midway; GPU allocated, residency set object count, deferred-release queue length.
+ // If the old block is not retired on a switch it stays in the residency set and can never be freed, and "GPU allocated" climbs one block at a time with the switch count
+ static uint64_t g_up_swaps, g_up_swap_bytes; static NSHashTable *g_up_old;   // g_up_old: old blocks switched out (weak references); the diagnostic line counts how many are still alive
+-static void up_diag(void) { @autoreleasepool {
++static void up_diag(void) { if (!dm_log_detail()) return; @autoreleasepool {
+     // Weak-table enumeration autoreleases the buffers it finds. Do not keep
+     // completed batches alive until the whole rendering submission ends.
+     // Print a line when the block switch count changes; then one more line 5 seconds later (that batch's commit is long done and deferred retirement drained, so "GPU allocated" is the settled number)
+@@ -5803,7 +5803,8 @@ static void mem_trim(void) {
+     if (!lv) return;
+     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+     static uint64_t g_mp_census_ns;
+-    if (!g_mp_census_ns || t0 - g_mp_census_ns >= 30000000000ull) { g_mp_census_ns = t0; res_top("[mem] memory pressure"); mem_census("[mem] memory pressure"); }
++    static int census = -1; if (census < 0) { const char *e = getenv("DM_NVN_MEM_CENSUS"); census = e && !strcmp(e, "1"); }   // NSPiOS: only on request: it walks every resource on this thread, 380 ms with 8,200 of them
++    if (census && (!g_mp_census_ns || t0 - g_mp_census_ns >= 30000000000ull)) { g_mp_census_ns = t0; res_top("[mem] memory pressure"); mem_census("[mem] memory pressure"); }
+     unsigned rn = 0; uint64_t rb = rh_trim_n(1, &rn);
+     unsigned sn = 0; uint64_t sb = spare_trim(1, &sn);   // every packaged texture's spare (NvPkg)
+     movie_trim(1);   // idle direct-upload movie staging buffers
+@@ -8816,6 +8817,16 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
+     if (lines && frame - last_frame < 3000 && (sparse || (dr < 64 && dg < 64 && dw < 256 && ev == last_ev))) return;
+     if (!sparse) lines++;
+     last_rss = rss_mb; last_gpu = gpu; last_frame = frame; last_wired = sm.wired; last_ev = ev;
++    if (!dm_log_detail()) {   // NSPiOS: the rest walks the sharing table and the whole residency set under g_smu, g_res_mu and g_mu
++        unsigned long long av = 0;
++#if TARGET_OS_IPHONE
++        av = (unsigned long long)(os_proc_available_memory() >> 20);
++#endif
++        char pl[220]; mem_pressure_said(pl, sizeof pl);
++        MLOG("memory up to frame %llu: resident %llu MB, GPU allocated %llu MB, headroom %llu MB; system free %llu MB, wired %llu MB, compressed %llu MB, file-backed %llu MB; %s", frame, rss_mb, gpu, av,
++             (unsigned long long)sm.free, (unsigned long long)sm.wired, (unsigned long long)sm.compressed, (unsigned long long)sm.file, pl);
++        return;
++    }
+     pthread_mutex_lock(&g_deferred_mu); unsigned long nd = (unsigned long)g_deferred.count; pthread_mutex_unlock(&g_deferred_mu);
+     pthread_mutex_lock(&g_res_mu); unsigned long nr = (unsigned long)g_res_objects.count; pthread_mutex_unlock(&g_res_mu);
+     int live = 0, peak = 0, cap = 0; nvn_dirty_stat(&live, &peak, &cap);
+@@ -10664,6 +10675,8 @@ static id<MTLLibrary> lib_from_slice(dispatch_data_t whole, const void *bytes, s
+ }
+ // NSPiOS: a library compiled from source is kept in a file of our own (dm/ios/Sources/nspios_lib_store.m): the system's cache takes nothing new after 1024 MB. This one: a build without it
+ __attribute__((weak)) id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) { return [dev newLibraryWithSource:src options:o error:err]; }
++__attribute__((weak)) int nspios_lib_has(NSString *src, MTLCompileOptions *o) { (void)src; (void)o; return 1; }   // no store: nothing to compile ahead of time (ahead_run)
++__attribute__((weak)) int nspios_lib_busy(int d) { (void)d; return 0; }
+ static id<MTLLibrary> lib_from_map(msl_map f, NSError **err) {
+     // A package made on a machine without Apple's Metal compiler carries its shaders as source in these entries
+     // (dm/gfx/tools/nometal_run.py), and Metal builds a library from a binary only: compile the source here, through the
+@@ -11139,6 +11152,7 @@ static int progpf_first(NSString *pc) {
+ static NvShader *shader_load(NSString *pc, int stage, int layer) {
+     return shader_load_z(pc, stage, layer, atomic_load(&g_depth_zero), atomic_load(&g_depth_dev_gen));
+ }
++static void ahead_miss(NSString *pc); static void wait_note(const char *what, const char *key, uint64_t ns);   // NSPiOS: DM_PSO_ASYNC
+ static NvShader *shader_get_z(NSString *pc, int stage, int zero) {
+     uint32_t gen = atomic_load(&g_depth_dev_gen);
+     NSString *ck = shcache_key(pc, stage, zero);
+@@ -11148,7 +11162,8 @@ static NvShader *shader_get_z(NSString *pc, int stage, int zero) {
+         if (stage == 0 && o->vs_dev_gen != gen) { o->vs_dev_gen = gen; atomic_fetch_add(&g_vs_loaded, 1); }
+         return o;
+     }
+-    uint64_t bt = bp_now(); o = shader_load_z(pc, stage, 0, zero, gen);
++    uint64_t bt = bp_now(); ahead_miss(pc); o = shader_load_z(pc, stage, 0, zero, gen);
++    wait_note("shader", pc.UTF8String, bp_now() - bt);
+     if (!o) return nil;
+     progpf_first(ck);
+     g_shcache[ck] = o;
+@@ -13626,8 +13641,9 @@ static inline int gfx_stage_bits(int stages) { return (stages & 0x1f) | (stages
+ // the vertex slot, and NULL, compute-only and partially unmapped programs stay as before.
+ // ---- NSPiOS: DM_PSO_ASYNC=1: a scene draw is left out until its shaders and its pipeline are built in the background ----
+ // Without the pulling libraries (a package made on the phone has none) there is no stand-in, and a draw waits for the Metal compiler: 0.2-2.6 s in one frame when a scene brings new
+-// shaders. With the switch the draw is left out for the frames the build takes. Only draws of scene geometry (g_async_draw, set by draw_body): indexed, more than two triangles, with a
+-// colour and a depth target, vertex and fragment stage alone, writing colour (occlusion query boxes do not), no transform feedback. All others (full-screen passes, shadow maps, lookup tables drawn once) wait as before
++// shaders. With the switch the draw is left out for the frames the build takes. Only draws of scene geometry (g_async_draw, set by draw_body, async_draw_ok): more than two triangles (or
++// instanced, or indirect), with a colour and a depth target, vertex and fragment stage alone, writing colour (occlusion query boxes do not), no transform feedback; and the depth pass
++// before them. All others (full-screen passes, shadow maps, lookup tables drawn once) wait as before, with what else the submission needs compiled beside them (ahead_miss)
+ static int g_async_draw;   // submit thread: this draw may be left out
+ static uint64_t g_async_skip, g_async_libs, g_async_ps;   // draws left out, shader libraries and pipelines built for them (submit thread)
+ static int pso_async_on(void) {
+@@ -13645,6 +13661,83 @@ static void pso_async_skipped(void) {
+     if (!(n & (n - 1)) || !(n % 20000)) MLOG("DM_PSO_ASYNC: %llu draws left out so far while %llu shader libraries and %llu pipelines were built", (unsigned long long)n, (unsigned long long)g_async_libs, (unsigned long long)g_async_ps);
+ }
+ static void warm_enqueue(WarmItem *item);
++// ---- NSPiOS: libraries compiled into the store before a draw asks for them (DM_PSO_ASYNC=1, a package that carries source) ----
++// Two sources: a program the game creates (mtl_prog_prefetch, any thread; "later", the newest first, two at a time), and what the rest of a submission needs without being able to leave the
++// draw out (ahead_miss, the submit thread; "now", in order, three at a time). Only the store gets the result, no object is kept: the draw then loads it in about a millisecond.
++// g_ah_state: 1 waiting in "later", 2 taken (compiled, being compiled or being loaded by a draw)
++static pthread_mutex_t g_ah_mu = PTHREAD_MUTEX_INITIALIZER;
++static NSMutableDictionary<NSString *, NSNumber *> *g_ah_state; static NSMutableArray<NSString *> *g_ah_now, *g_ah_later; static int g_ah_run, g_ah_paused;
++static _Atomic uint64_t g_ah_made, g_ah_ns;
++static void ahead_compile(NSString *pc) {
++    NSData *d = msl_data([NSString stringWithFormat:@"%@/%@.metallib", msl_dir_at(msl_lib_index(pc)), pc]);
++    if (d.length < 4 || !memcmp(d.bytes, "MTLB", 4)) return;
++    NSString *src = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]; d = nil;
++    if (!src || nspios_lib_has(src, src_compile_options())) return;
++    uint64_t t0 = bp_now(); NSError *e = nil;
++    if (nspios_library(g_dev, src, src_compile_options(), &e)) { atomic_fetch_add(&g_ah_made, 1); atomic_fetch_add(&g_ah_ns, bp_now() - t0); }   // a failure: the draw's own attempt says so
++}
++static void ahead_kick(void);
++static void ahead_run(void) {
++    for (;;) @autoreleasepool {
++        NSString *pc = nil; int now = 0; NSProcessInfoThermalState th = NSProcessInfo.processInfo.thermalState;
++        pthread_mutex_lock(&g_ah_mu);
++        if (g_ah_now.count) { pc = g_ah_now.firstObject; [g_ah_now removeObjectAtIndex:0]; now = 1; }
++        else if (g_ah_run <= 2 && th < NSProcessInfoThermalStateSerious) while (g_ah_later.count) {
++            NSString *k = g_ah_later.lastObject; [g_ah_later removeLastObject];
++            if (g_ah_state[k].intValue == 1) { pc = k; g_ah_state[k] = @2; break; }
++        }
++        if (!pc) {
++            g_ah_run--;
++            int again = g_ah_later.count && !g_ah_run && !g_ah_paused; if (again) g_ah_paused = 1;   // too warm: looked at again in 10 s
++            pthread_mutex_unlock(&g_ah_mu); nspios_lib_busy(-1);
++            if (again) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++                pthread_mutex_lock(&g_ah_mu); g_ah_paused = 0; ahead_kick(); pthread_mutex_unlock(&g_ah_mu); });
++            return;
++        }
++        pthread_mutex_unlock(&g_ah_mu);
++        uint64_t t0 = bp_now(); ahead_compile(pc); uint64_t dt = bp_now() - t0;
++        if (!now && th >= NSProcessInfoThermalStateFair && dt > 5000000) usleep((useconds_t)(MIN(dt, 1000000000ull) / 1000));   // warm: as long a rest as it took
++    }
++}
++static void ahead_kick(void) {   // caller holds g_ah_mu
++    int want = g_ah_now.count ? 3 : g_ah_later.count && !g_ah_paused ? 2 : 0;
++    NSUInteger have = g_ah_now.count + g_ah_later.count;
++    for (NSUInteger n = 0; g_ah_run < want && n < have; n++) { g_ah_run++; nspios_lib_busy(1); dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ ahead_run(); }); }
++}
++static void ahead_add(NSString *pc, int now) {
++    pthread_mutex_lock(&g_ah_mu);
++    if (!g_ah_state) { g_ah_state = [NSMutableDictionary dictionary]; g_ah_now = [NSMutableArray array]; g_ah_later = [NSMutableArray array]; }
++    int s = g_ah_state[pc].intValue;
++    if (now ? s != 2 : !s) { g_ah_state[pc] = now ? @2 : @1; [now ? g_ah_now : g_ah_later addObject:pc]; ahead_kick(); }
++    pthread_mutex_unlock(&g_ah_mu);
++}
++static void ahead_taken(NSString *pc) {   // a draw loads it itself or has it loaded
++    pthread_mutex_lock(&g_ah_mu);
++    if (!g_ah_state) { g_ah_state = [NSMutableDictionary dictionary]; g_ah_now = [NSMutableArray array]; g_ah_later = [NSMutableArray array]; }
++    g_ah_state[pc] = @2;
++    pthread_mutex_unlock(&g_ah_mu);
++}
++// Where the submit thread waited for the compiler: a line for each long wait (the first 80), and the sums by kind of work in mtl_pso_line
++enum { WK_FULLSCREEN, WK_DEPTH, WK_SCENE, WK_COMPUTE, WK_OTHER, WK_N };
++static const char *const k_wk[WK_N] = {"draws without a depth target", "depth-only draws", "draws with colour and depth", "compute", "other"};
++static struct { int kind, count, inst, ind; } g_wk = {WK_OTHER, 0, 0, 0};   // the work being encoded (submit thread)
++static struct { uint64_t n, ns; } g_wk_sum[WK_N];
++static void wait_note(const char *what, const char *key, uint64_t ns) {
++    if (ns < 2000000) return;
++    int k = g_wk.kind; g_wk_sum[k].n++; g_wk_sum[k].ns += ns;
++    static int lines; if (ns < 15000000 || lines >= 80) return;
++    lines++; MLOG("NSPiOS: waited %.0f ms for %s %s: %s (count %d, instances %d%s; %d colour targets, depth %d, test %d write %d, viewport %.0fx%.0f), frame %llu", ns / 1e6, what, key, k_wk[k], g_wk.count, g_wk.inst,
++                  g_wk.ind ? ", indirect" : "", R.has_rt ? R.rt.n : 0, R.has_rt && R.rt.depth != NULL, S.ds.dt, S.ds.dw, S.has_vp ? fabsf(S.vp[0][2]) : 0.f, S.has_vp ? fabsf(S.vp[0][3]) : 0.f, (unsigned long long)atomic_load(&g_cur_frame));
++}
++static void wait_sums(void) {   // since the last call
++    static uint64_t pn[WK_N], pns[WK_N], pm, pmn; char l[512]; size_t o = 0; l[0] = 0;
++    for (int i = 0; i < WK_N; i++) { if (g_wk_sum[i].n > pn[i] && o < sizeof l) o += (size_t)snprintf(l + o, sizeof l - o, " %s %llu / %.0f ms;", k_wk[i], (unsigned long long)(g_wk_sum[i].n - pn[i]), (g_wk_sum[i].ns - pns[i]) / 1e6);
++        pn[i] = g_wk_sum[i].n; pns[i] = g_wk_sum[i].ns; }
++    uint64_t m = atomic_load(&g_ah_made), mn = atomic_load(&g_ah_ns);
++    pthread_mutex_lock(&g_ah_mu); unsigned long left = g_ah_later.count + g_ah_now.count; pthread_mutex_unlock(&g_ah_mu);
++    if (o || m > pm) MLOG("NSPiOS: waits for the shader compiler:%s compiled ahead %llu (%.0f ms on other threads), %lu to go", o ? l : " none;", (unsigned long long)(m - pm), (mn - pmn) / 1e6, left);
++    pm = m; pmn = mn;
++}
+ // NSPiOS (DM_PSO_ASYNC): 1 = a shader library of the bound program is still being built in the background, so the draw is left out. A finished one comes in with warm_claim at the next
+ // submission; one that failed is loaded by the draw itself once more, for its message
+ static int async_libs_pending(const prog_t *p) {
+@@ -13661,7 +13754,7 @@ static int async_libs_pending(const prog_t *p) {
+         os_unfair_lock_lock(&lock); int s = state[ck].intValue; if (!s) state[ck] = @1; os_unfair_lock_unlock(&lock);
+         if (s == 2) { warm_claim(); continue; }
+         pending = 1; if (s) continue;
+-        g_async_libs++; progpf_first(ck);
++        g_async_libs++; progpf_first(ck); ahead_taken(pc);
+         dispatch_async(pso_async_queue(), ^{ @autoreleasepool {
+             NvShader *sh = shader_load_z(pc, st, 0, zero, gen);
+             if (sh) { WarmItem *item = [WarmItem new]; item->kind = 0; item->key = ck; item->shader = sh; warm_enqueue(item); }
+@@ -13671,8 +13764,8 @@ static int async_libs_pending(const prog_t *p) {
+     return pending;
+ }
+ // Whether the bound program is one vertex and one fragment stage, whichever programs they come from (Unreal Engine binds each stage from a program of its own)
+-static int async_plain_prog(void) {
+-    for (int st = 0; st < 5; st++) if ((S.bst[st] && prog_stage_mask(S.bst[st]) >> st & 1) != (st < 2)) return 0;
++static int async_plain_prog(int no_fs) {   // no_fs: the fragment stage may be missing
++    for (int st = 0; st < 5; st++) if (!(no_fs && st == 1) && (S.bst[st] && prog_stage_mask(S.bst[st]) >> st & 1) != (st < 2)) return 0;
+     return 1;
+ }
+ // A combined program whose libraries are still being built is made without its stages (g_combo_pend, by its slot in bind_stages' ring); the draw takes the combination again (draw_body), and
+@@ -14324,7 +14417,7 @@ static uint64_t vk_get(const vk_key *k, uint64_t src, uint64_t es) {
+ }
+ static void vc_stat(void) {   // every 3600 submissions
+     if (g_sub_serial - g_vc_stat < 3600) return;
+-    if (g_vc_stat) MLOG("vertex conversion: %.0f vertices per submission (the bound ranges: %.0f; from kept conversions %.0f more: %d kept, %llu MB, %llu made, %llu dropped: %llu by a write, %llu by a write to a shared page, %llu by the GPU, %llu not drawn), %u index ranges kept%s; shadow-input libraries loaded %llu (not usable %llu), pipelines built with them %llu", g_vc_conv / 3600.0, g_vc_whole / 3600.0, g_vk_reused / 3600.0, g_vk_n, (unsigned long long)(g_vk_bytes >> 20), (unsigned long long)g_vk_made, (unsigned long long)g_vk_dropped, (unsigned long long)g_vk_why[0], (unsigned long long)g_vk_why[1], (unsigned long long)g_vk_why[2], (unsigned long long)g_vk_why[3], g_ir.n,
++    if (g_vc_stat && dm_log_detail()) MLOG("vertex conversion: %.0f vertices per submission (the bound ranges: %.0f; from kept conversions %.0f more: %d kept, %llu MB, %llu made, %llu dropped: %llu by a write, %llu by a write to a shared page, %llu by the GPU, %llu not drawn), %u index ranges kept%s; shadow-input libraries loaded %llu (not usable %llu), pipelines built with them %llu", g_vc_conv / 3600.0, g_vc_whole / 3600.0, g_vk_reused / 3600.0, g_vk_n, (unsigned long long)(g_vk_bytes >> 20), (unsigned long long)g_vk_made, (unsigned long long)g_vk_dropped, (unsigned long long)g_vk_why[0], (unsigned long long)g_vk_why[1], (unsigned long long)g_vk_why[2], (unsigned long long)g_vk_why[3], g_ir.n,
+         vc_check() ? [NSString stringWithFormat:@"; checked %llu, %llu differed", (unsigned long long)g_vc_checks, (unsigned long long)g_vc_bad].UTF8String : "",
+         (unsigned long long)g_vin_loaded, (unsigned long long)g_vin_failed, (unsigned long long)g_vin_psos);
+     g_vc_stat = g_sub_serial; g_vc_conv = g_vc_whole = g_vk_reused = 0;
+@@ -17054,6 +17147,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> pull_pso(const pso_key *k,
+ void mtl_hybrid_stats(uint64_t *draws, uint64_t *made, uint64_t *none) { *draws = g_hy_draws; *made = g_hy_made; *none = g_hy_none; }
+ // The pipeline time line of the timing summary (hle_nvn.c), the difference since the last call
+ void mtl_pso_line(char *o, size_t n) {
++    if (pso_async_on()) wait_sums();
+     // A background admission may also finish between independent loads: snapshot
+     // all three together so in-flight cannot underflow from mixed instants.
+     pthread_mutex_lock(&g_pp_mu); uint64_t kicked = g_pp_kicked, done = g_pp_done_n, stolen = g_pp_stolen; pthread_mutex_unlock(&g_pp_mu);
+@@ -17527,7 +17621,7 @@ static void *pso_get_(__unsafe_unretained NvProg *pr, int pm_override, unsigned
+ #endif
+     }
+     if (!took) {   // the draw waited (built here, made from its queued build, or waited for its running build)
+-        uint64_t w = bp_now() - bt - (g_pt_pred_ns - pred0); g_pw_n[why]++; g_pw_ns[why] += w;
++        uint64_t w = bp_now() - bt - (g_pt_pred_ns - pred0); g_pw_n[why]++; g_pw_ns[why] += w; if (pso_async_on()) wait_note("pipeline", vs->key, w);
+         static int lg = -1; if (lg < 0) { const char *ev = getenv("DM_PSO_WAITLOG"); lg = ev && !strcmp(ev, "1") ? 40 : 0; }
+         if (lg > 0 && w > 20000000) { lg--; MLOG("pipeline wait %.1f ms (%s): vertex %s fragment %s, %u samples", w / 1e6, g_pw_why[why], vs->key, fs ? fs->key : "-", k.samples); }
+     }
+@@ -26369,9 +26463,63 @@ static inline const trst_ent *trst_prepare(const p_draw_idx *di) {
+     const trst_ent *e = trst_find(di, S.restart.index);
+     return e || index_cpu_view_(di, 1) ? e : trst_run(di);
+ }
+-static int async_draw_ok(const p_draw_idx *di) {
+-    return pso_async_on() && di && !di->ind && !di->mdi_cnt && di->count > 6 && S.prog && R.has_rt && R.rt.depth && R.rt.n && R.rt.color[0] && !S.tf_on && !S.rast_discard &&
+-        !g_geo_program && !g_wl.on && !g_geo_mesh.on && !g_mtk.on && (S.chmask.mask & 0xf) && async_plain_prog();
++// More than two triangles, or many small ones: instanced particles are two triangles each, and an indirect draw's numbers are the GPU's. Two triangles drawn once are a screen pass
++static int async_size_ok(int count, int instances, uint64_t ind, uint64_t mdi) { return !mdi && (ind || count > 6 || instances > 1); }
++static int async_draw_ok(const p_draw *dw, const p_draw_idx *di) {
++    if (!pso_async_on() || !(di ? async_size_ok(di->count, di->instances, di->ind, di->mdi_cnt) : dw->prim != DM_PRIM_MESH_TASKS && async_size_ok(dw->count, dw->instances, dw->ind, dw->mdi_cnt))) return 0;
++    if (!S.prog || !R.has_rt || !R.rt.depth || S.tf_on || S.rast_discard || g_geo_program || g_wl.on || g_geo_mesh.on || g_mtk.on) return 0;
++    // The depth pass of a scene goes into a depth target that scene draws with colour used shortly before (the last frame): there an object may be missing for the frames its shaders take, as
++    // in the colour pass. Into any other depth target (a shadow map, which the game may draw once and keep) a depth-only draw waits
++    static struct { uint64_t serial, frame; } seen[4]; static unsigned next; uint64_t s = R.rt.depth->serial, f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
++    if (R.rt.n && R.rt.color[0]) {
++        if (!(S.chmask.mask & 0xf) || !async_plain_prog(0)) return 0;
++        int i = 0; while (i < 4 && seen[i].serial != s) i++;
++        if (i == 4) { i = (int)(next++ % 4); seen[i].serial = s; }
++        seen[i].frame = f; return 1;
++    }
++    if (!s || !S.ds.dt || !S.ds.dw || !async_plain_prog(1)) return 0;
++    for (int i = 0; i < 4; i++) if (seen[i].serial == s && f - seen[i].frame <= 60) return 1;
++    return 0;
++}
++// A library is missing on this thread, and its draw or dispatch waits: what the rest of the submission needs and cannot leave out either (async_draw_ok's other side: passes without a depth
++// target, depth-only draws, compute) is compiled on other threads meanwhile, instead of one after the other here. Once per submission: the scan covers all of the rest
++static const uint8_t *g_ahead_next;   // the op after the dispatch being replayed (g_exec_next is the draws')
++static void ahead_prog(const prog_t *p) {
++    if (!p || (p->serial && serial_get(p->serial))) return;
++    int zero = program_depth_zero(p);
++    for (unsigned i = 0; i < p->nstage; i++) {
++        uint8_t md[8]; if (!prog_key(p, i, md)) return;
++        NSString *k = [NSString stringWithFormat:@"%02x%02x%02x%02x%02x%02x%02x%02x", md[0], md[1], md[2], md[3], md[4], md[5], md[6], md[7]];
++        NSString *stage = shader_stage(k); int st = stage ? stage_of(stage) : -1; if (st < 0) continue;
++        NSString *pc = [k stringByAppendingString:@"_b"]; if (!g_shcache[shcache_key(pc, st, zero)]) ahead_add(pc, 1);
++    }
++}
++static void ahead_miss(NSString *pc) {
++    if (!pso_async_on()) return;
++    ahead_taken(pc);
++    static uint64_t at = UINT64_MAX; const uint8_t *next = g_exec_next ? g_exec_next : g_ahead_next; if (!next || at == g_sub_serial) return;
++    at = g_sub_serial;
++    const prog_t *bst[5], *cp = S.cprog; memcpy(bst, S.bst, sizeof bst); int full = !(R.has_rt && R.rt.depth && R.rt.n && R.rt.color[0]), fresh = 1, cfresh = 1;
++    if (!g_exec_next) ahead_prog(cp); else for (int st = 0; st < 5; st++) ahead_prog(bst[st]);   // the other stages of this one first
++    op_cursor cur = {.p = next, .pass_multi = 1};
++    for (int guard = 0; guard < 200000; guard++) {
++        const uint8_t *q; op_hdr h; const void *a; if (!op_next(&cur, &q, &h, &a)) break;
++        int count = 0, inst = 0; uint64_t ind = 0, mdi = 0;
++        switch (h.op) {
++            case OP_BIND_PROGRAM: { const p_bind_program *b = a; int g = gfx_stage_bits(b->stages);
++                if (b->stages & 0x20) { cp = b->prog; cfresh = 1; }
++                for (int st = 0; st < 5; st++) if (g >> st & 1) { bst[st] = b->prog; fresh = 1; }
++                continue; }
++            case OP_SET_RT: { const p_set_rt *r = a; full = !(r->depth && r->n && r->color[0]); fresh = 1; continue; }
++            case OP_DISPATCH: if (cfresh) ahead_prog(cp); cfresh = 0; continue;
++            case OP_DRAW: { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); count = d->count; inst = d->instances; ind = d->ind; mdi = d->mdi_cnt; break; }
++            case OP_DRAW_IDX: { p_draw_idx t; const p_draw_idx *d = draw_idx_rec(a, h.size, &t); count = d->count; inst = d->instances; ind = d->ind; mdi = d->mdi_cnt; break; }
++            default: continue;
++        }
++        if (!fresh || (!full && async_size_ok(count, inst, ind, mdi))) continue;
++        for (int st = 0; st < 5; st++) ahead_prog(bst[st]);
++        fresh = 0;
++    }
+ }
+ // NSPiOS: the size the game draws its scene at, for the log: viewport 0 of the draws of more than two triangles with a colour and a depth target, by size (submit thread)
+ static struct { int w, h; uint64_t n; } g_scene_vp[8];
+@@ -26393,7 +26541,8 @@ static void scene_size_note(const p_draw_idx *di) {
+ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
+     if (!dw && !di) return;
+     scene_size_note(di);
+-    g_async_draw = async_draw_ok(di);
++    g_async_draw = async_draw_ok(dw, di);
++    if (pso_async_on()) { g_wk.kind = !R.has_rt || !R.rt.depth ? WK_FULLSCREEN : R.rt.n && R.rt.color[0] ? WK_SCENE : WK_DEPTH; g_wk.count = di ? di->count : dw->count; g_wk.inst = di ? di->instances : dw->instances; g_wk.ind = (di ? di->ind : dw->ind) != 0; }
+     if (pso_async_on() && combo_pending(S.prog)) {   // NSPiOS: the bound combination lacks its stages so far: take it again; a draw that may not be left out waits for them
+         g_combo_wait = !g_async_draw; prog_resolve(); g_combo_wait = 0;
+         if (combo_pending(S.prog)) { pso_async_skipped(); return; }
+@@ -26848,12 +26997,12 @@ static int prefetch_on(void) {
+ void mtl_prog_prefetch(const prog_t *cp) {
+     prog_t *p = (prog_t *)cp;
+     if (!g_dev) return;
+-    int prefetch = prefetch_on();
++    int prefetch = prefetch_on(), ahead = !prefetch && pso_async_on();   // NSPiOS: ahead: compiled into the store only, without the memory of a loaded library (ahead_add)
+ #if TARGET_OS_OSX
+     live_configure();
+-    if (!prefetch && !g_live_shaders) return;
++    if (!prefetch && !g_live_shaders && !ahead) return;
+ #else
+-    if (!prefetch) return;
++    if (!prefetch && !ahead) return;
+ #endif
+     shmap_read_once();   // the map only: the prewarm starts on the submit thread (shmap_load)
+     int zero = program_depth_zero(p);
+@@ -26867,6 +27016,7 @@ void mtl_prog_prefetch(const prog_t *cp) {
+             stage = shader_stage(k);
+         }
+ #endif
++        if (ahead && stage) ahead_add([k stringByAppendingString:@"_b"], 0);
+         if (!prefetch) continue;
+         int st = stage ? stage_of(stage) : -1;
+         if (st < 0) continue;   // not in the package: a built-in kernel (prog_get)
+@@ -27028,7 +27178,7 @@ static id<MTLComputePipelineState> dispatch_pso(NvShader *cs) {
+     if (!ps) {
+         if (cs->cps_failed) return nil;   // asked again at every dispatch, Mario Kart World's refused shaders took 3,138 pipeline builds in 60 s
+         NSError *e = nil; uint64_t bt = bp_now(); ps = cps_new_b(cs->fn, off, &e);
+-        g_bp_pso_n++; g_bp_pso_ns += bp_now() - bt;
++        g_bp_pso_n++; g_bp_pso_ns += bp_now() - bt; if (pso_async_on()) wait_note("compute pipeline", cs->key, bp_now() - bt);
+         if (!ps) {
+             int interrupted = err_compiler_died(e);
+             if (!interrupted) cs->cps_failed = 1;
+@@ -27060,6 +27210,7 @@ static void dispatch_(const p_dispatch *dp) {
+     void *ib = NULL; uint64_t io = 0, ig = 0;
+     if (dp->ind && !mtl_gpu_addr(dp->ind, 12, &ib, &io, &ig)) { RED_ONCE(94, "indirect dispatch skipped: argument address %#llx is in no memory pool", (unsigned long long)dp->ind); return; }
+     if (dp->ind) { static int once; if (!once++) MLOG("indirect dispatch: first time (the GPU reads the threadgroup counts from %#llx)", (unsigned long long)dp->ind); }
++    if (pso_async_on()) { g_wk.kind = WK_COMPUTE; g_wk.count = dp->x; g_wk.inst = dp->y; g_wk.ind = dp->ind != 0; }
+     NvProg *pr = prog_get(S.cprog);
+     NvShader *cs = pr->sh[5];
+     if (!cs) { RED_ONCE(28, "the dispatched program has no compute shader (or it is not mapped)"); return; }
+@@ -30061,7 +30212,7 @@ void mtl_exec(const uint8_t *p) {
+             case OP_BIND_AS: as_exec_bind(a); break;
+             case OP_RT_DISPATCH: g_fb_tiled_bar = 0; dispatch_rays(a); break;
+             case OP_DISPATCH: if (g_csh_n && csh_take(p)) { PD("H %llu dispatch already run ahead of the pass", g_stat_pass); break; }
+-                g_fb_tiled_bar = 0; dispatch(a); break;
++                g_fb_tiled_bar = 0; g_ahead_next = p + h.size; dispatch(a); g_ahead_next = NULL; break;
+             case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note); in one without, before its next write (prog_swrites)
+                 int order = g_enc && (bits & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
+                 int split = g_enc && g_pass_swrite && (order || (bits & NVN_BARRIER_ORDER_INDIRECT_DATA_BIT));
+@@ -30542,7 +30693,7 @@ static void pres_seen(uint64_t pn, double tt) {
+         for (int i = 1; i < n; i++) { double x = lat[i]; int j = i - 1; while (j >= 0 && lat[j] > x) { lat[j + 1] = lat[j]; j--; } lat[j + 1] = x; }
+         for (int i = 1; i < n; i++) { double x = lag[i]; int j = i - 1; while (j >= 0 && lag[j] > x) { lag[j + 1] = lag[j]; j--; } lag[j + 1] = x; }
+         uint64_t wn = atomic_load(&g_sdw_n), wns = atomic_load(&g_sdw_ns), wto = atomic_load(&g_sdw_to);
+-        MLOG("present: game enqueue to screen p50 %.1f ms, p95 %.1f, max %.1f over 300 frames shown (ticket %llu); waits for the screen at acquire (DM_PRESENT_DEPTH %d): %llu, %.2f ms a frame, %llu timed out; presented handlers run %.1f ms (p50) / %.1f (p95) after the frame reached the screen",
++        if (dm_log_detail()) MLOG("present: game enqueue to screen p50 %.1f ms, p95 %.1f, max %.1f over 300 frames shown (ticket %llu); waits for the screen at acquire (DM_PRESENT_DEPTH %d): %llu, %.2f ms a frame, %llu timed out; presented handlers run %.1f ms (p50) / %.1f (p95) after the frame reached the screen",
+              lat[149], lat[284], lat[299], (unsigned long long)pn, g_sdw_depth, (unsigned long long)(wn - n0), (wns - ns0) / 1e6 / 300, (unsigned long long)(wto - to0), lag[149], lag[284]);
+         n0 = wn; ns0 = wns; to0 = wto; n = 0;
+     }
+@@ -31324,7 +31475,7 @@ static void present_gpu_note(double s, int fx) {
+     v[fx][n[fx]++] = s * 1e3;
+     if (n[fx] < 600) return;
+     double *a = v[fx]; for (int i = 1; i < 600; i++) { double x = a[i]; int j = i - 1; while (j >= 0 && a[j] > x) { a[j + 1] = a[j]; j--; } a[j + 1] = x; }
+-    MLOG("present command buffer GPU time over 600 presents %s: p50 %.3f ms, p95 %.3f ms, max %.3f ms", fx ? "through MetalFX" : "through the bilinear pass", a[299], a[569], a[599]);
++    if (dm_log_detail()) MLOG("present command buffer GPU time over 600 presents %s: p50 %.3f ms, p95 %.3f ms, max %.3f ms", fx ? "through MetalFX" : "through the bilinear pass", a[299], a[569], a[599]);
+     n[fx] = 0;
+ }
+ static void present_drain_inflight(void) {
+@@ -31597,7 +31748,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
+             for (int i = 1; i < 300; i++) { double v = a[i]; int j = i - 1; while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j--; } a[j + 1] = v; }
+             double b[300]; memcpy(b, e2e, sizeof b);
+             for (int i = 1; i < 300; i++) { double v = b[i]; int j = i - 1; while (j >= 0 && b[j] > v) { b[j + 1] = b[j]; j--; } b[j + 1] = v; }
+-            MLOG("display link up to tick %llu: ticks 300, presents %llu, empty ticks %llu (held for the present interval %llu), old frames dropped by merging %llu; submission ahead of target display p50 %.3f ms / min %.3f ms; game enqueue to target display p50 %.3f ms / min %.3f / max %.3f ms; standing frames drained %llu times; late latch took %llu presents, timed out %llu times",
++            if (dm_log_detail()) MLOG("display link up to tick %llu: ticks 300, presents %llu, empty ticks %llu (held for the present interval %llu), old frames dropped by merging %llu; submission ahead of target display p50 %.3f ms / min %.3f ms; game enqueue to target display p50 %.3f ms / min %.3f / max %.3f ms; standing frames drained %llu times; late latch took %llu presents, timed out %llu times",
+                  (unsigned long long)g_link_tick_n, (unsigned long long)g_present_n, (unsigned long long)g_link_empty, (unsigned long long)g_link_held,
+                  (unsigned long long)g_link_dropped, a[149], a[0], b[149], b[0], b[299], (unsigned long long)atomic_load(&g_link_drained), (unsigned long long)g_link_latched, (unsigned long long)g_link_latch_out);
+         }
+diff --git a/dm/gfx/nvn/nvn_queue.inc b/dm/gfx/nvn/nvn_queue.inc
+index 64fd1d5..ac7b49a 100644
+--- a/dm/gfx/nvn/nvn_queue.inc
++++ b/dm/gfx/nvn/nvn_queue.inc
+@@ -262,6 +262,7 @@ static void *nq_worker(void *unused) {
+         if(n->kind==NQ_COMMANDS || n->kind==NQ_PRESENT || wait_gl) {
+             nvn_rt_tick(rt);
+             dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
++            prog_late_drain();
+             dm_host_work++; mtl_prepare(); dm_host_work--;
+             gfx_enter(); nq_cost cost=nq_cost_begin();
+             if(frame!=j->frame) { frame=j->frame; mtl_set_frame(frame); }
+@@ -469,12 +470,24 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
+     j->objects.klen=16; j->frame=dm_nvn_frame_count(); j->submitted=guest_ns();
+     if (atomic_load_explicit(&nq_pending_events, memory_order_acquire)) j->waits = 1;   // an unresolved WaitEvent / GL sync ahead lets CPU/GL write uniforms before signaling
+     // No scheduler lock while copying descriptors or resolving shader libraries.
+-    dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin();
+-    int stream=mtl_sub_stream_on();
++    // NSPiOS: the submission lock is for the first submission's prepare step, the choice of the way, and the unstreamed way. After the first one a streamed submission does not take it: the
++    // replay thread holds it for a whole list of commands (6-12 ms in a heavy scene, seconds while it waits for the shader compiler), and the game's thread stood here that long at every
++    // submission instead of preparing the next frame. DM_NVN_SUBMIT_LOCK=1: every submission takes it, as before
++    static _Atomic int free_submit;   // 1: the first submission is prepared and submissions are streamed
++    int stream=atomic_load_explicit(&free_submit,memory_order_acquire), locked=!stream;
++    if(locked) dm_host_mutex_lock(&g_sub_mu);
++    void *pool=objc_autoreleasePoolPush();
++    if(locked) { dm_host_work++; mtl_prepare(); dm_host_work--; }
++    nq_cost cost=nq_cost_begin();
++    if(locked) {
++        stream=mtl_sub_stream_on();
++        const char *e=getenv("DM_NVN_SUBMIT_LOCK"), *m=getenv("DM_NVN_SUB_STREAM");
++        if(stream && !(e && !strcmp(e,"1")) && !(m && !strcmp(m,"ab"))) atomic_store_explicit(&free_submit,1,memory_order_release);
++    }
+     if(stream) {
+         j->open=1;
+         pthread_mutex_lock(&nq_mu); nq_enqueue(nq_get(q),j); pthread_mutex_unlock(&nq_mu);
+-        pthread_mutex_unlock(&g_sub_mu);
++        if(locked) pthread_mutex_unlock(&g_sub_mu);
+     }
+     for(int i=0;i<count;i++) nq_flatten(j,(const uint8_t *)(uintptr_t)handles[i]); nq_end(j);
+     nq_cost_end(cost); objc_autoreleasePoolPop(pool);
+diff --git a/dm/gfx/nvn/nvn_rec.h b/dm/gfx/nvn/nvn_rec.h
+index bb867fb..1c032db 100644
+--- a/dm/gfx/nvn/nvn_rec.h
++++ b/dm/gfx/nvn/nvn_rec.h
+@@ -237,7 +237,7 @@ static void rx_commit(int cur, DmCommitFB *own, uint64_t ubc) {
+     }
+     g_rx_npost = 0;
+     q4_commit_slow(elapsed, "encode thread (main command buffers)");
+-    if (g_rx_cbs % 20000 == 0) MLOG("held submissions: %llu commits of main command buffers so far, %llu submissions committed with a later one (DM_NVN_SUB_MERGE)", (unsigned long long)g_rx_cbs, (unsigned long long)g_rx_merged);
++    if (g_rx_cbs % 20000 == 0 && dm_log_detail()) MLOG("held submissions: %llu commits of main command buffers so far, %llu submissions committed with a later one (DM_NVN_SUB_MERGE)", (unsigned long long)g_rx_cbs, (unsigned long long)g_rx_merged);
+ }
+ static void rx_flush(void) { if (g_rx_npend) rx_commit(0, nil, 0); }   // the held command buffers go to the queue now
+ static void rec_exec(const rec_t *r) {
+diff --git a/dm/host/dm.h b/dm/host/dm.h
+index a63e252..ea0094b 100644
+--- a/dm/host/dm.h
++++ b/dm/host/dm.h
+@@ -21,6 +21,13 @@ static inline int dm_host_mutex_lock(pthread_mutex_t *mutex) {
+     dm_host_work--;
+     return r;
+ }
++// NSPiOS: DM_LOG_DETAIL=1: also the statistics for development: a dozen long lines every 5 s, some of which walk every texture and buffer (8,000 in a big game) under the locks the game's
++// and the drawing threads need. Without it the log keeps the frame times, waits for shaders, CPU and memory in short, slow frames, and everything that goes wrong
++static inline int dm_log_detail(void) {
++    static _Atomic int v = -1; int r = v;
++    if (r < 0) { const char *e = getenv("DM_LOG_DETAIL"); v = r = e && !strcmp(e, "1"); }
++    return r;
++}
+ // Joining a native helper releases the guest core while that helper finishes; preserve any enclosing host-work scope.
+ static inline int dm_host_thread_join(pthread_t thread, void **result) {
+     dm_host_work++;
+diff --git a/dm/host/hle_audio.c b/dm/host/hle_audio.c
+index 6e1389d..6e13f6c 100644
+--- a/dm/host/hle_audio.c
++++ b/dm/host/hle_audio.c
+@@ -631,6 +631,7 @@ static int stats_take(aout *a, audio_report *r) {
+ }
+ static void stats_log(const audio_report *r) {
+     const audio_stats *s = &r->stats;
++    if (!s->underruns && !dm_log_detail()) return;   // NSPiOS: only when sound was missing
+     LOG("audio #%d device callbacks %llu: %u–%u frames each, %.1f blocks queued on average at callback; in these %llu, %llu underruns, %.1f ms zero-padded", r->id,
+         (unsigned long long)s->calls, s->fmin, s->fmax, (double)s->qsum / s->count, (unsigned long long)s->count,
+         (unsigned long long)s->underruns, s->zero_bytes / (2.0 * r->ch) / (RATE / 1000.0));
+diff --git a/dm/host/hle_audren.c b/dm/host/hle_audren.c
+index e68e67a..64c5f5b 100644
+--- a/dm/host/hle_audren.c
++++ b/dm/host/hle_audren.c
+@@ -640,7 +640,7 @@ static Result render_once(ar_t *a, uint8_t *sys, int16_t *dst, int *nout) {
+     if (dst) *nout = capture(a, cl, n, dst);
+     // render time per frame (budget: 5 ms per frame): mean / max every 2000 frames
+     static uint64_t sum, mx, cnt; uint64_t d = now_ns() - t0; sum += d; if (d > mx) mx = d;
+-    if (++cnt == 2000) { LOG("audren: render time mean %.2f ms / max %.2f ms (5 ms budget per frame, last 2000 frames)", sum / 2000 / 1e6, mx / 1e6); sum = mx = cnt = 0; }
++    if (++cnt == 2000) { if (dm_log_detail()) LOG("audren: render time mean %.2f ms / max %.2f ms (5 ms budget per frame, last 2000 frames)", sum / 2000 / 1e6, mx / 1e6); sum = mx = cnt = 0; }
+     pthread_mutex_unlock(&g_render_mu);
+     return RES_OK;
+ }
+diff --git a/dm/host/hle_svc.c b/dm/host/hle_svc.c
+index 9e86d30..1a47e0f 100644
+--- a/dm/host/hle_svc.c
++++ b/dm/host/hle_svc.c
+@@ -1,6 +1,7 @@
+ // Horizon kernel system calls (triggered by the SDK runtime once the SDK is loaded). Only what the P1 boot chain needs is implemented: memory layout + heap + query + debug output + timing.
+ // Register convention: inputs w1.. / outputs w0=Result, x1=value (GetInfo / SetHeapSize), consistent with the public Horizon ABI.
+ #include "dm.h"
++#include <sys/sysctl.h>
+ #include <sys/mman.h>
+ #include <sys/mount.h>
+ #include <sys/resource.h>
+@@ -233,6 +234,7 @@ static void *guest_file_thread(void *arg) {
+     (void)arg; const double G = 1073741824.0; size_t pg = (size_t)getpagesize(); char *vec = g_gf_n ? malloc(g_reserve / pg + 1) : NULL;
+     const char *sc = getenv("DM_GUEST_FILE_SCAN"); int scan = sc && atoi(sc) > 0, purge_told = 0;
+     double imp = -1, dirty = -1, count_ms = 0; unsigned imp_at = 0;
++    uint64_t ram = 0; size_t rsz = sizeof ram; if (sysctlbyname("hw.memsize", &ram, &rsz, NULL, 0)) ram = 0;
+     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+     for (unsigned sec = 1;; sec++) {
+         sleep(1);
+@@ -240,7 +242,11 @@ static void *guest_file_thread(void *arg) {
+         if (g_gf_n && sec % 10 == 0) guest_file_sweep();
+         if (sec % 10 == 1) {   // every 10 s, from the first second (a burst of new dirty pages between two counts is what the margin's other half is for)
+             clock_gettime(CLOCK_MONOTONIC, &t0);
+-            dirty = (!g_gf_n || vec) ? guest_file_dirty(vec, pg) : -1;
++            // NSPiOS: the count holds the process's memory map, 70-400 ms every 10 s, and any thread that maps, protects or first touches memory waits that long. Dirty pages are never more
++            // than the device's memory: with room on the disk for all of it beside the minimum, the count could not change anything
++            struct statfs f0; int f0_ok = g_gf_n && ram && !scan && !fstatfs(g_gf_tab[0], &f0);
++            if (f0_ok && (double)f0.f_bavail * f0.f_bsize > (double)g_gf_min_free + (double)ram) dirty = -1;
++            else dirty = (!g_gf_n || vec) ? guest_file_dirty(vec, pg) : -1;
+             clock_gettime(CLOCK_MONOTONIC, &t1); count_ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+         }
+         double need = dirty > 0 ? dirty : 0, held = 0;
+@@ -264,7 +270,7 @@ static void *guest_file_thread(void *arg) {
+             if (!purge_told) { purge_told = 1; LOG("[mem] guest file: %.1f GB free on its disk, less %.1f GB for dirty pages, is under %.1f GB, but %.1f GB with what the system can purge: going on (stopping under %.1f GB of f_bavail)",
+                                                     avail / G, need / G, g_gf_min_free / G, imp / G, g_gf_min_free / 2.0 / G); }
+         }
+-        if (sec % 10) continue;
++        if (sec % (dm_log_detail() ? 10 : 60)) continue;   // NSPiOS: once a minute; the room on the disk is checked every second above
+         if (sec - imp_at >= 10) { imp = guest_file_free_important(); imp_at = sec; }
+         if (scan && dirty >= 0 && sec % 30 == 0) guest_file_scan(vec, pg);
+         for (int i = 0; i < g_gf_n; i++) if (!fstat(g_gf_tab[i], &st)) held += st.st_blocks * 512.0;
+@@ -274,9 +280,9 @@ static void *guest_file_thread(void *arg) {
+         pthread_mutex_unlock(&g_gf_bss_mu);
+         int ru_ok = !proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ru);
+         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) != KERN_SUCCESS) memset(&vi, 0, sizeof vi);
+-        LOG("%s[mem] guest file: %.2f GB allocated on disk, %.2f GB dirty in memory (%.0f ms to count, every 10 s), %.2f GB given back as holes; process read %.2f GB, %llu page-ins, logical writes %.2f GB; "
++        LOG("%s[mem] guest file: %.2f GB allocated on disk, %.2f GB dirty in memory (%.0f ms to count, every 10 s; -1: not counted, the disk has room for all of it), %.2f GB given back as holes; process read %.2f GB, %llu page-ins, logical writes %.2f GB; "
+             "footprint %.2f GB (internal %.2f, compressed %.2f, peak so far %.2f), file pages mapped (external) %.2f GB; %.1f GB free on its disk (%.1f with what the system can purge)",
+-            g_gf_min_free && fs_ok && (imp > avail ? imp : avail) - need < g_gf_min_free + G ? "[RED] " : "", held / G, dirty / G, count_ms, atomic_load(&g_gf_punched) / G,
++            g_gf_min_free && fs_ok && (imp > avail ? imp : avail) - need < g_gf_min_free + G ? "[RED] " : "", held / G, dirty < 0 ? -1 : dirty / G, count_ms, atomic_load(&g_gf_punched) / G,
+             ru_ok ? ru.ri_diskio_bytesread / G : -1, ru_ok ? (unsigned long long)ru.ri_pageins : 0ull,
+             ru_ok ? ru.ri_logical_writes / G : -1, vi.phys_footprint / G, vi.internal / G, vi.compressed / G, ru_ok ? ru.ri_lifetime_max_phys_footprint / G : -1, vi.external / G, avail / G, imp / G);
+     }
+@@ -706,8 +712,10 @@ static void guest_file_sweep(void) {
+             guest_file_punch((uintptr_t)g_alias + (w * 64 + b) * pg, (uintptr_t)g_alias + (w * 64 + e) * pg);
+             a &= e == 64 ? 0 : ~UINT64_C(0) << e;
+         }
++        int punched = g_alias_aged[w] != 0;
+         g_alias_rel[w] &= ~g_alias_aged[w];
+         g_alias_aged[w] = g_alias_rel[w];
++        if (punched) { pthread_mutex_unlock(&g_map_lock); usleep(100); pthread_mutex_lock(&g_map_lock); }   // NSPiOS: a word's pages are done with its bits: a game thread that maps memory gets its turn between two (gigabytes can wait here after a level)
+     }
+     pthread_mutex_unlock(&g_map_lock);
+ }
+diff --git a/dm/host/hle_thread.c b/dm/host/hle_thread.c
+index 8241708..bb58f79 100644
+--- a/dm/host/hle_thread.c
++++ b/dm/host/hle_thread.c
+@@ -82,6 +82,7 @@ typedef struct thr {
+     uint64_t nspin, nspin_seen, spin_site; const char *spin_mod;   // Spin wait passes (dm_spin_wait; those that yield count in nyield too) and where the last one was
+     uint64_t srun_svc, srun_t0, spin_ret;     // Current spin wait: nsvc at its passes, when it began, when the last pass returned
+     uint64_t cpu_seen_us;                     // CPU time (µs) at the last power report (dm_thread_cpu)
++    uint64_t cpu_frame_us; int cpu_hot;       // the same at the last frame, for the threads busy in the last report (dm_thread_cpu_frame)
+     uint64_t yrun_svc, yrun_yield, yrun_t0, yrun_sig, yrun_sig2, poll_ret;   // Current run of yields: nsvc of the last step, (nsvc + 1) of the last yield (thr_yield; only consecutive yields enter clock_wait), when the run began, and the step signature at the last two steps (a run lasts while no other SVC comes between two steps and the signature matches one of the last two); when the last yield or short timed-out wait returned (poll_wait_begin)
+     uint64_t yrun_clk;                        // dm_clock_reads at the last yield: a pass that read the clock since makes the yield a clock wait (thr_yield)
+     uint64_t cw_sig, cw_run, cw_last, cw_end, cw_per, cw_per2, cw_wake, ncwpred, ncwpred_seen;   // The clock wait followed (clock_wait): its x19–x28, the run it was last seen in, when its last yield returned,
+@@ -1141,6 +1142,23 @@ void dm_yield_top(char *out, size_t n) {
+     g_unlock();
+     if (!o && n) snprintf(out, n, "none");
+ }
++// NSPiOS, for the long-frame line (hle_nvn.c), once a frame: the CPU time since the last call of the busiest guest threads, "GameThread 12.1, RHIThread 7.9". Only the threads that used
++// more than 2% of a core in the last power line's window are asked (dm_thread_cpu marks them), so a frame pays for a handful of calls
++void dm_thread_cpu_frame(char *out, size_t n) {
++    thr_t *top[3] = {0}; double d[3] = {0}; if (n) *out = 0;
++    g_lock();
++    for (thr_t *t = g_all; t; t = t->all) {
++        if (!t->cpu_hot || !t->mport || t->exited) continue;
++        thread_basic_info_data_t bi; mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
++        if (thread_info(t->mport, THREAD_BASIC_INFO, (thread_info_t)&bi, &c) != KERN_SUCCESS) continue;
++        uint64_t us = (uint64_t)(bi.user_time.seconds + bi.system_time.seconds) * 1000000u + (uint64_t)(bi.user_time.microseconds + bi.system_time.microseconds);
++        double ms = t->cpu_frame_us && us > t->cpu_frame_us ? (us - t->cpu_frame_us) / 1e3 : 0; t->cpu_frame_us = us;
++        for (int i = 0; i < 3; i++) if (ms > d[i]) { for (int j = 2; j > i; j--) { top[j] = top[j - 1]; d[j] = d[j - 1]; } top[i] = t; d[i] = ms; break; }
++    }
++    size_t o = 0; char nb[32];
++    for (int i = 0; i < 3 && top[i] && o < n; i++) o += (size_t)snprintf(out + o, n - o, "%s%s %.1f", i ? ", " : "", thr_name(top[i], nb, sizeof nb), d[i]);
++    g_unlock();
++}
+ // CPU time of the guest threads since the last call, by Switch priority band (<= 44: the main thread's level and above; 45-59; >= 60) and the three busiest threads with their priority.
+ // For the power line (hle_nvn.c power_line): it shows which threads a priority-to-QoS mapping would move and how much CPU they use. secs = the window length
+ void dm_thread_cpu(char *out, size_t n, double secs) {
+@@ -1151,7 +1169,7 @@ void dm_thread_cpu(char *out, size_t n, double secs) {
+         thread_basic_info_data_t bi; mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+         if (thread_info(t->mport, THREAD_BASIC_INFO, (thread_info_t)&bi, &c) != KERN_SUCCESS) continue;
+         uint64_t us = (uint64_t)(bi.user_time.seconds + bi.system_time.seconds) * 1000000u + (uint64_t)(bi.user_time.microseconds + bi.system_time.microseconds);
+-        double ms = t->cpu_seen_us && us > t->cpu_seen_us ? (us - t->cpu_seen_us) / 1e3 / secs : 0; t->cpu_seen_us = us;   // ms per second; a thread's first report only takes its baseline
++        double ms = t->cpu_seen_us && us > t->cpu_seen_us ? (us - t->cpu_seen_us) / 1e3 / secs : 0; t->cpu_seen_us = us; t->cpu_hot = ms > 20;   // ms per second; a thread's first report only takes its baseline
+         band[t->prio <= 44 ? 0 : t->prio < 60 ? 1 : 2] += ms;
+         for (int i = 0; i < 3; i++) if (ms > d[i]) { for (int j = 2; j > i; j--) { top[j] = top[j - 1]; d[j] = d[j - 1]; } top[i] = t; d[i] = ms; break; }
+     }
+diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
+index 9d8fc90..3150268 100644
+--- a/dm/ios/Sources/dm_shader_prep.m
++++ b/dm/ios/Sources/dm_shader_prep.m
+@@ -40,6 +40,7 @@ id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOption
+ int nspios_lib_has(NSString *src, MTLCompileOptions *o);
+ NSString *nspios_lib_report(void);
+ int nspios_lib_complete(void);
++int nspios_lib_busy(int d);
+ static void pl(NSString *s) { fprintf(stderr, "[dm] %s\n", s.UTF8String); }
+ static int lg(void) { NSString *l = NSLocale.preferredLanguages.firstObject; return [l hasPrefix:@"zh"] ? 1 : [l hasPrefix:@"es"] ? 2 : 0; }   // 系统首选语言：1 中文 / 2 西语 / 0 其余英文 | System preferred language: 1 Chinese / 2 Spanish / 0 English otherwise
+ #define L3(zh, en, es) (lg() == 1 ? (zh) : lg() == 2 ? (es) : (en))
+@@ -215,6 +216,7 @@ static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, NSString *m
+         pl(@"NSPiOS: shaders not used so far are prepared in the background now, one at a time");
+         for (NSUInteger i = 0; i < src.count; i++) {
+             if (ok[i]) continue;
++            while (nspios_lib_busy(0) > 0) usleep(50000);   // what the game needs now goes first
+             @autoreleasepool {
+                 CFAbsoluteTime a = CFAbsoluteTimeGetCurrent(); NSString *why = nil;
+                 if (!compile_one(dev, src[i], &why) && nb++ < 5) pl([NSString stringWithFormat:@"[RED] NSPiOS: background shader %@: %@", src[i].name, why]);
+diff --git a/dm/ios/Sources/nspios_lib_store.m b/dm/ios/Sources/nspios_lib_store.m
+index 373efba..2f9b487 100644
+--- a/dm/ios/Sources/nspios_lib_store.m
++++ b/dm/ios/Sources/nspios_lib_store.m
+@@ -11,6 +11,8 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <os/lock.h>
++#include <pthread.h>
++#include <pthread/qos.h>
+ #include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -157,16 +159,41 @@ static int find(const uint8_t key[32], rec_t *r) {
+ int nspios_lib_has(NSString *src, MTLCompileOptions *o) {
+     uint8_t key[32]; rec_t r; key_of(src, o, key); return find(key, &r) == 1;
+ }
++// How many threads compile what the running game asked for: rest_in_background (dm_shader_prep.m) makes way for them
++int nspios_lib_busy(int d) { static _Atomic int n; return atomic_fetch_add(&n, d) + d; }
++// Sources being compiled now: a second thread that needs one waits for the first and takes the result from the store, instead of compiling it once more beside it. A thread of low
++// priority (rest_in_background) is not entered here: a draw would wait for its slow cores
++static pthread_mutex_t g_fly_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_fly_cv = PTHREAD_COND_INITIALIZER;
++static struct { uint8_t key[32]; int on; } g_fly[16];
++static int fly_find(const uint8_t key[32]) { for (int i = 0; i < 16; i++) if (g_fly[i].on && !memcmp(g_fly[i].key, key, 32)) return i; return -1; }
++static int fly_enter(const uint8_t key[32]) {   // its place, or -1: none taken (waited for another thread's, low priority, or all places in use)
++    int s = -1; pthread_mutex_lock(&g_fly_mu);
++    if (fly_find(key) >= 0) while (fly_find(key) >= 0) pthread_cond_wait(&g_fly_cv, &g_fly_mu);
++    else if (qos_class_self() != QOS_CLASS_UTILITY && qos_class_self() != QOS_CLASS_BACKGROUND)
++        for (int i = 0; i < 16; i++) if (!g_fly[i].on) { memcpy(g_fly[i].key, key, 32); g_fly[i].on = 1; s = i; break; }
++    pthread_mutex_unlock(&g_fly_mu); return s;
++}
++static void fly_leave(int s) {
++    if (s < 0) return;
++    pthread_mutex_lock(&g_fly_mu); g_fly[s].on = 0; pthread_cond_broadcast(&g_fly_cv); pthread_mutex_unlock(&g_fly_mu);
++}
++static id<MTLLibrary> stored(id<MTLDevice> dev, const rec_t *r) {
++    dispatch_data_t d = slice(r); NSError *e = nil; id<MTLLibrary> l = d ? [dev newLibraryWithData:d error:&e] : nil;
++    if (l) { atomic_fetch_add(&g_hit, 1); return l; }
++    if (atomic_fetch_add(&g_bad, 1) < 5) say([NSString stringWithFormat:@"a stored library is not usable (%@): compiled again", e.localizedDescription ?: @"its bytes are damaged"]);
++    return nil;
++}
+ id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) {
+-    uint8_t key[32]; rec_t r; key_of(src, o, key); int f = find(key, &r);
+-    if (f == 1) {
+-        dispatch_data_t d = slice(&r); NSError *e = nil; id<MTLLibrary> l = d ? [dev newLibraryWithData:d error:&e] : nil;
+-        if (l) { atomic_fetch_add(&g_hit, 1); return l; }
+-        if (atomic_fetch_add(&g_bad, 1) < 5) say([NSString stringWithFormat:@"a stored library is not usable (%@): compiled again", e.localizedDescription ?: @"its bytes are damaged"]);
++    uint8_t key[32]; rec_t r; key_of(src, o, key); int f = find(key, &r), s = -1; id<MTLLibrary> l;
++    if (f == 1 && (l = stored(dev, &r))) return l;
++    if (f == 0) {
++        s = fly_enter(key);
++        if (find(key, &r) == 1 && (l = stored(dev, &r))) { fly_leave(s); return l; }   // another thread's, just now
+     }
+-    id<MTLLibrary> l = [dev newLibraryWithSource:src options:o error:err];
++    l = [dev newLibraryWithSource:src options:o error:err];
+     if (l) atomic_fetch_add(&g_made, 1);
+     if (l && f >= 0) @autoreleasepool { keep(key, nspios_lib_bytes(l)); }
++    fly_leave(s);
+     return l;
+ }
+ NSString *nspios_lib_report(void) {

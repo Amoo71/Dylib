@@ -43,3 +43,22 @@ They only apply to the shell we build ourselves, that is, to games without a pro
   And: a buffer-to-texture copy whose source is no longer in a memory pool (or ends at the pool's end) is made from what can
   still be read instead of being left out; new block-compressed textures start as zeros instead of undefined blocks; the
   red lines about addresses in no pool say whether the game removed the pool and when.
+
+0010-no-waiting-for-shaders-locks-and-logs.patch
+  What still stopped the picture for a moment when a game brings something new (Mimic: 0.35-2 s, and rows of 25-45 ms).
+  - Shaders are compiled into the store when the game creates the program, not when the first draw needs them (two at a
+    time, the newest first, with rests when the phone is warm). Only with DM_PSO_ASYNC, that is, when the game was started
+    before all shaders were prepared.
+  - Where a draw has to wait (full-screen passes, shadow maps, compute), everything else the rest of the submission needs
+    is compiled beside it on three threads, instead of one after the other. Two threads never compile the same source.
+  - Instanced, indirect and non-indexed scene draws, and the depth pass of the scene, are left out until their shaders are
+    built, like the others (0006). Shadow maps still wait.
+  - Submitting commands and replacing programs no longer wait for the submission lock, which the replay thread holds for a
+    whole list of commands. DM_NVN_SUBMIT_LOCK=1: submitting takes it, as before.
+  - The list of all resources at a memory warning (0.4 s on the replay thread) comes only with DM_NVN_MEM_CENSUS=1. The
+    count of dirty pages every 10 s (0.1-0.4 s with the memory map held) is left out while the disk has room for all of
+    the device's memory. Memory given back is punched out of the file in small steps.
+  - The log keeps frame times, waits, CPU, memory in short, slow frames and errors. The development statistics, some of
+    which walk every texture under the locks of the game, come only with DM_LOG_DETAIL=1.
+  Log: "NSPiOS: waited N ms for ...", "NSPiOS: waits for the shader compiler: ..."; the long-frame lines say how long the
+  game waited and which of its threads were busy.

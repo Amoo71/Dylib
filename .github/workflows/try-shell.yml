@@ -34,7 +34,7 @@ jobs:
       - name: Program and queue tests
         if: always()
         run: |
-          cd "$RUNNER_TEMP/w/up/dm/gfx/tests"; export GAME="${GAME:-smo}"
+          cd "$RUNNER_TEMP/w/up/dm/gfx/tests"; export GAME=0100000000010000
           for t in t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait t_queue_lifetime t_wait_event; do
             if make GAME="$GAME" -j4 $t > $t.build 2>&1; then echo "== $t"; perl -e 'alarm 120; exec @ARGV' ./$t 2>&1 | tail -6; echo "exit ${PIPESTATUS[0]}"; else echo "== $t: not built"; grep -E "error|No rule|not found" $t.build | head -30; tail -3 $t.build; fi; done
   ios:
@@ -47,6 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Phone build
         run: |
+          python3 -m pip install --quiet --break-system-packages fonttools || true
           cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
           rm -f ShellPatches/*.patch; cp ../.github/try/p/*.patch ShellPatches/
           bash scripts/build_shell.sh "$PWD/dist-shell" x > shell-build.log 2>&1 && echo built || echo "NOT BUILT"

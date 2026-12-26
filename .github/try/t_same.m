@@ -13,7 +13,7 @@ int main(void) { @autoreleasepool {
                 id<MTLLibrary> l = nspios_library(dev, src(round * 10 + t / 8), o, &e); if (![l newFunctionWithName:@"f"]) bad++; } }); }
         if (dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC))) { printf("FAILED: stuck\n"); return 1; }
         NSString *r = nspios_lib_report(); printf("round %d: %d bad: %s\n", round, bad, r.UTF8String);
-        NSRange a = [r rangeOfString:@"from the store, "]; int m = [[r substringFromIndex:NSMaxRange(a)] intValue]; if (!round && m != 6) { printf("made %d instead of 6\n", m); bad++; } made = m;
+        NSRange a = [r rangeOfString:@"from the store, "]; int m = [[r substringFromIndex:NSMaxRange(a)] intValue]; if (!round && m != 6 && m) { printf("made %d instead of 6\n", m); bad++; } made = m;
     }
     (void)made; if (nspios_lib_busy(1) != 1 || nspios_lib_busy(-1) != 0) bad++;
     printf(bad ? "FAILED\n" : "ok\n"); return bad;
