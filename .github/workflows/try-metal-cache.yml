@@ -7,20 +7,21 @@ permissions:
   contents: read
 jobs:
   probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        args: ["", "1600 200000"]
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Names in the SDK and the simulator's Metal
-        run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path); echo "$SDK"
-          tr ',' '\n' < "$SDK/System/Library/Frameworks/Metal.framework/Metal.tbd" | grep -i "cache" | sort -u | head -80
-          echo "== macOS exports"; dyld_info -exports /System/Library/Frameworks/Metal.framework/Metal | grep -i "cache" | head -60
-          M=$(find /Library/Developer/CoreSimulator -path "*iOS*Metal.framework/Metal" 2>/dev/null | head -1); echo "sim: $M"; [ -n "$M" ] || exit 0
-          cp "$M" "$RUNNER_TEMP/Metal"; cd "$RUNNER_TEMP"; strings - Metal | grep -i "cache" | sort -u | head -150
-          otool -arch arm64 -tvV Metal > dis.txt || true; wc -l dis.txt
-          for f in $(nm -arch arm64 Metal 2>/dev/null | grep -i "shadercache" | awk '{print $NF}' | sort -u | head -40); do echo "--- $f"; grep -n -A45 -F "$f:" dis.txt | head -46; done
-      - name: Fill the cache
+      - name: Probe
         run: |
           clang -fobjc-arc -O1 -framework Metal -framework Foundation .github/try/cache_probe.m -o "$RUNNER_TEMP/cache_probe"
-          cd "$RUNNER_TEMP"; sw_vers; sysctl -n hw.ncpu; ./cache_probe 400 60; ./cache_probe 10 60
+          "$RUNNER_TEMP/cache_probe" ${{ matrix.args }}
+      - name: How the paths are read
+        if: matrix.args == ''
+        run: |
+          dyld_info -disassemble /System/Library/Frameworks/Metal.framework/Metal > "$RUNNER_TEMP/dis.txt" 2>/dev/null || true; wc -l "$RUNNER_TEMP/dis.txt"
+          for f in _MTLSetShaderCachePath _setShaderCachePath _getShaderCachePath _MTLGetShaderCachePath; do echo "--- $f"; grep -A40 "^$f:" "$RUNNER_TEMP/dis.txt" | head -42; done
+          grep -n -i "cache.*:$" "$RUNNER_TEMP/dis.txt" | head -150
