@@ -33,7 +33,7 @@ jobs:
           for t in t_yield_pri t_arbitrate_lock t_clockwait t_thread_leak t_condvar t_preempt t_handoff_wait t_audio_stats t_audio; do
             echo "== host $t"; if make GAME=$GAME build/$t > $t.build 2>&1; then set +e; perl -e 'alarm 120; exec @ARGV' build/$t > $t.out 2>&1; r=$?; set -e; grep -E "FAIL|RED|Assert" $t.out | head; tail -2 $t.out; echo "exit $r"; [ $r = 0 ] || bad=1
             else bad=1; echo "not built"; grep -E "error|No rule|Undefined" $t.build | head; tail -3 $t.build; fi; done
-          echo "== host scheduler-config"; make GAME=$GAME scheduler-config 2>&1 | tail -4 || bad=1
+          echo "== host scheduler-config"; make GAME=$GAME scheduler-config > sc.out 2>&1 || bad=1; tail -4 sc.out
           cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests
           for t in t_alias_scope t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait \
                    t_ft_hash t_ubd_pf t_reg_index t_serial_owner t_alias_takeover t_dirty_slots t_dirty_reuse t_dirty_race t_pool_notes t_sparse_shadow t_pool_chunks t_pool_retire t_pool_seen_replace t_pkg_evict t_res_cb t_cpu_storage t_cpu_tex t_clear_tex t_missing_keys t_readback t_rt_recycle; do
