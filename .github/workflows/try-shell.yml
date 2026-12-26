@@ -55,7 +55,9 @@ jobs:
         if: always()
         run: |
           xcrun -sdk iphoneos -f metal >/dev/null || xcodebuild -downloadComponent MetalToolchain || true
-          python3 .github/try/measure.py "$RUNNER_TEMP/lab"
+          cd .github/try; cc -O2 -Wall mo.c -o "$RUNNER_TEMP/mo"; clang -fobjc-arc -O2 -Wall cmp.m -framework Metal -framework Foundation -framework CoreGraphics -o "$RUNNER_TEMP/cmp"
+          rm -f "$RUNNER_TEMP"/lab/*.raw.metal; "$RUNNER_TEMP/cmp" "$RUNNER_TEMP"/lab/*.metal || true
+          python3 measure.py "$RUNNER_TEMP/lab" "$RUNNER_TEMP/mo"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: lab, path: "${{ runner.temp }}/lab" }

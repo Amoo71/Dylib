@@ -89,6 +89,11 @@ if __name__ == '__main__':
             for k, f in STEPS[1:]:
                 u = f(n, t); jobs[n, k] = ex.submit(size, n, u) if u != t else None; t = u
 
+            o = subprocess.run([sys.argv[2], str(src / (n.replace('16', '') + '.metal')), '0'], capture_output=True, text=True).stdout
+            if o:
+                z, r = WORDS.get(n, (0, 0)); o = host(o); o = o.replace('constant uint dm_bz_fc [[function_constant(217)]];', f'constant uint dm_bz_fc = {z}u;').replace('constant uint dm_rop_fc [[function_constant(221)]];', f'constant uint dm_rop_fc = {r}u;')
+                for x in ('dm_bz_fc', 'dm_rop_fc'): o = o.replace(f'is_function_constant_defined({x})', 'true')
+            jobs[n, 'OPT'] = ex.submit(size, n, o) if o else None
             jobs[n, 'none'] = ex.submit(size, n, t.replace('constexpr uint m = ', 'return; constexpr uint m = '))
     import time
     def comp(s, k):
@@ -99,5 +104,5 @@ if __name__ == '__main__':
         i = s.find('fragment main0_out_u main0_u('); return s if i < 0 else s[:i] + s[s.index('\n}\n', i) + 3:]
     comp('kernel void a(){}', 0)
     for n, s in T.items(): print('compile', n, 'ms, bytes: empty %d %d  full %d %d  without main0_u %d %d' % (*comp('kernel void a(){}', 0), *comp(s, 0), *comp(cut(s), 0)))
-    ks = [k for k, _ in STEPS] + ['none']; print('%-10s' % 'shader', *('%8s' % k for k in ks))
+    ks = [k for k, _ in STEPS] + ['none', 'OPT']; print('%-10s' % 'shader', *('%8s' % k for k in ks))
     for n in T: print('%-10s' % n, *('%8s' % (jobs[n, k].result() if jobs[n, k] else '.') for k in ks))
