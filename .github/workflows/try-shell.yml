@@ -45,12 +45,11 @@ jobs:
       - name: Lab
         run: |
           python3 .github/try/lab.py "$RUNNER_TEMP/w/up" "$RUNNER_TEMP/uam/b/uam" .github/try/glsl "$RUNNER_TEMP/lab"
-      - name: GPU compiler
+      - name: GPU code
         if: always()
         run: |
-          xcrun -sdk iphoneos -f metal || xcodebuild -downloadComponent MetalToolchain || true
-          D=$(dirname "$(xcrun -sdk iphoneos -f metal)"); ls "$D" | tr '\n' ' '; "$D/applegpu-nt" --help 2>&1 | head -60 || true
-          "$D/metal-objdump" --version 2>&1 | head -40 || true
+          xcrun -sdk iphoneos -f metal >/dev/null || xcodebuild -downloadComponent MetalToolchain || true
+          python3 .github/try/measure.py "$RUNNER_TEMP/lab"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: lab, path: "${{ runner.temp }}/lab" }

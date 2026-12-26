@@ -13,10 +13,12 @@ for p in sorted(src.glob('*.*')):
     if p.suffix[1:] not in ST: continue
     us, st = ST[p.suffix[1:]]; key = p.stem; w = out / 'w'; w.mkdir(exist_ok=True)
     g = p.read_text(); (w / 'k.glsl').write_text('#version 460\n' + common + g)
-    r = subprocess.run([str(uam), '-s', us, '-r', str(w / (key + '.bin')), str(w / 'k.glsl')], capture_output=True, text=True)
+    r = subprocess.run([str(uam), '-s', us, '-o', str(w / (key + '.dksh')), str(w / 'k.glsl')], capture_output=True, text=True)
     if r.returncode: print(key, 'uam:', (r.stdout + r.stderr)[-600:]); continue
+    d = (w / (key + '.dksh')).read_bytes(); csz, = struct.unpack_from('<I', d, 8); ph = struct.unpack_from('<5I', d, struct.unpack_from('<I', d, 16)[0])
+    (w / (key + '.bin')).write_bytes(d[csz + (0 if st == 'cs' else 0x30):]); c1 = d[csz + ph[3]:csz + ph[3] + ph[4]] if ph[4] else b''
     tex = {n: TYPES[t] for n, t in re.findall(r'binding=(\d+)\) uniform (sampler\w+)', g)}
-    job = dict(key=key, stage=st, code=str(w / (key + '.bin')), tex=tex, img={'0': {'type': '2d', 'fmt': 'R16G16B16A16Float'}} if st == 'cs' else {}, attr={'4': 'sint'} if key == 'skin' else {}, fout={}, debug=True, reduced=True, **({'local': [16, 16, 1], 'shared': 0x1000} if st == 'cs' else {}))
+    job = dict(key=key, stage=st, code=str(w / (key + '.bin')), tex=tex, img={'0': {'type': '2d', 'fmt': 'R16G16B16A16Float'}} if st == 'cs' else {}, attr={'4': 'sint'} if key == 'skin' else {}, fout={}, c1=c1.hex(), debug=True, reduced=True, **({'local': [16, 16, 1], 'shared': 0x1000} if st == 'cs' else {}))
     (w / 'j.json').write_text(json.dumps([job]))
     r = subprocess.run([XL, str(w / 'j.json'), str(w)], capture_output=True, text=True)
     if r.returncode or not (w / (key + '.spv')).exists(): print(key, 'xlate:', (r.stdout + r.stderr)[-600:]); continue
