@@ -1,0 +1,4 @@
+layout(binding=0) uniform sampler2D tD; layout(binding=1) uniform sampler2D tN; layout(binding=2) uniform sampler2D tR;
+layout(std140, binding=3) uniform K { vec4 S[16]; };
+layout(location=0) in vec4 vUV; layout(location=0) out vec4 o0; float Z(vec2 u){float d=textureLod(tD,u,0.0).r;return 1.0/(d*View[57].z-View[57].w);}
+void main(){ vec2 uv=vUV.xy; float z=Z(uv); vec3 n=texture(tN,uv).xyz*2.0-1.0; vec2 r=texture(tR,gl_FragCoord.xy/64.0).xy*2.0-1.0; float occ=0.0; float R=Mat[0].x/z; for(int i=0;i<12;i++){ vec2 o=S[i].xy*R; o=vec2(o.x*r.x-o.y*r.y,o.x*r.y+o.y*r.x); float a=Z(uv+o),b=Z(uv-o); vec3 da=vec3(o*z,a-z),db=vec3(-o*z,b-z); float ha=max(0.0,dot(da,n)*inversesqrt(dot(da,da)+1e-4)),hb=max(0.0,dot(db,n)*inversesqrt(dot(db,db)+1e-4)); float w=clamp(1.0-abs(a-z)*Mat[0].y,0.0,1.0); occ+=(ha+hb)*w*S[i].z; } o0=vec4(1.0-clamp(occ*Mat[0].z,0.0,1.0),z*Mat[0].w,0.0,1.0);}

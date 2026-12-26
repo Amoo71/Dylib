@@ -1,0 +1,56 @@
+name: Try shell
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/try-shell.yml", ".github/try/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-shell-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lab:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with: { xcode-version: latest-stable }
+      - name: Sources
+        run: |
+          cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || { tail -20 "$RUNNER_TEMP/deps.log"; exit 1; }
+          sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
+          bash scripts/prep.sh "$RUNNER_TEMP/out" x
+      - name: Shader compiler for the test shaders
+        run: |
+          cd "$RUNNER_TEMP"; git clone -q --depth 1 https://github.com/devkitPro/uam
+          python3 -m venv v; v/bin/pip -q install meson ninja mako setuptools; brew install -q bison flex >/dev/null 2>&1 || true
+          export PATH="$RUNNER_TEMP/v/bin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          cd uam; python3 - <<'PY'
+          import re
+          def e(p,*x):
+              s=open(p).read()
+              for a,b in x: assert a in s,a; s=s.replace(a,b)
+              open(p,'w').write(s)
+          e('meson.build',('from distutils.version import StrictVersion','from setuptools._distutils.version import StrictVersion'))
+          # NVN's driver tables: texture handles 8 bytes apart from c2+0x20, storage buffers in c0
+          e('mesa-imported/codegen/nv50_ir_lowering_nvc0.cpp',('i->tex.r += prog->driver->io.texBindBase / 4;','i->tex.r = 8 + i->tex.r * 2;'))
+          e('source/compiler_iface.cpp',('resbase+0x0a0;','(stage == pipeline_stage_compute ? 0x310 : stage == pipeline_stage_fragment ? 0x510 : 0x110);'))
+          PY
+          meson setup b > s.log 2>&1 || { tail -30 s.log; exit 1; }
+          ninja -C b > n.log 2>&1 || { grep -E "error" n.log | head -20; tail -5 n.log; exit 1; }
+          ls -la b/uam
+      - name: Lab
+        run: |
+          python3 .github/try/lab.py "$RUNNER_TEMP/w/up" "$RUNNER_TEMP/uam/b/uam" .github/try/glsl "$RUNNER_TEMP/lab"
+      - name: GPU compiler
+        if: always()
+        run: |
+          xcrun -sdk iphoneos -f metal || xcodebuild -downloadComponent MetalToolchain || true
+          D=$(dirname "$(xcrun -sdk iphoneos -f metal)"); ls "$D" | tr '\n' ' '; "$D/applegpu-nt" --help 2>&1 | head -60 || true
+          "$D/metal-objdump" --version 2>&1 | head -40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lab, path: "${{ runner.temp }}/lab" }

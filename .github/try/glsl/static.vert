@@ -1,0 +1,3 @@
+layout(location=0) in vec3 aP; layout(location=1) in vec4 aT; layout(location=2) in vec4 aN; layout(location=3) in vec4 aUV; layout(location=6) in vec4 aC;
+layout(location=0) out vec4 vTan; layout(location=1) out vec4 vNrm; layout(location=2) out vec4 vUV; layout(location=3) out vec4 vWP; layout(location=4) out vec4 vCol;
+void main(){ mat4 M=mat4(Prim[0],Prim[1],Prim[2],Prim[3]); vec4 w=M*vec4(aP,1.0); w.xyz+=View[62].xyz; w.xyz+=sin(View[139].x+w.x*0.01)*aC.r*Mat[8].xyz; vTan=vec4(normalize(mat3(M)*aT.xyz),0.0); vNrm=vec4(normalize(mat3(M)*aN.xyz),aN.w*Prim[5].z); vUV=vec4(aUV.xy,aUV.zw*Prim[6].xy+Prim[6].zw); vWP=w; vCol=aC; gl_Position=mat4(View[0],View[1],View[2],View[3])*w;}
