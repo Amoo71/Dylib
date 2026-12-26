@@ -68,10 +68,18 @@ def sat(n, s): return re.sub(r'precise::clamp\(([^;]*), 0\.0f?, 1\.0f?\)', r'sat
 def scale(n, s): return re.sub(r'\(\*spvDescriptorSet0\.support_buffer\)\._m5\[0\]\.x', '1.0', re.sub(r'support_buffer\._m5\[\w+\]\.x', '1.0', s))
 def bounds(n, s): return re.sub(r'bool (_\d+) = uint\(_\d+\) < \(\(\*spvDescriptorSet0\.\w+_c25\)\._m0\[\d+\]\.\w >> 4u\);', r'bool \1 = true;', s)
 def isn(n, s): return re.sub(r'select\((_\d+), float\d?\(0\.0\), isnan\(\1\)\)', r'\1', s)
+def h8(n, s): return s.replace('    float4 s = m == 1u ?', '    if (m == 1u) return float4(half4(rint(saturate(c) * 255.0f)) * half4(1.0h / 255.0h));\n    float4 s = m == 1u ?')
+SAFE = re.compile(r'(?:in\.\w+\.[xyzw]|gl_FragCoord\.[xyzw]|\(\*spvDescriptorSet0\.\w+\)\._m0\[\d+\]\.[xyzw]|_\d+|-?[0-9.]+(?:e-?\d+)?|fma|precise::clamp|precise::min|precise::max|floor|trunc|abs|cos|sin|float[234]?|[-+*(), ])+')
+def isafe(n, s):   # no NaN from finite inputs: only sums, products, clamps of inputs, uniforms and constants
+    ok = set()
+    for m in re.finditer(r'^ *float[234]? (_\d+) = ([^;]*);$', s, re.M):
+        if SAFE.fullmatch(m[2]) and all(x in ok for x in re.findall(r'_\d+', re.sub(r'\._?m\d*\[\d+\]|in\.\w+|spvDescriptorSet0\.\w+', '', m[2]))): ok.add(m[1])
+    return re.sub(r'select\((_\d+), float\d?\(0\.0\), isnan\(\1\)\)', lambda m: m[1] if m[1] in ok else m[0], s)
+def lite(n, s): return re.sub(r'select\(0\.0, (\(\*spvDescriptorSet0\.\w+\)\._m0\[(_\d+) \? _\d+ : 0\]\[_\d+\]), \2\)', r'\1', s)
 def zero(n, s): return re.sub(r'(_\d+) = (_\d+) \? 0\.0 : (_\d+);(?=\n)', lambda m: f'{m[1]} = {m[3]};' if re.search(r'float %s = precise::max\(0\.0, ' % m[3], s) else m[0], s)
 def loops(n, s): return re.sub(r' && dm_lg_go\([^)]*\)', '', s)
 def flags_fast(n, s): return s
-STEPS = [('now', now), ('words', words), ('half', half), ('sat', sat), ('scale', scale), ('zero', zero), ('isnan', isn), ('bounds', bounds), ('loops', loops)]
+STEPS = [('now', now), ('words', words), ('half', half), ('scale', scale), ('h8', h8), ('isafe', isafe), ('isnan', isn), ('zero', zero), ('lite', lite), ('bounds', bounds), ('loops', loops)]
 if __name__ == '__main__':
     src = Path(sys.argv[1]); jobs = {}
     with ThreadPoolExecutor(os.cpu_count()) as ex:
@@ -80,7 +88,16 @@ if __name__ == '__main__':
             jobs[n, 'now'] = ex.submit(size, n, now(n, s)); t = s
             for k, f in STEPS[1:]:
                 u = f(n, t); jobs[n, k] = ex.submit(size, n, u) if u != t else None; t = u
-            jobs[n, 'fast'] = ex.submit(size, n, t, ['-fmetal-math-mode=fast'])
+
             jobs[n, 'none'] = ex.submit(size, n, t.replace('constexpr uint m = ', 'return; constexpr uint m = '))
-    ks = [k for k, _ in STEPS] + ['fast', 'none']; print('%-10s' % 'shader', *('%8s' % k for k in ks))
+    import time
+    def comp(s, k):
+        d = tempfile.mkdtemp(); Path(d, 'k.metal').write_text(s); t = time.time()
+        for _ in range(3): run(['xcrun', '-sdk', 'iphoneos', 'metal', '-w', '-mios-version-min=26.0', '-fpreserve-invariance', '-fmetal-math-mode=relaxed', 'k.metal', '-o', 'k.metallib'], d)
+        return (time.time() - t) / 3 * 1000, Path(d, 'k.metallib').stat().st_size
+    def cut(s):
+        i = s.find('fragment main0_out_u main0_u('); return s if i < 0 else s[:i] + s[s.index('\n}\n', i) + 3:]
+    comp('kernel void a(){}', 0)
+    for n, s in T.items(): print('compile', n, 'ms, bytes: empty %d %d  full %d %d  without main0_u %d %d' % (*comp('kernel void a(){}', 0), *comp(s, 0), *comp(cut(s), 0)))
+    ks = [k for k, _ in STEPS] + ['none']; print('%-10s' % 'shader', *('%8s' % k for k in ks))
     for n in T: print('%-10s' % n, *('%8s' % (jobs[n, k].result() if jobs[n, k] else '.') for k in ks))
