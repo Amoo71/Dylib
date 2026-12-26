@@ -62,3 +62,15 @@ They only apply to the shell we build ourselves, that is, to games without a pro
     which walk every texture under the locks of the game, come only with DM_LOG_DETAIL=1.
   Log: "NSPiOS: waited N ms for ...", "NSPiOS: waits for the shader compiler: ..."; the long-frame lines say how long the
   game waited and which of its threads were busy.
+
+0011-relaxed-pass-barriers.patch
+  Before this, each render pass began only when all earlier GPU work was finished (Mimic: 44-60 times a frame). Now the vertex
+  work of a pass runs beside the pixel work of the pass before it, as the game's own barriers allow. Taken from later upstream
+  work (default there as well), host side only: no shader changes, so finished shaders stay valid.
+  - DM_NVN_BARRIER: game (default) or full (as before). The switch "Relaxed GPU barriers" in the game's settings.
+  - A game's "order primitives" barrier waits until a draw really reads a texture or writes in a stage before the pixels
+    (DM_NVN_BARRIER_PRIM=0: at once); after passes that wrote buffers it is a full barrier as before.
+  - A vertex stage that reads a target drawn earlier gets a barrier of its own; memory shared by two textures is flushed for
+    all stages; passes that only clear do not use up the game's barriers; recycled memory with one user needs no flush.
+  Log: "NSPiOS: draw passes up to frame ..."; the long-frame lines also give the time of residency commits and of reading
+  file pages.
