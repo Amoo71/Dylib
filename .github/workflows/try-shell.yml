@@ -1,0 +1,45 @@
+name: Try shell
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/try-shell.yml", ".github/try/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-shell-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  shell:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sources
+        run: |
+          cd NSPiOS; mkdir -p "$RUNNER_TEMP/sp"
+          grep -q ns2ios-shell scripts/fetch_deps.sh && bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          rm -f ShellPatches/*.patch; cp ../.github/try/p/*.patch ShellPatches/
+          # build_shell.sh up to its own patches and the SDK shims
+          sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
+          bash scripts/prep.sh "$RUNNER_TEMP/out" x
+      - name: Store
+        run: |
+          U="$RUNNER_TEMP/w/up/dm/ios/Sources/nspios_lib_store.m"; T="$RUNNER_TEMP/t"; D="$HOME/Library/Application Support/nspios-metal"; rm -rf "${D:?}"
+          clang -fobjc-arc -O2 -Wall -framework Metal -framework Foundation "$U" .github/try/t_lib_store.m -o "$T"
+          clang -fobjc-arc -O2 -Wall -framework Metal -framework Foundation "$U" .github/try/t_same.m -o "$T.same"
+          "$T" 1; "$T" 2; rm -rf "${D:?}"; "$T.same"; "$T.same" | grep round
+      - name: Compile for the phone
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/w/up"; grep -n "OTHER_CFLAGS\|HEADER_SEARCH\|GCC_PREPROCESSOR" -r dm/ios/tools/shell_build.sh dm/ios/project.yml dm/ios/*.yml 2>/dev/null | head -20 || true
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path); F="-target arm64-apple-ios26.0 -isysroot $SDK -fsyntax-only -Wall -Wno-unused-function -ferror-limit=40 -DDM_SHELL=1 -Idm -Idm/host -Idm/gfx/nvn -Idm/gfx -Idm/ios/Sources -Idm/host/gen"
+          for f in dm/ios/Sources/nspios_lib_store.m dm/ios/Sources/dm_shader_prep.m dm/host/hle_svc.c dm/gfx/nvn/hle_nvn.c dm/gfx/nvn/nvn_mtl.m; do
+            a=""; case $f in *.m) a="-fobjc-arc";; esac; echo "== $f"; xcrun clang $F $a "$f" 2>&1 | grep -E "error|fatal|warning: unused|undeclared" | head -20 || true; done
+      - name: Program and queue tests
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/w/up/dm/gfx/tests"; export GAME="${GAME:-smo}"
+          for t in t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait t_queue_lifetime t_wait_event; do
+            if make GAME="$GAME" -j4 $t > $t.build 2>&1; then echo "== $t"; perl -e 'alarm 120; exec @ARGV' ./$t 2>&1 | tail -6; echo "exit ${PIPESTATUS[0]}"; else echo "== $t: not built"; grep -E "error|No rule" $t.build | head -12; fi; done

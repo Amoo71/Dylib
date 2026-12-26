@@ -1,0 +1,85 @@
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index a6792e7..f6ef393 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -3023,6 +3023,9 @@ static void power_line(uint64_t frame) {
+         if (gn != pgn) LOG("[nvn] GPU texture storage up to frame %llu: %llu regions, %.1f MB written into their storage on the GPU (%.2f regions, %.2f MB per frame)",
+             frame, (unsigned long long)(gn - pgn), (gb - pgb) / 1048576.0, (gn - pgn) / nf, (gb - pgb) / 1048576.0 / nf);
+         pgn = gn; pgb = gb;
++        void mtl_gsb_left_stats(uint64_t *, uint64_t *); static uint64_t pln, plb; uint64_t ln, lb; mtl_gsb_left_stats(&ln, &lb);   // NSPiOS: the stores left out (nvn_mtl.m gsb_hot)
++        if (ln != pln) LOG("[nvn] NSPiOS: GPU texture storage up to frame %llu: %.2f regions, %.2f MB per frame not copied (targets drawn again in every frame)", frame, (ln - pln) / nf, (lb - plb) / 1048576.0 / nf);
++        pln = ln; plb = lb;
+         char tc[400]; dm_thread_cpu(tc, sizeof tc, s);
+         LOG("[nvn] threads up to frame %llu: CPU %s", frame, tc); }
+     else { char yt[192], rs[400], tc[400]; dm_yield_top(yt, sizeof yt); mtl_res_stats(rs, sizeof rs); dm_thread_cpu(tc, sizeof tc, 1); }   // the first call only takes the baselines
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index d2dc0de..53c751c 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -9300,9 +9300,44 @@ static void gsb_missed(const tex_t *t, unsigned level, const char *why) {   // a
+     static int n; if (tex_storage_dst(t) && n++ < 8) MLOG("[RED] GPU write into ser=%llu %ux%ux%u format %#x target %d level %u not written into its storage (%s): the next upload from there drops it",
+                                                          (unsigned long long)t->serial, t->d.width, t->d.height, t->d.depth, t->d.format, t->d.target, level, why);
+ }
++// NSPiOS: the store above costs the region's bytes four times over (host texture -> staging buffer -> storage) and two encoders after every pass. A game that keeps its render targets in
++// a pool the CPU can read (Amnesia: Collection has one pool for everything) paid it for each target of each pass: 72-132 MB and 17-25 regions a frame, about half of the frame's GPU time;
++// Outlast 2 18-28 MB. What the store is for, storage read or moved by the CPU after the drawing, concerns textures drawn once and kept. A large target drawn again in every frame is
++// overwritten before anybody could use it: after GSB_HOT_FRAMES frames in a row its stores are left out, for as long as that goes on. Not left out: textures the host uploads from
++// their storage (tex_storage_dst: an upload would bring the old content back), small targets (exposure and the like, which a game may read directly), layers, 3D and compressed storage.
++// Drawn after a pause, a target is stored as before, the first time its whole level. DM_NVN_STORE_HOT=1 stores every time. Submit thread, as gsb_store
++enum { GSB_HOT_N = 128, GSB_HOT_FRAMES = 30, GSB_HOT_BYTES = 128 << 10 };
++static struct { uint64_t serial, frame; unsigned level; int streak, stale; } g_gsb_hot[GSB_HOT_N];
++static uint64_t g_gsb_left, g_gsb_left_bytes;
++void mtl_gsb_left_stats(uint64_t *n, uint64_t *bytes) { *n = g_gsb_left; *bytes = g_gsb_left_bytes; }   // hle_nvn.c's power line
++static int gsb_hot(const tex_t *t, unsigned level, unsigned slice, unsigned n, int *stale) {   // 1: this store is left out; *stale: earlier ones were, so a region alone is not enough
++    static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_STORE_HOT"); on = !(e && atoi(e)); }
++    if (stale) *stale = 0;
++    int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
++    if (!on || !t->serial || t->d.target != NVN_TEXTURE_TARGET_2D || slice || n != 1 || fmt_compressed(t->d.format) || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_SPARSE))) return 0;
++    uint64_t bytes = (uint64_t)MAX(t->d.width >> level, 1u) * MAX(t->d.height >> level, 1u) * (uint64_t)MAX(bpb, 0);
++    if (bytes < GSB_HOT_BYTES) return 0;
++    uint64_t f = atomic_load(&g_cur_frame); int at = -1, old = 0;
++    for (int i = 0; i < GSB_HOT_N; i++) {
++        if (g_gsb_hot[i].serial == t->serial && g_gsb_hot[i].level == level) { at = i; break; }
++        if (g_gsb_hot[i].frame < g_gsb_hot[old].frame) old = i;
++    }
++    if (at < 0) { at = old; memset(&g_gsb_hot[at], 0, sizeof g_gsb_hot[at]); g_gsb_hot[at].serial = t->serial; g_gsb_hot[at].level = level; g_gsb_hot[at].frame = f; }
++    else if (f != g_gsb_hot[at].frame) { g_gsb_hot[at].streak = f - g_gsb_hot[at].frame <= 3 ? g_gsb_hot[at].streak + 1 : 0; g_gsb_hot[at].frame = f; }
++    if (g_gsb_hot[at].streak < GSB_HOT_FRAMES || tex_storage_dst(t)) {
++        if (stale) { *stale = g_gsb_hot[at].stale; g_gsb_hot[at].stale = 0; }
++        return 0;
++    }
++    g_gsb_hot[at].stale = 1; g_gsb_left_bytes += bytes;
++    if (!g_gsb_left++) MLOG("NSPiOS: ser=%llu %ux%u format %#x is drawn again in every frame: what the GPU writes into it is no longer copied into its storage (DM_NVN_STORE_HOT=1 copies it)",
++                            (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format);
++    return 1;
++}
+ // After a GPU write into level `level`, images [slice, slice + n) (layers, or a 3D texture's depth planes), of the texture: its region r (texels; NULL for the whole level) from the host texture mt
+ static void gsb_store(const tex_t *t, id<MTLTexture> mt, unsigned level, unsigned slice, unsigned n, const NVNcopyRegion *r) {
+     if (!n || !mt || !gsb_target(t)) return;
++    int stale; if (gsb_hot(t, level, slice, n, &stale)) return;   // NSPiOS
++    if (stale) r = NULL;
+     if (!gsb_host_ok(t, mt) || level >= mt.mipmapLevelCount) { gsb_missed(t, level, "the host texture does not hold its bytes"); return; }
+     gsb_geo g; if (gsb_geom(t, level, slice, n, r, &g) || (16 % g.bpb)) { gsb_missed(t, level, "a region or layout the store does not take"); return; }
+     if (!g.d3 && slice + n > mt.arrayLength * (mt.textureType == MTLTextureTypeCube || mt.textureType == MTLTextureTypeCubeArray ? 6 : 1)) return;
+@@ -9335,6 +9370,7 @@ static void gsb_store_buf(const tex_t *t, unsigned level, unsigned slice, unsign
+ // slice: the attachment's first slice, or of a 3D texture its depth plane (gsb_store stores a 3D texture's planes from there on)
+ static void rt_mirror_add(const tex_t *t, id<MTLTexture> mt, NSUInteger level, NSUInteger slice, int att) {
+     if (!mt || !gsb_target(t)) return;
++    if (gsb_hot(t, (unsigned)level, (unsigned)slice, 1, NULL)) return;   // NSPiOS: no copy at the end of the pass
+     if (!gsb_host_ok(t, mt)) { gsb_missed(t, (unsigned)level, "a render target that does not hold its bytes"); return; }
+     for (int i = 0; i < g_nrtm; i++) if (g_rtm[i].t.serial == t->serial && g_rtm[i].level == level && g_rtm[i].slice == slice) return;
+     if (g_nrtm == (int)(sizeof g_rtm / sizeof g_rtm[0])) { RED_ONCE(131, "more than %d render targets in storage the CPU can read in one pass: the rest are not stored into it", g_nrtm); return; }
+diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
+index 309392f..f9826b0 100644
+--- a/dm/ios/Sources/dm_shader_prep.m
++++ b/dm/ios/Sources/dm_shader_prep.m
+@@ -446,6 +446,9 @@ int dm_shader_prep_begin(void (^done)(void)) {
+             [NSFileManager.defaultManager createDirectoryAtPath:keep_dir() withIntermediateDirectories:YES attributes:nil error:nil];
+             [@"ok" writeToFile:full_mark() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+         }
++        // NSPiOS: shaders are missing: a scene that brings many of them stopped the picture for up to 11 s (Mimic, 106 libraries in one frame). Until all are prepared, objects of the scene
++        // are left out for the moment their shader takes instead (nvn_mtl.m pso_async_on). A value from env.txt stays
++        if (cancelled && done_n < total) { setenv("DM_PSO_ASYNC", "1", 0); pl([NSString stringWithFormat:@"NSPiOS: %d shaders are not prepared yet: the game does not wait for them while it runs (DM_PSO_ASYNC=%s)", total - done_n, getenv("DM_PSO_ASYNC")]); }
+         if (cancelled) rest_in_background(src, ready, mk, nb);
+         else if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil];
+         dispatch_async(dispatch_get_main_queue(), ^{ [tm invalidate]; [v removeFromSuperview]; UIApplication.sharedApplication.idleTimerDisabled = NO; done(); });

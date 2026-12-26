@@ -1,0 +1,12 @@
+diff --git a/dm/host/loader.c b/dm/host/loader.c
+index 160565c..8b41f30 100644
+--- a/dm/host/loader.c
++++ b/dm/host/loader.c
+@@ -1145,6 +1145,7 @@ int dm_shell_modules(const char **out, int max) {
+                 if (l < 7 || strncmp(s->sectname, "__dm", 4) || l + sizeof(struct segment_command_64) > lc->cmdsize) continue;
+                 if (s->sectname[l - 2] != 'x' || s->sectname[l - 1] != '0') continue;
+                 size_t nl = l - 6; if (nl > 16) continue;
++                if (memchr(s->sectname + 4, '_', nl)) continue;   // NSPiOS: the packed NRO sections (__dm_nro_x0, nro_pieces) are no module; a module name never holds an underscore
+                 int dup = 0; for (int j = 0; j < n; j++) if (!strncmp(ptrs[j], s->sectname + 4, nl) && !ptrs[j][nl]) dup = 1;
+                 if (dup) continue;
+                 memcpy(store[n], s->sectname + 4, nl); store[n][nl] = 0; ptrs[n] = store[n]; n++;
