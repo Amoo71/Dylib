@@ -1,3 +1,0 @@
-layout(binding=0) uniform sampler2D tScene; layout(binding=1) uniform sampler2D tBloom; layout(binding=2) uniform sampler3D tLUT; layout(binding=3) uniform sampler2D tExp;
-layout(location=0) in vec4 vUV; layout(location=0) out vec4 o0;
-void main(){ vec2 uv=vUV.xy; vec2 o=(uv-0.5)*Mat[0].x; vec3 c=vec3(texture(tScene,uv-o).r,texture(tScene,uv).g,texture(tScene,uv+o).b); c+=texture(tBloom,uv).rgb*Mat[1].rgb; float vg=1.0/(dot(vUV.zw,vUV.zw)*Mat[0].y+1.0); c*=vg*vg*texelFetch(tExp,ivec2(0),0).r; vec3 l=clamp(log2(c+0.002668)/14.0+0.6108,vec3(0.0),vec3(1.0)); vec3 r=textureLod(tLUT,l*(31.0/32.0)+0.5/32.0,0.0).rgb*1.05; float g=fract(sin(dot(uv+Mat[2].xy,vec2(12.9898,78.233)))*43758.5453); r+=(g-0.5)*Mat[2].z; o0=vec4(r,dot(r,vec3(0.299,0.587,0.114)));}

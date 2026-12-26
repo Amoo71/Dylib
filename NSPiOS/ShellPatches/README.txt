@@ -103,3 +103,4 @@ They only apply to the shell we build ourselves, that is, to games without a pro
   - Shaders the game has drawn with are compiled again once, on the page before the game; their older libraries are given
     back to the storage. For all others the library that is already stored is used as it is.
   DM_MSL_OPT=0: as before. The switch "Older shaders" in the game's settings.
+  Log: "NSPiOS: shader store: ... MB of older ones given back"; "[RED] a shortened shader does not compile" names a fallback.
