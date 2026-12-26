@@ -153,6 +153,13 @@ enum SelfUpdater {
             }
         }
 
+        // Game shells of older versions (about 20 MB each) are no longer needed
+        let shells = target.appendingPathComponent("shell")
+        for old in (try? fm.contentsOfDirectory(atPath: shells.path)) ?? []
+        where !fm.fileExists(atPath: newApp.appendingPathComponent("shell/\(old)").path) {
+            try? fm.removeItem(at: shells.appendingPathComponent(old))
+        }
+
         // Adjust LiveContainer's metadata so that it prepares the new binary again on the next start
         let lcInfo = target.appendingPathComponent("LCAppInfo.plist")
         if fm.fileExists(atPath: lcInfo.path),

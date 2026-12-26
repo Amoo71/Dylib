@@ -83,7 +83,7 @@ jobs:
       BUILD_NUMBER: ${{ github.run_number }}
       # the app recognises newer builds by the build number, not by the version
       APP_VERSION: 1.0.0
-      # Name of the edition to pass on (IPA + source code, only as an artifact)
+      # Name of the IPA and the source ZIP in the artifact NSPiOS-public
       PUBLIC_NAME: v1.0.0-beta
     defaults:
       run:
@@ -292,17 +292,11 @@ jobs:
           # published like that and crashed right at launch
           grep -q "BUILD SUCCEEDED" build.log || { echo "::error::xcodebuild failed, no IPA"; exit 1; }
           [ -s build/Build/Products/Release-iphoneos/NSPiOS.app/NSPiOS ] || { echo "::error::NSPiOS.app without its executable"; exit 1; }
-          rm -rf Payload NSPiOS.ipa
-          mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/NSPiOS.app Payload/
-          # Own edition with in-app updates: repo and identifier are only added here, the built app stays neutral
-          OWNER=$(printf %s "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          plutil -replace NSPiOSUpdateRepo -string "$GITHUB_REPOSITORY" Payload/NSPiOS.app/Info.plist
-          plutil -replace CFBundleIdentifier -string "de.$OWNER.NSPiOS" Payload/NSPiOS.app/Info.plist
-          # Pseudo signature so that e.g. TrollStore accepts the app
-          if command -v ldid >/dev/null; then ldid -S Payload/NSPiOS.app/NSPiOS; fi
-          zip -qry NSPiOS.ipa Payload
-          ls -lh NSPiOS.ipa
+          # One edition for everyone: in-app updates from this repository, but neither its name nor its owner is in the app
+          UPDATE_FEED=$(python3 -I scripts/update_feed.py "$GITHUB_REPOSITORY_ID") \
+            bash scripts/public_ipa.sh build/Build/Products/Release-iphoneos/NSPiOS.app "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_NAME.ipa"
+          cp "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_NAME.ipa" NSPiOS.ipa
+          bash scripts/source_zip.sh "$PUBLIC_NAME" "$RUNNER_TEMP/public"
 
       - name: Upload the IPA as an artifact
         uses: actions/upload-artifact@v4
@@ -336,15 +330,25 @@ jobs:
           tag_name: nspios-b${{ env.BUILD_NUMBER }}
           name: NSPiOS ${{ env.APP_VERSION }} Beta
           target_commitish: ${{ github.sha }}
-          make_latest: false
+          make_latest: true
           body_path: NSPiOS/release-notes.md
           files: NSPiOS/NSPiOS.ipa
 
-      # Edition to pass on: no in-app updates and no hint at this repo, therefore not published as a release
-      - name: Edition to pass on (IPA + source code)
+      # The way the app takes: no name in the address, the newest build comes back and the file can be loaded
+      - name: Check the update as the app sees it
         run: |
-          bash scripts/source_zip.sh "$PUBLIC_NAME" "$RUNNER_TEMP/public"
-          bash scripts/public_ipa.sh build/Build/Products/Release-iphoneos/NSPiOS.app "$RUNNER_TEMP/public/NSPiOS-$PUBLIC_NAME.ipa"
+          FEED="https://api.github.com/repositories/$GITHUB_REPOSITORY_ID"
+          for i in 1 2 3 4 5 6; do
+            curl -sS -A NSPiOS-Updater -H "Accept: application/vnd.github+json" "$FEED/releases/latest" -o latest.json || true
+            ASSET=$(python3 -c 'import json,sys; d=json.load(open("latest.json")); print(d["assets"][0]["id"] if d.get("tag_name")==sys.argv[1] else "")' "nspios-b$BUILD_NUMBER" || true)
+            [ -n "$ASSET" ] && break; sleep 15
+          done
+          [ -n "$ASSET" ] || { echo "::error::the update is not found"; head -c 400 latest.json; exit 1; }
+          curl -sS -o /dev/null -A NSPiOS-Updater -H "Accept: application/octet-stream" -w '%{http_code} %{redirect_url}' "$FEED/releases/assets/$ASSET" > link.txt
+          grep -q '^302 https://' link.txt || { echo "::error::no direct link"; cut -c1-120 link.txt; exit 1; }
+          if grep -qiF "$GITHUB_REPOSITORY_OWNER" link.txt; then echo "::error::the direct link names the owner"; exit 1; fi
+          curl -fsSL -A NSPiOS-Updater -H "Accept: application/octet-stream" -o loaded.ipa "$FEED/releases/assets/$ASSET"
+          cmp loaded.ipa NSPiOS.ipa && echo "update check: build $BUILD_NUMBER found and loaded"
 
       - name: Upload the edition to pass on
         uses: actions/upload-artifact@v4

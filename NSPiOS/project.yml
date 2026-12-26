@@ -11,8 +11,8 @@ settings:
     SWIFT_OPTIMIZATION_LEVEL: "-O"
     SWIFT_COMPILATION_MODE: wholemodule
     ENABLE_TESTABILITY: NO
-    # GitHub repo (owner/name) whose releases the app updates itself from; empty = without in-app updates
-    NSPIOS_UPDATE_REPO: ""
+    # Where the app looks for updates (output of scripts/update_feed.py); empty = without in-app updates
+    NSPIOS_UPDATE_FEED: ""
 targets:
   # Native tools for the engine: capstone (AArch64), SPIRV-Cross (CLI as a function), lz4, zstd.
   # scripts/fetch_deps.sh downloads the sources to Vendor/.
@@ -176,7 +176,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen:
           UIColorName: LaunchBackground
-        NSPiOSUpdateRepo: $(NSPIOS_UPDATE_REPO)
+        NSPiOSUpdateFeed: $(NSPIOS_UPDATE_FEED)
         # Sideloading apps that updates can be handed to
         LSApplicationQueriesSchemes:
           - apple-magnifier

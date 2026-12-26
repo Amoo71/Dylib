@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Turns the built app into the edition to pass on: no in-app updates, our own game shell is inside the app instead of a
-# download, licence texts included, nothing points to the repo it was built in (otherwise it fails).
+# Turns the built app into the finished edition: our own game shell is inside the app instead of a download, licence texts
+# included, nothing names the repo it was built in (otherwise it fails). With UPDATE_FEED (output of scripts/update_feed.py)
+# the app looks there for updates, without it there are no in-app updates.
 #   public_ipa.sh <NSPiOS.app> <output.ipa>      (own-shell.zip: the shell the workflow downloaded)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,7 +28,10 @@ with open(p, 'wb') as f: plistlib.dump(d, f, fmt=plistlib.FMT_BINARY if raw[:6] 
 PY
 bash scripts/leak_check.sh "$W/shell" "$BUILT"
 mkdir "$APP/shell"; (cd "$W/shell" && zip -qry "$W/shell.zip" Payload)
-SHA=$(shasum -a 256 "$W/shell.zip" | cut -d' ' -f1); FILE="game-shell-${SHA:0:12}.zip"
+SHA=$(shasum -a 256 "$W/shell.zip" | cut -d' ' -f1)
+# Same shell = same file name in every build, otherwise the app would call the installed games outdated after each update.
+# nspios_engine/packer.py recognises our own shell by the prefix.
+FILE="nspios-shell-$(python3 -c 'import json; print(json.load(open("py/upstream.json"))["ownShellFile"])' | shasum -a 256 | cut -c1-12).zip"
 mv "$W/shell.zip" "$APP/shell/$FILE"
 python3 - "$APP/py/upstream.json" "$FILE" "$SHA" <<'PY'
 import json, sys
@@ -35,6 +39,8 @@ p = sys.argv[1]; d = json.load(open(p)); d.pop('ownShellURL', None)
 d.update(ownShellFile=sys.argv[2], ownShellSHA256=sys.argv[3])
 with open(p, 'w') as f: json.dump(d, f, indent=1)
 PY
+
+if [ -n "${UPDATE_FEED:-}" ]; then plutil -replace NSPiOSUpdateFeed -string "$UPDATE_FEED" "$APP/Info.plist"; fi
 
 bash scripts/licenses.sh "$APP/licenses"
 # Debug references contain the paths of the build machine (…/<repo>/<repo>/…)

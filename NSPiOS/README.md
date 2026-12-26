@@ -27,6 +27,11 @@
 
 The IPA is unsigned. Install it in LiveContainer, or with SideStore, AltStore, Sideloadly or TrollStore.
 
+## Updates
+
+The app looks for a new version every few hours and asks before it installs one. Both can be changed in
+*Settings → Updates*. An app you build yourself only finds the updates of your own repository.
+
 ## Good to know
 
 This is a beta. Not every game runs, and some have graphics errors or crash. The first start of a game prepares its shaders
@@ -37,8 +42,8 @@ and can take a while. Keep backups of your saves.
 The app is built by GitHub Actions ([nspios.yml](.github/workflows/nspios.yml)); no Mac is needed. Push the source to your own
 repository and run *Actions → Build NSPiOS IPA*. The run produces:
 
-- **NSPiOS-ipa:** the app with in-app updates from the releases of your repository. This needs a public repository.
-- **NSPiOS-public:** the app to pass on and the source ZIP. It has no in-app updates and carries no link to your repository.
+- **NSPiOS-ipa:** the app. It gets its in-app updates from the releases of your repository, which has to be public for that.
+- **NSPiOS-public:** the same app and the source ZIP.
 
 ## Credits
 

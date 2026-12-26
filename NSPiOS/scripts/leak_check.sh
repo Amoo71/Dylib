@@ -5,6 +5,7 @@ set -euo pipefail
 DIR=$1; shift
 REPO=${GITHUB_REPOSITORY:-}
 terms=("$@" "$(git rev-parse HEAD | cut -c1-12)")
+if [ -n "${GITHUB_REPOSITORY_ID:-}" ]; then terms+=("$GITHUB_REPOSITORY_ID"); fi
 if [ -n "$REPO" ]; then terms+=("${REPO%%/*}" "${REPO##*/}/${REPO##*/}"); fi
 bad=0
 for t in "${terms[@]}"; do

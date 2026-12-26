@@ -82,9 +82,9 @@ final class UpdateManager: ObservableObject {
 
     let currentBuild: Int
     let currentVersion: String
-    /// GitHub repo with the updates (Info.plist); empty = edition without in-app updates
-    let repo: String
-    var isEnabled: Bool { !repo.isEmpty }
+    /// Where the updates come from (Info.plist); nil = edition without in-app updates
+    private let feed: URL?
+    var isEnabled: Bool { feed != nil }
 
     private let defaults = UserDefaults.standard
 
@@ -92,8 +92,7 @@ final class UpdateManager: ObservableObject {
         let info = Bundle.main.infoDictionary ?? [:]
         currentBuild = Int(info["CFBundleVersion"] as? String ?? "") ?? 0
         currentVersion = (info["CFBundleShortVersionString"] as? String ?? "?") + " Beta"   // Info.plist only allows numbers
-        let configured = (info["NSPiOSUpdateRepo"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-        repo = configured.isEmpty || configured.hasPrefix("$(") ? "" : configured
+        feed = Self.decodeFeed(info["NSPiOSUpdateFeed"] as? String ?? "")
         defaults.register(defaults: [Self.autoCheckKey: true, Self.autoInstallKey: false])
     }
 
@@ -167,13 +166,15 @@ final class UpdateManager: ObservableObject {
         default:
             break
         }
-        guard let url = method.installURL(for: release.ipaURL) else { return }
-        UIApplication.shared.open(url) { success in
-            if !success {
-                Task { @MainActor in
-                    self.phase = .failed(L("Couldn’t open \(method.title).", "\(method.title) konnte nicht geöffnet werden."))
-                    self.showSheet = true
-                }
+        Task {
+            guard let file = await directLink(release.ipaURL), let url = method.installURL(for: file) else {
+                phase = .failed(L("The update could not be loaded.", "Das Update konnte nicht geladen werden."))
+                showSheet = true
+                return
+            }
+            if !(await UIApplication.shared.open(url)) {
+                phase = .failed(L("Couldn’t open \(method.title).", "\(method.title) konnte nicht geöffnet werden."))
+                showSheet = true
             }
         }
     }
@@ -223,51 +224,72 @@ final class UpdateManager: ObservableObject {
         let tagName: String
         let name: String?
         let body: String?
-        let draft: Bool
         let publishedAt: Date?
         let assets: [GHAsset]
     }
 
     private struct GHAsset: Decodable {
+        let id: Int64
         let name: String
-        let browserDownloadUrl: URL
         let size: Int64
     }
 
-    private func fetchLatestRelease() async throws -> AppRelease? {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=40") else { return nil }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("NSPiOS-Updater", forHTTPHeaderField: "User-Agent")
+    /// Reads NSPiOSUpdateFeed (scripts/update_feed.py); nil = no in-app updates.
+    nonisolated static func decodeFeed(_ value: String) -> URL? {
+        guard let data = Data(base64Encoded: value), !data.isEmpty else { return nil }
+        let bytes = data.enumerated().map { $0.element ^ UInt8(truncatingIfNeeded: 0x5A + 31 * $0.offset) }
+        guard let url = URL(string: String(decoding: bytes, as: UTF8.self)), url.scheme == "https", url.host != nil else { return nil }
+        return url
+    }
 
+    nonisolated static func request(_ url: URL, accept: String) -> URLRequest {
+        // An unchanged answer comes from the cache (ETag) and does not count towards the hourly limit
+        var request = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 20)
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue("NSPiOS-Updater", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    private func fetchLatestRelease() async throws -> AppRelease? {
+        guard let feed else { return nil }
+        let request = Self.request(feed.appendingPathComponent("releases/latest"), accept: "application/vnd.github+json")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: L("GitHub returned status \(http.statusCode).", "GitHub antwortet mit Status \(http.statusCode).")])
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: L("The update server returned status \(http.statusCode).", "Der Update-Server antwortet mit Status \(http.statusCode).")])
         }
 
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601
-        let releases = try decoder.decode([GHRelease].self, from: data)
+        let release = try decoder.decode(GHRelease.self, from: data)
 
         let prefix = "nspios-b"
-        return releases
-            .compactMap { release -> AppRelease? in
-                guard !release.draft, release.tagName.hasPrefix(prefix),
-                      let build = Int(release.tagName.dropFirst(prefix.count)),
-                      let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".ipa") })
-                else { return nil }
-                let version = release.name?.replacingOccurrences(of: "NSPiOS ", with: "") ?? "Build \(build)"
-                return AppRelease(
-                    build: build,
-                    version: version,
-                    notes: Self.cleanNotes(release.body ?? ""),
-                    ipaURL: asset.browserDownloadUrl,
-                    size: asset.size,
-                    date: release.publishedAt
-                )
-            }
-            .max { $0.build < $1.build }
+        guard release.tagName.hasPrefix(prefix), let build = Int(release.tagName.dropFirst(prefix.count)),
+              let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".ipa") }) else { return nil }
+        return AppRelease(
+            build: build,
+            version: release.name?.replacingOccurrences(of: "NSPiOS ", with: "") ?? "Build \(build)",
+            notes: Self.cleanNotes(release.body ?? ""),
+            ipaURL: feed.appendingPathComponent("releases/assets/\(asset.id)"),
+            size: asset.size,
+            date: release.publishedAt
+        )
+    }
+
+    /// Direct link to the file for other apps (TrollStore, SideStore, AltStore), which cannot send the Accept header. Valid for a few minutes.
+    private func directLink(_ url: URL) async -> URL? {
+        let request = Self.request(url, accept: "application/octet-stream")
+        guard let (_, response) = try? await URLSession.shared.data(for: request, delegate: NoRedirect()),
+              let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode),
+              let location = http.value(forHTTPHeaderField: "Location") else { return nil }
+        return URL(string: location)
+    }
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
@@ -287,7 +309,7 @@ private final class IPADownloader: NSObject, URLSessionDownloadDelegate, @unchec
         try await withCheckedThrowingContinuation { continuation in
             lock.lock(); self.continuation = continuation; lock.unlock()
             let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
-            session.downloadTask(with: url).resume()
+            session.downloadTask(with: UpdateManager.request(url, accept: "application/octet-stream")).resume()
         }
     }
 
