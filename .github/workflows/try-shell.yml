@@ -40,7 +40,7 @@ jobs:
             if make GAME=$GAME -j4 $t > $t.build 2>&1; then
               for m in "" full; do [ -z "$m" ] || [ $t = t_alias_scope ] || continue
                 echo "== $t ${m:-default}"; set +e; if [ -n "$m" ]; then export DM_NVN_BARRIER=$m; else unset DM_NVN_BARRIER; fi
-                perl -e 'alarm 90; exec @ARGV' ./$t > $t.out 2>&1; r=$?; set -e; unset DM_NVN_BARRIER; grep FAIL $t.out | head -12 | cut -c1-300 || true; tail -2 $t.out | cut -c1-300; echo "exit $r"; [ $r = 0 ] || bad=1; done
+                perl -e 'alarm 90; exec @ARGV' ./$t > $t.out 2>&1; r=$?; set -e; unset DM_NVN_BARRIER; grep -E "FAIL|reason:|MDIE|Assertion" $t.out | head -12 | cut -c1-300 || true; tail -2 $t.out | cut -c1-300; echo "exit $r"; [ $r = 0 ] || bad=1; done
             else bad=1; echo "== $t: not built"; grep -E "error|No rule|not found|Undefined|FAIL" $t.build | head -12; tail -3 $t.build; fi; done
           exit $bad
   ios:

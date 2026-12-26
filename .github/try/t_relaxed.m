@@ -90,8 +90,6 @@ int main(void) { @autoreleasepool {
         ad_draw(pr);
         CHECK("full mode: ad_draw skips bookkeeping", g_ad_imgw == imgw0 && !g_ad_all);
         rp_end();
-        mtl_sub_commit();
-        mtl_finish();
         printf("t_alias_scope (full): %d checks, %d failed\n", checks, failed);
         return failed != 0;
     }
