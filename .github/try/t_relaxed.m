@@ -427,6 +427,10 @@ int main(void) { @autoreleasepool {
         g_last_end_relaxed = 0; g_stat_pass++; g_enc_mode = 1; g_enc = enc_r_begin_pass_ex(w, 1); rp_end();
         CHECK("clear only after other work: not a relaxed end", !g_last_end_relaxed && !g_rpw_n);
         f0 = g_bar_full; g_stat_pass++; g_enc = enc_r_begin_pass_ex(w, 0); CHECK("the draw pass after it: full (2)", g_bar_full == f0 + 1); rp_end();
+        // An upload encoder that ends while a pass is open leaves what the pass still owes
+        rpw_clear(); g_prim_pend = g_rp_wrote_buf = 0; g_last_end_relaxed = 1; g_game_barrier = NVN_BARRIER_ORDER_PRIMITIVES_BIT;
+        g_stat_pass++; g_enc = enc_r_begin_pass_ex(w, 0); m4_end_up((id)fake); q0 = fake.queue; g_ad_flushed = 1; ad_draw(pv);
+        CHECK("an upload inside a pass keeps its waiting barrier", fake.queue == q0 + 1); rp_end();
         uint64_t c[4]; mtl_barrier_counts(c); CHECK("counts", c[0] == g_bar_skip && c[1] == g_bar_full);
     }
     atomic_fetch_sub(&g_image_heap_n, 1);
