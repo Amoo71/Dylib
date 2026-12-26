@@ -943,6 +943,8 @@ struct GameSettingsSheet: View {
     private var smoothSection: some View {
         Section {
             if game.program.isExperimental {
+                // The page before the game otherwise waits 3 minutes at most once everything was prepared before (ShellPatches/0005); a day = no limit
+                toggle("DM_SHADER_PREP_MAX_S", L("Wait for all shaders at start", "Beim Start auf alle Shader warten"), icon: "hourglass", on: "86400")
                 toggle("DM_PSO_ASYNC", L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind")
                 toggle("DM_NVN_STORE_HOT", L("Copy every picture back", "Jedes Bild zurückkopieren"), icon: "doc.on.doc")
             }
@@ -951,7 +953,9 @@ struct GameSettingsSheet: View {
             Text(L("Smoother (new, for this game only)", "Flüssiger (neu, nur für dieses Spiel)"))
         } footer: {
             Text((game.program.isExperimental
-                  ? L("Don't wait for new shaders: fewer stutters, an object can appear a moment later. Needs the current game shell (hold the game › Update game shell).\n",
+                  ? L("Wait for all shaders at start: the preparation no longer stops after 3 minutes. You can still start playing at any time.\n",
+                      "Beim Start auf alle Shader warten: Die Vorbereitung hört nicht mehr nach 3 Minuten auf. Losspielen kannst du trotzdem jederzeit.\n")
+                    + L("Don't wait for new shaders: fewer stutters, an object can appear a moment later. Needs the current game shell (hold the game › Update game shell).\n",
                       "Nicht auf neue Shader warten: weniger Ruckler, ein Objekt kann einen Moment später erscheinen. Braucht die aktuelle Spiel-Shell (Spiel halten › Spiel-Shell aktualisieren).\n")
                     + L("Copy every picture back: slower. Only for a game where something is missing or old pictures appear since the last game shell.\n",
                         "Jedes Bild zurückkopieren: langsamer. Nur für ein Spiel, in dem seit der letzten Spiel-Shell etwas fehlt oder alte Bilder auftauchen.\n") : "")
@@ -960,8 +964,8 @@ struct GameSettingsSheet: View {
         }
     }
 
-    private func toggle(_ key: String, _ title: String, icon: String) -> some View {
-        Toggle(isOn: Binding(get: { values[key] == "1" }, set: { values[key] = $0 ? "1" : "" })) {
+    private func toggle(_ key: String, _ title: String, icon: String, on: String = "1") -> some View {
+        Toggle(isOn: Binding(get: { values[key] == on }, set: { values[key] = $0 ? on : "" })) {
             SettingLabel(title, icon: icon, color: Theme.accent)
         }
         .tint(Theme.accent)
