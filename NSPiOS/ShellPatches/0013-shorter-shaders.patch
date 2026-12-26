@@ -1,0 +1,608 @@
+diff --git a/dm/gfx/nvn/dmsh_abi.h b/dm/gfx/nvn/dmsh_abi.h
+index 51a991d..fbc70e1 100644
+--- a/dm/gfx/nvn/dmsh_abi.h
++++ b/dm/gfx/nvn/dmsh_abi.h
+@@ -206,6 +206,8 @@
+ // rop_word_for: no zero-weight NaN rule and no NVIDIA rounding for any of its targets), so the fix-up and the read of its words go. False or undefined, the words are read at
+ // DMSH_BLEND_BUFFER as before (pair archives keep false so one pulling base serves every draw of a shader pair)
+ #define DMSH_BLEND_OFF_FC 217
++// NSPiOS: with a shader made by nspios_msl_opt (nspios_msl_opt.h) 217 is a uint, dm_bz_fc, and this one is dm_rop_fc: the pipeline's two words, bit 31 set = read DMSH_BLEND_BUFFER
++#define DMSH_BLEND_ROUND_FC 221
+ // Texture-pool read-tracking function constant (bool, shaders with dm_pool_mark, dmsh_reflect.py POOL_MARK): true compiles out the bitmap load and atomic OR when the host does not need
+ // GPU-side read marks (no budget-deferred, stand-in, or evicted pool entries and outside periodic usage probes). Removing the device atomic restores Apple Silicon TBDR hidden surface removal
+ // on opaque pool fragments and hardware early-Z rejection on discarding pool fragments, and removes the per-sample bitmap load across all stages (nvn_mtl.m pool_mark_off, FN_OFF_POOL_MARK)
+diff --git a/dm/gfx/nvn/nvn_geometry.inc b/dm/gfx/nvn/nvn_geometry.inc
+index 35042d8..78e20fc 100644
+--- a/dm/gfx/nvn/nvn_geometry.inc
++++ b/dm/gfx/nvn/nvn_geometry.inc
+@@ -691,7 +691,7 @@ static id<MTLFunction> mtk_nop_fragment(void) {
+ // firmware-detected GPU lockups across M3 Pro, M4 Pro, M5 Max and M6 on macOS 26.6 and 27.2.x (Ocarina of Time #3274 / #3275). Whole Metal 4 mesh
+ // pipelines (both compiled directly and reloaded from the archive via arch_lookup) keep full mesh state and run without hangs. Its depth / stencil
+ // formats are not named (Metal 4 pipelines serve any). nil when a function has no Metal 4 descriptor (fn4_of: the diagnostic fragment overrides)
+-static MTL4MeshRenderPipelineDescriptor *mtk_desc4(MTLRenderPipelineDescriptor *d, NvShader *ts, NvShader *ms, id<MTLFunction> ff, int off) {
++static MTL4MeshRenderPipelineDescriptor *mtk_desc4(MTLRenderPipelineDescriptor *d, NvShader *ts, NvShader *ms, id<MTLFunction> ff, uint64_t off) {
+     MTL4FunctionDescriptor *mf = fn4_of_b(ms->fn, off), *of = ts ? fn4_of_b(ts->fn, off) : fn4_of(ms->mesh_obj), *f4 = fn4_of_b(ff, off);
+     if (!mf || !of || !f4) return nil;
+     MTL4MeshRenderPipelineDescriptor *m = [MTL4MeshRenderPipelineDescriptor new];
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 01d01cb..ec7cd52 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -10600,7 +10600,7 @@ static void shmap_read(void) {
+     NSString *ventry; id<MTLFunction> vfn; int vfn_state; uint8_t depth_zero, msl_lib; uint32_t vs_dev_gen;
+     NSString *pentry, *wlentry, *vinentry;   // a vertex shader's entry point in its pulling library, that library's wide-line one, and its entry point in the shadow-input library, as the reflection names them (side_entry); nil: ventry's name (a layer entry point)
+     id<MTLFunction> pfn, wlfn; int pfn_state, has_pull;   // wlfn: the wide-line entry of the pulling library (wlentry, dmsh_pull.py; nvn_wline.inc), nil when it has none
+-    id<MTLLibrary> alib; id<MTLFunction> afn; NSMutableDictionary *aufn; int afn_state, has_alpha, has_bz;   // has_bz: its entry points read the blend weight word (bz_bind); afn: the alpha test entry point of fn in the side library, aufn: fn_u's specialized per integer targets (at_fn); blib below holds it too in a package from a machine without Apple's compiler
++    id<MTLLibrary> alib; id<MTLFunction> afn; NSMutableDictionary *aufn; int afn_state, has_alpha, has_bz, bz_fc;   // bz_fc: its entry points take those words as function constants (nspios_msl_opt); has_bz: its entry points read the blend weight word (bz_bind); afn: the alpha test entry point of fn in the side library, aufn: fn_u's specialized per integer targets (at_fn); blib below holds it too in a package from a machine without Apple's compiler
+     id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic; id<MTLLibrary> blib; } @end   // blib: the base library <key>_b, which in a package from a machine without Apple's compiler is source that already holds the <entry>_a / <entry>_l too (nometal_run.py split_into_one_library): at_fn / lo_fn fall back to it when there is no side library   // llib: the side library <key>_bx for logic operations, lfn: fn's entry point (a shader without the typed-output one, which holds its own) specialized per set of targets (lo_fn; lfn_state as afn_state; has_logic: the reflection names its entry points, dmsh_logic.py)   // afn: the alpha test entry point of fn in the side library <key>_bx (alib), (at_fn; afn_state 0 untried, 1 loaded, 2 failed; has_alpha: the reflection names it, dmsh_alpha.py)   // pfn: the same entry of the pulling library <key>_bp (pull_fn; has_pull: the reflection names one, dmsh_pull.py)   // vertex: the entry point loaded (by the depth mode); vfn: the same entry of the shadow-input library <key>_bv (vin_fn; state 0 untried, 1 loaded, 2 failed)
+ @implementation NvShader
+ - (void)dealloc { free(rf.c1); free(geo_slot); }
+@@ -10676,7 +10676,13 @@ static _Atomic int g_warm_stop;   // the process is ending (mtl_warm_stop): the
+ static _Atomic uint64_t g_warm_shaders, g_warm_rps, g_warm_mps, g_warm_cps, g_warm_skip_fz, g_warm_skip_stale;   // the prewarm's workers count into them
+ static id<MTLRenderPipelineState> mtk_build(const pso_key *, NvShader *, NvShader *, NvShader *, NSError **, int *);
+ static id<MTLFunction> mtk_nop_fragment(void);
+-static MTL4MeshRenderPipelineDescriptor *mtk_desc4(MTLRenderPipelineDescriptor *d, NvShader *ts, NvShader *ms, id<MTLFunction> ff, int off);
++// NSPiOS: what a pipeline's functions are specialized with (fn_off), 64 bits: the FN_OFF_* bits in 0..3 and, with FN_SPEC_BLEND, the pipeline's two blend words themselves: the zero-weight
++// word (16 bits from bit 8) and the rounding word (24 bits from bit 24) as the function constants dm_bz_fc / dm_rop_fc, so the compiler keeps of dm_blend0 only what this pipeline
++// needs. Only a function that declares them (nspios_msl_opt) is built that way (NvShader.bz_fc)
++enum { FN_OFF_BORDER = 1, FN_OFF_BLEND = 2, FN_OFF_POOL_MARK = 4, FN_OFF_SPARSE = 8, FN_OFF_MASK = 15, FN_SPEC_BLEND = 16 };
++#define FN_BLEND_DYNAMIC 0x80000000u   // the constant's value that reads the words from DMSH_BLEND_BUFFER
++static inline uint64_t fn_off_blend(uint32_t bz, uint32_t rop) { return FN_SPEC_BLEND | (uint64_t)(bz & 0xffffu) << 8 | (uint64_t)(rop & 0xffffffu) << 24; }
++static MTL4MeshRenderPipelineDescriptor *mtk_desc4(MTLRenderPipelineDescriptor *d, NvShader *ts, NvShader *ms, id<MTLFunction> ff, uint64_t off);
+ static _Atomic uint64_t g_mtk_arch, g_mtk_built, g_mtk_dev;   // native mesh pipelines (mtk_build, all threads): taken from the pipeline archive, built and captured for it (arch_harvest), built with no Metal 4 descriptor (not kept)
+ static uint64_t g_warm_claim_shaders, g_warm_claim_rps, g_warm_claim_cps;
+ static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const uint8_t *lmap);
+@@ -11087,6 +11093,9 @@ static int mwa_on(void) {
+     });
+     return v;
+ }
++static void fc_set_blend(MTLFunctionConstantValues *cv, uint32_t bz, uint32_t rop) {   // dm_bz_fc, dm_rop_fc
++    [cv setConstantValue:&bz type:MTLDataTypeUInt atIndex:DMSH_BLEND_OFF_FC]; [cv setConstantValue:&rop type:MTLDataTypeUInt atIndex:DMSH_BLEND_ROUND_FC];
++}
+ static void fc_set_mwa(MTLFunctionConstantValues *cv, NSDictionary *fc) {
+     if (fc[@"dm_mwa3_fc"]) fc_set_bool(cv, DMSH_MWA_FC, mwa_on() ? YES : NO);
+ }
+@@ -11100,6 +11109,7 @@ static id<MTLFunction> fn_load(id<MTLLibrary> lib, NSString *name, NSError **e)
+     if (!fc.count) return fn4_note(f, lib, name, nil);
+     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+     if (fc[@"dm_blend_off"]) fc_set_bool(cv, DMSH_BLEND_OFF_FC, NO);
++    if (fc[@"dm_bz_fc"]) fc_set_blend(cv, FN_BLEND_DYNAMIC, FN_BLEND_DYNAMIC);
+     if (fc[@"dm_pool_mark_off"]) fc_set_bool(cv, DMSH_POOL_MARK_FC, NO);
+     if (fc[@"dm_sparse_off"]) fc_set_bool(cv, DMSH_SPARSE_OFF_FC, NO);
+     fc_set_mwa(cv, fc);
+@@ -11132,20 +11142,21 @@ static id<MTLFunction> fn_dev(id<MTLFunction> f) {
+ // off is a bitmask: FN_OFF_BORDER (border corrections off, DMSH_BORDER_FC), FN_OFF_BLEND (blend fix-up off, DMSH_BLEND_OFF_FC),
+ // FN_OFF_POOL_MARK (pool read tracking off, DMSH_POOL_MARK_FC), and FN_OFF_SPARSE (sized sparse storage fallback off, DMSH_SPARSE_OFF_FC).
+ // One FnOff per descriptor and mask; a mask whose constants f's entry point does not declare is none (it builds as on)
+-enum { FN_OFF_BORDER = 1, FN_OFF_BLEND = 2, FN_OFF_POOL_MARK = 4, FN_OFF_SPARSE = 8 };
+-@interface FnOffSet : NSObject { @public FnOff *m[16]; } @end
++@interface FnOffSet : NSObject { @public FnOff *m[16]; NSMutableDictionary<NSNumber *, FnOff *> *spec; } @end   // spec: with FN_SPEC_BLEND
+ @implementation FnOffSet @end
+ static os_unfair_lock g_fn_off_lock = OS_UNFAIR_LOCK_INIT;
+ static NSMapTable *g_fn_off;   // MTL4FunctionDescriptor (fn4_of) → FnOffSet
+-static FnOff *fn_off(id<MTLFunction> f, int mask) {
+-    mask &= 15; if (!mask) return nil;
++static FnOff *fn_off(id<MTLFunction> f, uint64_t off) {
++    int mask = (int)(off & FN_OFF_MASK); if (!off) return nil;
+     MTL4FunctionDescriptor *fd = fn4_of(f);
+     if (!fd) return nil;   // no library to specialize from (diagnostic overrides)
+     os_unfair_lock_lock(&g_fn_off_lock);
+     if (!g_fn_off) g_fn_off = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory capacity:0];
+     FnOffSet *set = [g_fn_off objectForKey:fd];
+     if (!set) { set = [FnOffSet new]; [g_fn_off setObject:set forKey:fd]; }
+-    FnOff *o = set->m[mask]; if (!o) o = set->m[mask] = [FnOff new];
++    FnOff *o;
++    if (off & FN_SPEC_BLEND) { if (!set->spec) set->spec = [NSMutableDictionary dictionary]; o = set->spec[@(off)]; if (!o) o = set->spec[@(off)] = [FnOff new]; }
++    else { o = set->m[mask]; if (!o) o = set->m[mask] = [FnOff new]; }
+     os_unfair_lock_unlock(&g_fn_off_lock);
+     @synchronized(o) {
+         if (o->d4 || o->none) return o->none ? nil : o;
+@@ -11163,20 +11174,22 @@ static FnOff *fn_off(id<MTLFunction> f, int mask) {
+         // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull): the descriptor's name is set when it is made (fn4_note refuses a nil name, pre_fn takes the name its function was made from) and never changed
+         NSDictionary *fc = ld ? [ld.library newFunctionWithName:ld.name].functionConstantsDictionary : nil;   // the entry's, not f's: a specialized f lists no constants
+         int border = (mask & FN_OFF_BORDER) && fc[@"dm_border_off"], blend = (mask & FN_OFF_BLEND) && fc[@"dm_blend_off"], pmark = (mask & FN_OFF_POOL_MARK) && fc[@"dm_pool_mark_off"], sparse = (mask & FN_OFF_SPARSE) && fc[@"dm_sparse_off"];
+-        if (!border && !blend && !pmark && !sparse) { o->none = 1; return nil; }
++        int words = (off & FN_SPEC_BLEND) && fc[@"dm_bz_fc"] && fc[@"dm_rop_fc"];
++        if (!border && !blend && !pmark && !sparse && !words) { o->none = 1; return nil; }
+         if (!cv) { cv = [MTLFunctionConstantValues new]; fc_set_mwa(cv, fc); }
+         if (border) fc_set_bool(cv, DMSH_BORDER_FC, YES);
+         if (blend) fc_set_bool(cv, DMSH_BLEND_OFF_FC, YES);
+         if (pmark) fc_set_bool(cv, DMSH_POOL_MARK_FC, YES);
+         if (sparse) fc_set_bool(cv, DMSH_SPARSE_OFF_FC, YES);
++        if (words) fc_set_blend(cv, (uint32_t)(off >> 8) & 0xffffu, (uint32_t)(off >> 24) & 0xffffffu);
+         o->cv = cv; o->d4 = fn4_spec_desc(ld, cv);
+         return o;
+     }
+ }
+ // f's Metal 4 descriptor, specialized per FN_OFF_* mask
+-static MTL4FunctionDescriptor *fn4_of_b(id<MTLFunction> f, int off) { FnOff *o = fn_off(f, off); return o ? o->d4 : fn4_of(f); }
++static MTL4FunctionDescriptor *fn4_of_b(id<MTLFunction> f, uint64_t off) { FnOff *o = fn_off(f, off); return o ? o->d4 : fn4_of(f); }
+ // The function an MTLDevice pipeline is built from (fn_dev), specialized per FN_OFF_* mask through its library, once. A failed specialization keeps the fix-ups
+-static id<MTLFunction> fn_dev_b(id<MTLFunction> f, int off) {
++static id<MTLFunction> fn_dev_b(id<MTLFunction> f, uint64_t off) {
+     FnOff *o = fn_off(f, off);
+     if (!o) return fn_dev(f);
+     @synchronized(o) {
+@@ -11184,7 +11197,7 @@ static id<MTLFunction> fn_dev_b(id<MTLFunction> f, int off) {
+             MTL4LibraryFunctionDescriptor *ld = (MTL4LibraryFunctionDescriptor *)((MTL4SpecializedFunctionDescriptor *)o->d4).functionDescriptor;
+             // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull): fn_off made o->d4 from this ld after looking its name up; names are never nil (fn4_note, pre_fn)
+             NSError *e = nil; o->dev = dev_fn(ld.library, ld.name, o->cv, &e);
+-            if (!o->dev) { o->dev_failed = 1; MLOG("[RED] function %s: specializing it without the border corrections or the blend fix-up (mask %d) failed: %s (its pipelines keep them)", f.name.UTF8String, off, e.localizedDescription.UTF8String); }
++            if (!o->dev) { o->dev_failed = 1; MLOG("[RED] function %s: specializing it without the border corrections or the blend fix-up (%#llx) failed: %s (its pipelines keep them)", f.name.UTF8String, (unsigned long long)off, e.localizedDescription.UTF8String); }
+         }
+         if (o->dev) return o->dev;
+     }
+@@ -11270,7 +11283,7 @@ static NvShader *shader_load_z(NSString *pc, int stage, int layer, int zero, uin
+     if (stage == 0) { o->layer_out = layer || [j[@"layer_out"] boolValue]; o->viewport_mask = !layer && [j[@"viewport_mask"] boolValue]; }
+     if (stage == 0 && !layer) o->has_pull = [j[@"pull"] isKindOfClass:[NSDictionary class]];
+     if (stage == 1) o->has_alpha = [j[@"alpha"] isKindOfClass:[NSDictionary class]];
+-    if (stage == 1) o->has_bz = [j[@"blend_zero"] boolValue];
++    if (stage == 1) { o->has_bz = [j[@"blend_zero"] boolValue]; o->bz_fc = o->has_bz && lib && [lib newFunctionWithName:entry].functionConstantsDictionary[@"dm_bz_fc"] != nil; }
+     if (stage == 1) o->has_logic = [j[@"logic"] isKindOfClass:[NSDictionary class]];
+     // 只有真需要侧入口的着色器才留着库：别的路径永远问不到它，而库被函数引用着就释放不掉。Mac 的包里 at_fn 先找到 <key>_bx，轮不到这里。
+     // Only a shader that needs one keeps the library: nothing else would ever ask for it. On a Mac's package at_fn finds <key>_bx first.
+@@ -15680,7 +15693,7 @@ static dispatch_group_t g_arch_pending;   // periods handed over and not written
+ static _Atomic uint64_t g_pb_built, g_pb_archived, g_pb_reused, g_pb_spec, g_pb_legacy, g_pb_base_ns;
+ // Time by kind, all threads (the 'pipelines up to frame' line): archive lookups that found the base / found none, specializations, base compiles; predictions (submit thread)
+ static _Atomic uint64_t g_pt_hit_n, g_pt_hit_ns, g_pt_miss_n, g_pt_miss_ns, g_pt_spec_ns, g_pt_comp_ns, g_pt_pred_n, g_pt_pred_ns, g_pp_done_n;   // bases compiled / taken from the archive / reused, specializations, MTLDevice builds
+-typedef struct { const void *vf, *ff; uint32_t samples, a2c, rast, topo, amp, off; uint32_t va[31][3], vl[31][3]; } pbase_key;   // off: its functions without the border corrections (fn_off);   // what a base depends on: pso_desc's descriptor less the colour attachments
++typedef struct { const void *vf, *ff; uint64_t off; uint32_t samples, a2c, rast, topo, amp, pad; uint32_t va[31][3], vl[31][3]; } pbase_key;   // off: its functions without the border corrections (fn_off);   // what a base depends on: pso_desc's descriptor less the colour attachments
+ static nvn_hmap g_pbase = {.klen = sizeof(pbase_key)};
+ static nvn_hmap g_pbase_arch = {.klen = sizeof(pbase_key)};      // archived bases added during synchronous startup prepare (releasable on small working-set devices)
+ static nvn_hmap g_pbase_trimmed = {.klen = sizeof(pbase_key)};   // archived bases released by pbase_trim_archived (known archived: prediction does not speculatively re-hydrate them)
+@@ -16604,7 +16617,7 @@ static int fd_host_fc(MTL4FunctionDescriptor *fd) {
+     // NOLINTNEXTLINE(clang-analyzer-nullability.NullablePassedToNonnull): the descriptor's name is set when it is made (fn4_note refuses a nil name, pre_fn takes the name its function was made from) and never changed
+     NSDictionary *fc = [l.library newFunctionWithName:l.name].functionConstantsDictionary;
+     if (!fc.count) return 0;
+-    for (NSString *k in fc) if (![k isEqualToString:@"dm_border_off"] && ![k isEqualToString:@"dm_blend_off"] && ![k isEqualToString:@"dm_pool_mark_off"] && ![k isEqualToString:@"dm_sparse_off"] && ![k isEqualToString:@"dm_mwa3_fc"]) return 0;
++    for (NSString *k in fc) if (![k isEqualToString:@"dm_border_off"] && ![k isEqualToString:@"dm_blend_off"] && ![k isEqualToString:@"dm_bz_fc"] && ![k isEqualToString:@"dm_rop_fc"] && ![k isEqualToString:@"dm_pool_mark_off"] && ![k isEqualToString:@"dm_sparse_off"] && ![k isEqualToString:@"dm_mwa3_fc"]) return 0;
+     return 1;
+ }
+ static id<MTLComputePipelineState> cps_new_b(id<MTLFunction> f, int off, NSError **e) {   // off: without the border corrections (fn_off), the common dispatch's
+@@ -16943,10 +16956,10 @@ static void pso_fixed4(MTL4RenderPipelineDescriptor *m, MTLRenderPipelineDescrip
+     if (d.maxVertexAmplificationCount > 1) m.maxVertexAmplificationCount = d.maxVertexAmplificationCount;
+ }
+ // pso_desc's descriptor as a Metal 4 one: unspec leaves every colour attachment unspecialized (the base), else copies them. nil when a function has no Metal 4 descriptor (fn4_of)
+-static MTL4RenderPipelineDescriptor *pso_desc4(MTLRenderPipelineDescriptor *d, int unspec, int off) {   // off: without the border corrections (fn4_of_b)
++static MTL4RenderPipelineDescriptor *pso_desc4(MTLRenderPipelineDescriptor *d, int unspec, uint64_t off) {   // off: without the border corrections (fn4_of_b)
+     // Metal 4 requires a fragment function when rasterization is enabled. Depth-only draws still need rasterization.
+     if (d.rasterizationEnabled && !d.fragmentFunction) return nil;
+-    MTL4FunctionDescriptor *vf = fn4_of_b(d.vertexFunction, off), *ff = d.fragmentFunction ? fn4_of_b(d.fragmentFunction, off) : nil;
++    MTL4FunctionDescriptor *vf = fn4_of_b(d.vertexFunction, off & FN_OFF_MASK), *ff = d.fragmentFunction ? fn4_of_b(d.fragmentFunction, off) : nil;
+     if (!vf || (d.fragmentFunction && !ff)) return nil;
+     MTL4RenderPipelineDescriptor *m = [MTL4RenderPipelineDescriptor new];
+     m.vertexFunctionDescriptor = vf; m.fragmentFunctionDescriptor = ff; m.vertexDescriptor = d.vertexDescriptor;
+@@ -16960,8 +16973,8 @@ static MTL4RenderPipelineDescriptor *pso_desc4(MTLRenderPipelineDescriptor *d, i
+     }
+     return m;
+ }
+-static void pbase_key_of(MTLRenderPipelineDescriptor *d, int off, pbase_key *k) {
+-    memset(k, 0, sizeof *k); k->off = (uint32_t)off;   // the FN_OFF_* mask
++static void pbase_key_of(MTLRenderPipelineDescriptor *d, uint64_t off, pbase_key *k) {
++    memset(k, 0, sizeof *k); k->off = off;   // the FN_OFF_* mask
+     k->vf = (__bridge const void *)d.vertexFunction; k->ff = (__bridge const void *)d.fragmentFunction;
+     k->samples = (uint32_t)d.rasterSampleCount; k->a2c = d.alphaToCoverageEnabled; k->rast = d.rasterizationEnabled; k->topo = (uint32_t)d.inputPrimitiveTopology; k->amp = (uint32_t)d.maxVertexAmplificationCount;
+     MTLVertexDescriptor *vd = d.vertexDescriptor;
+@@ -16972,8 +16985,8 @@ static void pbase_key_of(MTLRenderPipelineDescriptor *d, int off, pbase_key *k)
+     }
+ }
+ // A pipeline with no Metal 4 descriptor, through the MTLDevice: from specialized functions (fn_dev_b)
+-static id<MTLRenderPipelineState> pso_build_dev(MTLRenderPipelineDescriptor *d, int off, NSError **e) {
+-    id<MTLFunction> vf = fn_dev_b(d.vertexFunction, off), ff = fn_dev_b(d.fragmentFunction, off);
++static id<MTLRenderPipelineState> pso_build_dev(MTLRenderPipelineDescriptor *d, uint64_t off, NSError **e) {
++    id<MTLFunction> vf = fn_dev_b(d.vertexFunction, off & FN_OFF_MASK), ff = fn_dev_b(d.fragmentFunction, off);
+     if (vf == d.vertexFunction && ff == d.fragmentFunction) return dev_rps(d, e);
+     MTLRenderPipelineDescriptor *dd = [d copy]; dd.vertexFunction = vf; dd.fragmentFunction = ff;
+     return dev_rps(dd, e);
+@@ -17013,7 +17026,7 @@ static int pso_desc_formats_valid(MTLRenderPipelineDescriptor *d, int *bad_slot,
+ }
+ // The pipeline pso_desc describes: its base (built, from the archive or already made), then specialized with its colour state. Called on several threads.
+ // compile 0: nil on an archive miss (*e untouched), with no MTLDevice fallback. Prewarm compaction may still refresh a found base for serialization.
+-static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, int off, NSError **e, int compile) {
++static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, uint64_t off, NSError **e, int compile) {
+     // Do not send conflicting or non-renderable attachment formats to Metal, which can
+     // abort instead of returning an NSError (also on the MTLDevice fallback and whole MTL4 builds).
+     int bad_slot = -1; uint32_t bad_fmt = 0;
+@@ -17213,7 +17226,7 @@ static id<MTLRenderPipelineState> pso_learn(NvShader *fs, const pso_key *k, MTLR
+     return ps;
+ }
+ #endif
+-static id<MTLRenderPipelineState> pso_build(MTLRenderPipelineDescriptor *d, int off, NSError **e) { return pso_build_ex(d, off, e, 1); }   // off: FN_OFF_* mask (pso_off)
++static id<MTLRenderPipelineState> pso_build(MTLRenderPipelineDescriptor *d, uint64_t off, NSError **e) { return pso_build_ex(d, off, e, 1); }   // off: FN_OFF_* mask (pso_off)
+ // Whether a pipeline of key k needs dm_blend0's runtime words: pure function of (k, fs, merged), so prewarmed rows keep their keys and predictions never read g_pass.cfmt
+ static int pso_blend_live(const pso_key *k, NvShader *fs, int merged) {
+     if (!fs || !fs->has_bz) return 0;
+@@ -17238,7 +17251,12 @@ static int sbuf_sparse_need_sh(NvShader *sh, int nvn_stage) {
+ // The FN_OFF_* mask a pipeline of key k is built with (fn_off): without border corrections when no bound sampler has a twin, without the blend fix-up when fs has it and both words are 0,
+ // without pool read marks when steady-state pools need none, and without the sized sparse storage fallback when every bounded storage/uniform binding fits in its direct Metal buffer
+ static int pool_mark_off(void);
+-static inline int pso_off(const pso_key *k, NvShader *fs, int merged) {
++static inline uint64_t pso_off(const pso_key *k, NvShader *fs, int merged) {
++    if (fs && fs->bz_fc) {   // NSPiOS: the words themselves, of the outputs the shader has
++        const uint8_t *lm = merged ? k->lmap : NULL; uint32_t bz = bz_word_for(k->cfmt, lm, k->blend_en, k->blend), rop = rop_word_for(k->cfmt, lm, k->blend_en, k->blend, k->logic != 0);
++        if (fs->rf.color_known) for (int l = 0; l < 8; l++) if (!(fs->rf.color_mask >> l & 1)) { bz &= ~(3u << (DMSH_BLEND_ZERO_BITS * l)); rop &= ~(7u << (DMSH_BLEND_ROUND_BITS * l)); }
++        return (uint64_t)((k->border ? 0 : FN_OFF_BORDER) | (k->pool_mark_off ? FN_OFF_POOL_MARK : 0) | (k->sparse ? 0 : FN_OFF_SPARSE)) | fn_off_blend(bz, rop);
++    }
+     return (k->border ? 0 : FN_OFF_BORDER) | (fs && fs->has_bz && !pso_blend_live(k, fs, merged) ? FN_OFF_BLEND : 0) | (k->pool_mark_off ? FN_OFF_POOL_MARK : 0) | (k->sparse ? 0 : FN_OFF_SPARSE);
+ }
+ // Early tests can count a discarded fragment or update its attachments before the discard.
+@@ -17288,7 +17306,7 @@ enum { PSO_PEND_ACTIVE = 2, PSO_PREDICT_BUDGET = 2 };
+ // outside the speculative limit; run: 0 queued, 1 taken by its worker; taking: the submit thread waits for this slot, so no admission may reclaim it after completion;
+ // d: the descriptor while queued (a draw that would wait for a queued build makes the pipeline itself:
+ // pso_pend_take); gen tells a slot's fills apart, so a worker whose slot was taken that way and filled again does nothing
+-static struct { pso_key k; id<MTLRenderPipelineState> ps; MTLRenderPipelineDescriptor *d; int used, done, run, demand, taking, off; uint32_t gen; uint64_t order; } g_pp[PSO_PEND_MAX];
++static struct { pso_key k; id<MTLRenderPipelineState> ps; MTLRenderPipelineDescriptor *d; int used, done, run, demand, taking; uint64_t off; uint32_t gen; uint64_t order; } g_pp[PSO_PEND_MAX];
+ static pthread_mutex_t g_pp_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_pp_cv = PTHREAD_COND_INITIALIZER;
+ static uint64_t g_pp_submit_mark, g_pp_taken, g_pp_stolen;   // Whether this submission has already been predicted (by submission serial); cumulative taken counts
+ static _Atomic uint64_t g_pp_kicked;   // admissions by the submit thread and base-lookup workers; also read by timing summaries
+@@ -17338,7 +17356,7 @@ static int pso_pend_slot(const pso_key *k, int spec, uint32_t *gen) {
+     g_pp[slot].order = ++g_pp_kicked; *gen = ++g_pp[slot].gen;
+     return slot;
+ }
+-static void pso_pend_start(int slot, uint32_t gen, MTLRenderPipelineDescriptor *d, int off, dispatch_queue_t q) {
++static void pso_pend_start(int slot, uint32_t gen, MTLRenderPipelineDescriptor *d, uint64_t off, dispatch_queue_t q) {
+     pthread_mutex_lock(&g_pp_mu); if (g_pp[slot].gen == gen) { g_pp[slot].d = d; g_pp[slot].off = off; } pthread_mutex_unlock(&g_pp_mu);   // only the submit thread takes a queued build, so none has yet
+     dispatch_async(q, ^{ @autoreleasepool {   // The global queues and pp_bg_queue do not drain worker temporaries after each build.
+         pthread_mutex_lock(&g_pp_mu);
+@@ -17398,7 +17416,7 @@ static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k) {
+     pthread_mutex_lock(&g_pp_mu);
+     int at = pso_pend_find(k); id<MTLRenderPipelineState> ps = nil;
+     if (at >= 0 && !g_pp[at].done && !g_pp[at].run && g_pp[at].d) {
+-        MTLRenderPipelineDescriptor *d = g_pp[at].d; int off = g_pp[at].off; g_pp[at].d = nil; g_pp[at].used = 0; g_pp_stolen++;
++        MTLRenderPipelineDescriptor *d = g_pp[at].d; uint64_t off = g_pp[at].off; g_pp[at].d = nil; g_pp[at].used = 0; g_pp_stolen++;
+         pthread_mutex_unlock(&g_pp_mu);
+         NSError *e = nil; return pso_build(d, off, &e);
+     }
+@@ -17454,7 +17472,7 @@ static MTLRenderPipelineDescriptor *pso_desc_pull(const pso_key *k, NvShader *vs
+     return d;
+ }
+ // A pulling base neither made nor archived: built in the background for the pair's next miss, once (any thread)
+-static void hy_base_kick(MTLRenderPipelineDescriptor *d, int off) {
++static void hy_base_kick(MTLRenderPipelineDescriptor *d, uint64_t off) {
+     pbase_key bk; pbase_key_of(d, off, &bk); NSData *kd = [NSData dataWithBytes:&bk length:sizeof bk];
+     os_unfair_lock_lock(&g_hy_lock); if (!g_hy_kick_set) g_hy_kick_set = [NSMutableSet set];
+     int fresh = ![g_hy_kick_set containsObject:kd]; if (fresh) [g_hy_kick_set addObject:kd]; os_unfair_lock_unlock(&g_hy_lock);
+@@ -17602,6 +17620,7 @@ static MTL4FunctionDescriptor *pre_fn(id<MTLLibrary> lib, NSString *name) {   //
+     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+     if (fc[@"dm_border_off"]) fc_set_bool(cv, DMSH_BORDER_FC, YES);
+     if (fc[@"dm_blend_off"]) fc_set_bool(cv, DMSH_BLEND_OFF_FC, NO);
++    if (fc[@"dm_bz_fc"]) fc_set_blend(cv, FN_BLEND_DYNAMIC, FN_BLEND_DYNAMIC);
+     if (fc[@"dm_pool_mark_off"]) fc_set_bool(cv, DMSH_POOL_MARK_FC, NO);
+     if (fc[@"dm_sparse_off"]) fc_set_bool(cv, DMSH_SPARSE_OFF_FC, YES);
+     fc_set_mwa(cv, fc);
+@@ -17892,7 +17911,7 @@ static __unsafe_unretained id<MTLRenderPipelineState> sm_amp_get(const pso_key *
+     if (i < g_sm_amp_n) { id ps = g_sm_amp[i].done ? g_sm_amp[i].ps : nil; os_unfair_lock_unlock(&g_sm_amp_lock); if (ps) { hm_put_id(&g_pso, k, ps); return hm_get_id(&g_pso, k); } return nil; }
+     if (g_sm_amp_n >= SM_AMP_MAX) { os_unfair_lock_unlock(&g_sm_amp_lock); return nil; }
+     g_sm_amp[i].k = *k; g_sm_amp[i].ps = nil; g_sm_amp[i].done = 0; g_sm_amp_n++; os_unfair_lock_unlock(&g_sm_amp_lock);
+-    MTLRenderPipelineDescriptor *d = pso_desc(k, vs, fs, nil, 0); int off = pso_off(k, fs, 0);
++    MTLRenderPipelineDescriptor *d = pso_desc(k, vs, fs, nil, 0); uint64_t off = pso_off(k, fs, 0);
+     int face = k->fsfn == FSP_MARK;
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { NSError *e = nil; id<MTLRenderPipelineState> ps = pso_build(d, off, &e);
+         if (!ps) MLOG("[RED] %s: no amplified pipeline for vertex %s fragment %s: %s (%s)", face ? "face-split draw" : "slice-merged pass", vs->key, fs ? fs->key : "-", e.localizedDescription.UTF8String,
+@@ -19004,7 +19023,7 @@ static NSArray<MTL4PipelineDescriptor *> *pre_export_task(WarmTask *t) {
+                 MTLRenderPipelineDescriptor *d = pso_desc(&sk.k, nil, fs, nil, 0);
+                 if (pso_desc_formats_valid(d, NULL, NULL)) {
+                     id<MTLFunction> ff = d.fragmentFunction ?: mtk_nop_fragment();
+-                    int off = (sk.k.border ? 0 : FN_OFF_BORDER) | (sk.k.pool_mark_off ? FN_OFF_POOL_MARK : 0) | (sk.k.sparse ? 0 : FN_OFF_SPARSE);
++                    uint64_t off = (sk.k.border ? 0 : FN_OFF_BORDER) | (sk.k.pool_mark_off ? FN_OFF_POOL_MARK : 0) | (sk.k.sparse ? 0 : FN_OFF_SPARSE);
+                     MTL4MeshRenderPipelineDescriptor *m4 = mtk_desc4(d, ts, vs, ff, off);
+                     if (m4) [out addObject:m4];
+                 }
+@@ -22941,7 +22960,7 @@ static dispatch_queue_t bgl_queue(void) {
+         for (int i = 0; i < n; i++) q[i] = dispatch_queue_create("dm.nvn.pso-look", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+     return q[atomic_fetch_add(&rr, 1) % (unsigned)n];
+ }
+-static void pso_bg_look(const pso_key *k, MTLRenderPipelineDescriptor *full, MTLRenderPipelineDescriptor *pull, int off, int pull_off, int spec, PsoPredictBudget *budget) {   // the submit thread; spec: pso_pend_kick_d's
++static void pso_bg_look(const pso_key *k, MTLRenderPipelineDescriptor *full, MTLRenderPipelineDescriptor *pull, uint64_t off, uint64_t pull_off, int spec, PsoPredictBudget *budget) {   // the submit thread; spec: pso_pend_kick_d's
+     pso_key kc = *k; g_bgl_n++;
+     dispatch_async(bgl_queue(), ^{ @autoreleasepool {
+         uint64_t t0 = bp_now(); NSError *e = nil;
+@@ -24043,7 +24062,7 @@ static int fb_tile_ready(NvShader *vs, NvShader *fs, id<MTLFunction> fn, const u
+         return 1; }
+     if (g_fb_tp_n >= FB_TP_MAX) { os_unfair_lock_unlock(&g_fb_tp_lock); static int once; if (!once++) MLOG("same-pass feedback sampling: %d tile-reading pipelines built; later ones keep the snapshot", FB_TP_MAX); return 0; }
+     g_fb_tp[i].k = k; g_fb_tp[i].ps = nil; g_fb_tp[i].done = 0; g_fb_tp_n++; os_unfair_lock_unlock(&g_fb_tp_lock);
+-    MTLRenderPipelineDescriptor *d = pso_desc(&k, vs, fs, fn, 1); int off = pso_off(&k, fs, 1);
++    MTLRenderPipelineDescriptor *d = pso_desc(&k, vs, fs, fn, 1); uint64_t off = pso_off(&k, fs, 1);
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { NSError *e = nil; id<MTLRenderPipelineState> ps = pso_build(d, off, &e);
+         if (!ps) MLOG("[RED] same-pass feedback sampling: no tile-reading pipeline for vertex %s fragment %s: %s (its draws keep the snapshot)", vs->key, fs->key, e.localizedDescription.UTF8String);
+         os_unfair_lock_lock(&g_fb_tp_lock); g_fb_tp[i].ps = ps; g_fb_tp[i].done = 1; os_unfair_lock_unlock(&g_fb_tp_lock); } });
+diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
+index 3150268..7d00d78 100644
+--- a/dm/ios/Sources/dm_shader_prep.m
++++ b/dm/ios/Sources/dm_shader_prep.m
+@@ -36,8 +36,9 @@
+ #include "dm_shader_learn.h"
+ #include "msl_image.h"   // romfs_image.h: the shader library as one image, read in place (dm/tools/shader_lib.py)
+ 
+-id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err);   // nspios_lib_store.m
+ int nspios_lib_has(NSString *src, MTLCompileOptions *o);
++int nspios_lib_short(NSString *src, MTLCompileOptions *o);
++id<MTLLibrary> nspios_library_ex(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, int fresh, NSError **err);
+ NSString *nspios_lib_report(void);
+ int nspios_lib_complete(void);
+ int nspios_lib_busy(int d);
+@@ -180,12 +181,13 @@ static NSSet<NSString *> *used_keys(void) {
+     return keys;
+ }
+ // One shader, compiled the way the game does it: 1 when the system's cache now holds it
+-static int compile_one(id<MTLDevice> dev, DmSrc *s, NSString **why) {
++// NSPiOS: fresh: the game draws with it, so a library an older version stored is replaced by the shortened one (nspios_msl_opt.h). For the others the older one stays as it is
++static int compile_one(id<MTLDevice> dev, DmSrc *s, int fresh, NSString **why) {
+     NSString *txt = text_of(s); NSError *e = nil;
+     // NSPiOS: in our own store already: nothing to build
+     // The .metal files of GL / Vulkan (no options) are few and stay with the system's cache, where hle_gl.m / hle_vk.m look
+-    MTLCompileOptions *o = game_options(s); int has = txt && o && nspios_lib_has(txt, o);
+-    id<MTLLibrary> l = has || !txt ? nil : o ? nspios_library(dev, txt, o, &e) : [dev newLibraryWithSource:txt options:nil error:&e];
++    MTLCompileOptions *o = game_options(s); int has = txt && o && (fresh ? nspios_lib_short(txt, o) : nspios_lib_has(txt, o));
++    id<MTLLibrary> l = has || !txt ? nil : o ? nspios_library_ex(dev, txt, o, fresh, &e) : [dev newLibraryWithSource:txt options:nil error:&e];
+     if (!l && !has) { *why = e.localizedDescription ?: @"读不了"; return 0; }
+     // 这个着色器以前被拒过管线：把它「输出声明成整数」的版本也编一遍（同一个调用、同样的文本，游戏里建库时缓存直接命中，不再卡）
+     // This shader had a pipeline refused before, so the version with those outputs declared integer is compiled here too:
+@@ -196,7 +198,7 @@ static int compile_one(id<MTLDevice> dev, DmSrc *s, NSString **why) {
+         char *w = dm_shader_learn_rewrite(cs, strlen(cs), lm, &on);
+         NSString *t2 = w ? [[NSString alloc] initWithBytes:w length:on encoding:NSUTF8StringEncoding] : nil;
+         free(w);
+-        NSError *e2 = nil; id<MTLLibrary> l2 = t2 ? (o ? nspios_library(dev, t2, o, &e2) : [dev newLibraryWithSource:t2 options:nil error:&e2]) : nil;
++        NSError *e2 = nil; id<MTLLibrary> l2 = t2 ? (o ? nspios_library_ex(dev, t2, o, fresh, &e2) : [dev newLibraryWithSource:t2 options:nil error:&e2]) : nil;
+         if (!l2) { *why = [@"整数输出版本：" stringByAppendingString:e2.localizedDescription ?: @"改写没做成"]; return 0; }
+     }
+     return 1;
+@@ -209,7 +211,7 @@ static void lib_all_note(NSArray<DmSrc *> *src) {   // every shader is in our ow
+     for (DmSrc *s in src) if (![s.name hasSuffix:@".metallib"]) return;
+     if (nspios_lib_complete()) [@"ok" writeToFile:lib_all_mark() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+ }
+-static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, NSString *mk, int bad) {
++static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, int first, NSString *mk, int bad) {
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+         sleep(90);
+         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); const uint8_t *ok = ready.bytes; int nb = bad, n = 0; CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+@@ -219,7 +221,7 @@ static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, NSString *m
+             while (nspios_lib_busy(0) > 0) usleep(50000);   // what the game needs now goes first
+             @autoreleasepool {
+                 CFAbsoluteTime a = CFAbsoluteTimeGetCurrent(); NSString *why = nil;
+-                if (!compile_one(dev, src[i], &why) && nb++ < 5) pl([NSString stringWithFormat:@"[RED] NSPiOS: background shader %@: %@", src[i].name, why]);
++                if (!compile_one(dev, src[i], i < (NSUInteger)first, &why) && nb++ < 5) pl([NSString stringWithFormat:@"[RED] NSPiOS: background shader %@: %@", src[i].name, why]);
+                 double el = CFAbsoluteTimeGetCurrent() - a; NSProcessInfoThermalState th = NSProcessInfo.processInfo.thermalState;
+                 if (++n % 1000 == 0) pl([NSString stringWithFormat:@"NSPiOS: background shaders: %d done after %.0f s", n, CFAbsoluteTimeGetCurrent() - t0]);
+                 if (el > 0.005) usleep((useconds_t)(MIN(el, 1.0) * 1e6 * (th >= NSProcessInfoThermalStateFair ? 3 : 1)));   // an answer from the cache needs no rest
+@@ -232,6 +234,22 @@ static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, NSString *m
+         lib_all_note(src);
+     });
+ }
++// Everything is prepared; the shaders the game took up since then may still be an older version's. Those few are shortened while it runs, for the next start
++static void used_later(NSArray<DmSrc *> *src, NSString *mk) {
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        NSSet<NSString *> *used = used_keys(); NSString *f = [mk stringByAppendingString:@".used"], *c = [NSString stringWithFormat:@"%d", (int)used.count];
++        if (!used.count || [c isEqual:[NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil]]) return;
++        id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); int n = 0;
++        for (DmSrc *s in src) if (s.name.length > 16 && [used containsObject:[s.name substringToIndex:16]]) @autoreleasepool {
++            while (nspios_lib_busy(0) > 0) usleep(50000);
++            while (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) sleep(20);
++            CFAbsoluteTime a = CFAbsoluteTimeGetCurrent(); NSString *why = nil; (void)compile_one(dev, s, 1, &why);
++            double el = CFAbsoluteTimeGetCurrent() - a; if (el > 0.02) { n++; usleep((useconds_t)(MIN(el, 1.0) * 1e6)); } else usleep(2000);
++        }
++        [c writeToFile:f atomically:YES encoding:NSUTF8StringEncoding error:nil];
++        if (n) pl([NSString stringWithFormat:@"NSPiOS: %d shaders the game took up lately were shortened for the next start", n]);
++    });
++}
+ static NSString *marker(NSArray<DmSrc *> *src) {
+     // The key has to name this package's shaders, not just the source tree: the chain version (b-<V>) follows the source tree and
+     // is the same for every game, so a marker keyed by it alone says "done" for a different game's package, or for a repack whose
+@@ -256,9 +274,10 @@ static NSString *marker(NSArray<DmSrc *> *src) {
+     if (n) tag = [tag stringByAppendingFormat:@"-%llux%llu", n, bytes];
+     NSString *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+     long v = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion * 100 + NSProcessInfo.processInfo.operatingSystemVersion.minorVersion;
+-    // NSPiOS: _o3: into our own store too. The older marker only says that each was compiled once, and the system's cache had dropped what came after its 1024 MB
++    // NSPiOS: _o4: the shortened sources (nspios_msl_opt.h). _o3: into our own store too. The older marker only says that each was compiled once, and the system's cache had dropped what came after its 1024 MB
+     int own = [src.firstObject.name hasSuffix:@".metallib"];
+-    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_%@.done", tag, v, own ? @"o3" : @"o2"]];
++    const char *mo = getenv("DM_MSL_OPT"); int as_is = mo && !strcmp(mo, "0");   // sources compiled as they are: other libraries, so a page of its own
++    return [c stringByAppendingPathComponent:[NSString stringWithFormat:@"dm_shader_prep_%@_%ld_%@.done", tag, v, own ? as_is ? @"o4s" : @"o4" : @"o2"]];
+ }
+ // 要不要做：返回 1 = 已接手（显示进度页，做完调 done）；0 = 不用做（没源码着色器、上次已做完、或用户在设置里选了边玩边编）
+ // Whether it needs to run: 1 = taken over (the page shows, done is called when it ends); 0 = nothing to do (no source shaders, done
+@@ -371,7 +390,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+         g_imgpath ? [@"/" stringByAppendingFormat:@"%@（%llu 条目）", g_imgpath.lastPathComponent, g_img ? g_img->n : 0] : @"（目录形态）", (int)src.count]);
+     if (!src.count) { pl(@"着色器准备：这个包里没有以源码形式放的着色器，跳过（库已是编好的库，或路径不对）"); return 0; }
+     NSString *mk = marker(src);
+-    if ([NSFileManager.defaultManager fileExistsAtPath:mk]) { pl([NSString stringWithFormat:@"着色器准备：上次已经编完，跳过（%@）", mk.lastPathComponent]); return 0; }
++    if ([NSFileManager.defaultManager fileExistsAtPath:mk]) { used_later(src, mk); pl([NSString stringWithFormat:@"着色器准备：上次已经编完，跳过（%@）", mk.lastPathComponent]); return 0; }
+     // NSPiOS: the shaders this game has drawn with go first, all others after them. The first time the page waits for all of them, however long it takes (the button starts the game at any
+     // time, the next start goes on). Once that has happened, everything answers from the system's cache in seconds; should the cache be lost, nobody waits longer than the cap below
+     NSSet<NSString *> *used = used_keys(); int first = 0, full = [NSFileManager.defaultManager fileExistsAtPath:full_mark()];
+@@ -459,7 +478,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+             dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+                 if (atomic_load(&stop)) { dispatch_semaphore_signal(sem); return; }
+                 NSString *err = nil;
+-                if (!compile_one(dev, s, &err) && atomic_fetch_add(&bad, 1) < 5) pl([NSString stringWithFormat:@"【红】着色器准备：%@ 编不过：%@", s.name, err]);
++                if (!compile_one(dev, s, i < first, &err) && atomic_fetch_add(&bad, 1) < 5) pl([NSString stringWithFormat:@"【红】着色器准备：%@ 编不过：%@", s.name, err]);
+                 ok[i] = 1;   // tried: a failure counts in bad
+                 if (i < first) atomic_fetch_sub(&need, 1);
+                 int n = atomic_fetch_add(&fin, 1) + 1; if (n % 500 == 0) pl([NSString stringWithFormat:@"着色器准备：%d / %d，已用 %.0f 秒，温控档位 %ld", n, total, CFAbsoluteTimeGetCurrent() - t0, (long)NSProcessInfo.processInfo.thermalState]);
+@@ -482,7 +501,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+         // NSPiOS: shaders are missing: a scene that brings many of them stopped the picture for up to 11 s (Mimic, 106 libraries in one frame). Until all are prepared, objects of the scene
+         // are left out for the moment their shader takes instead (nvn_mtl.m pso_async_on). A value from env.txt stays
+         if (cancelled && done_n < total) { setenv("DM_PSO_ASYNC", "1", 0); pl([NSString stringWithFormat:@"NSPiOS: %d shaders are not prepared yet: the game does not wait for them while it runs (DM_PSO_ASYNC=%s)", total - done_n, getenv("DM_PSO_ASYNC")]); }
+-        if (cancelled) rest_in_background(src, ready, mk, nb);
++        if (cancelled) rest_in_background(src, ready, first, mk, nb);
+         else { if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil]; lib_all_note(src); }
+         dispatch_async(dispatch_get_main_queue(), ^{ [tm invalidate]; [v removeFromSuperview]; UIApplication.sharedApplication.idleTimerDisabled = NO; done(); });
+     });
+diff --git a/dm/ios/Sources/nspios_lib_store.m b/dm/ios/Sources/nspios_lib_store.m
+index 2f9b487..051575b 100644
+--- a/dm/ios/Sources/nspios_lib_store.m
++++ b/dm/ios/Sources/nspios_lib_store.m
+@@ -21,11 +21,13 @@
+ #include <sys/mount.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#include "nspios_msl_opt.h"
+ 
+ enum { WIN_SHIFT = 26, NWIN = 256 };   // the data file grows in windows of 64 MB, each mapped as a whole; a library never crosses a window's end
+ #define WIN ((uint64_t)1 << WIN_SHIFT)
+ typedef struct { uint8_t key[32]; uint64_t off, size, sum, magic; } rec_t;   // one record of lib.idx, 64 bytes
+ #define REC_MAGIC 0x31534c4e50534eull
++#define REC_USED (REC_MAGIC + 1)   // in memory only: handed to Metal in this run
+ _Static_assert(sizeof(rec_t) == 64, "the index file's record");
+ 
+ static os_unfair_lock g_lk = OS_UNFAIR_LOCK_INIT;
+@@ -98,6 +100,7 @@ static void key_of(NSString *src, MTLCompileOptions *o, uint8_t key[32]) {
+ static dispatch_data_t slice(const rec_t *r) {   // the stored library's bytes; NULL when they cannot be read or are not what was written
+     uint32_t w = (uint32_t)(r->off >> WIN_SHIFT); size_t in = (size_t)(r->off & (WIN - 1)); if (w >= NWIN) return nil;
+     os_unfair_lock_lock(&g_lk);
++    { uint32_t i = g_tab[slot_of(r->key)]; if (i && g_rec[i - 1].off == r->off) g_rec[i - 1].magic = REC_USED; }   // a library reads its bytes from now on: forget() leaves them alone
+     if (!g_win[w] && ((uint64_t)w + 1) << WIN_SHIFT <= g_len) {
+         void *p = mmap(NULL, (size_t)WIN, PROT_READ, MAP_SHARED, g_fd, (off_t)((uint64_t)w << WIN_SHIFT));
+         if (p != MAP_FAILED) { g_wd[w] = dispatch_data_create(p, (size_t)WIN, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{}); g_win[w] = p; }   // stays mapped
+@@ -156,8 +159,39 @@ static int find(const uint8_t key[32], rec_t *r) {
+     os_unfair_lock_unlock(&g_lk);
+     return i ? 1 : ok ? 0 : -1;   // -1: no store
+ }
+-int nspios_lib_has(NSString *src, MTLCompileOptions *o) {
+-    uint8_t key[32]; rec_t r; key_of(src, o, key); return find(key, &r) == 1;
++// What is compiled of a package's source: nspios_msl_opt.h. DM_MSL_OPT=0: the source as it is
++static int opt_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_MSL_OPT"); v = !(e && !strcmp(e, "0")); if (!v) say(@"DM_MSL_OPT=0: shader sources are compiled as they are"); } return v; }
++static NSString *opt_text(NSString *src) {   // nil: nothing to change
++    if (!src || !opt_on()) return nil;
++    const char *s = src.UTF8String; char *t = s ? nspios_msl_opt(s) : NULL;
++    if (!t) return nil;
++    NSString *r = [[NSString alloc] initWithBytesNoCopy:t length:strlen(t) encoding:NSUTF8StringEncoding freeWhenDone:YES];
++    if (!r) free(t);
++    return r;
++}
++static int has(NSString *text, MTLCompileOptions *o) { uint8_t key[32]; rec_t r; key_of(text, o, key); return find(key, &r) == 1; }
++int nspios_lib_short(NSString *src, MTLCompileOptions *o) { return has(opt_text(src) ?: src, o); }   // the library this version would build is stored
++int nspios_lib_has(NSString *src, MTLCompileOptions *o) { return nspios_lib_short(src, o) || has(src, o); }   // or an older version's, which nspios_library takes too
++// The library an older version stored for the same source is not asked for again: its storage goes back to the phone, unless this run handed it to Metal (then at a later start). The record stays, without a size (ready() leaves it out)
++static _Atomic uint64_t g_freed;
++static void forget(const uint8_t key[32]) {
++    os_unfair_lock_lock(&g_lk);
++    uint32_t i = g_tab ? g_tab[slot_of(key)] : 0; rec_t *r = i ? &g_rec[i - 1] : NULL;
++    if (r && r->magic == REC_MAGIC && r->size) {
++        off_t at = -1, p = (off_t)(i - 1) * (off_t)sizeof *r; static rec_t buf[256]; ssize_t n;   // in the index file: at its own place, or further on when records before it were left out
++        while (at < 0 && (n = pread(g_fi, buf, sizeof buf, p)) >= (ssize_t)sizeof *r)
++            for (ssize_t j = 0; j < n / (ssize_t)sizeof *r; j++, p += (off_t)sizeof *r) if (buf[j].off == r->off && !memcmp(buf[j].key, key, 32)) { at = p; break; }
++        if (at >= 0) {
++            rec_t z = *r; z.magic = 0;
++            if (pwrite(g_fi, &z, sizeof z, at) == (ssize_t)sizeof z) {
++                uint64_t a = (r->off + 16383) & ~16383ull, b = (r->off + r->size) & ~16383ull;
++                fpunchhole_t h = {.fp_offset = (off_t)a, .fp_length = (off_t)(b - a)};
++                if (b > a && !fcntl(g_fd, F_PUNCHHOLE, &h)) atomic_fetch_add(&g_freed, b - a);
++                r->key[0] = (uint8_t)~key[0]; r->magic = 0;   // no lookup finds it: a slot's chain stays whole
++            }
++        }
++    }
++    os_unfair_lock_unlock(&g_lk);
+ }
+ // How many threads compile what the running game asked for: rest_in_background (dm_shader_prep.m) makes way for them
+ int nspios_lib_busy(int d) { static _Atomic int n; return atomic_fetch_add(&n, d) + d; }
+@@ -183,7 +217,7 @@ static id<MTLLibrary> stored(id<MTLDevice> dev, const rec_t *r) {
+     if (atomic_fetch_add(&g_bad, 1) < 5) say([NSString stringWithFormat:@"a stored library is not usable (%@): compiled again", e.localizedDescription ?: @"its bytes are damaged"]);
+     return nil;
+ }
+-id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) {
++static id<MTLLibrary> library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) {
+     uint8_t key[32]; rec_t r; key_of(src, o, key); int f = find(key, &r), s = -1; id<MTLLibrary> l;
+     if (f == 1 && (l = stored(dev, &r))) return l;
+     if (f == 0) {
+@@ -196,10 +230,20 @@ id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOption
+     fly_leave(s);
+     return l;
+ }
++// fresh 0: what an older version stored for the source is as good (it draws the same, and the game does not wait); 1: the shortened one is built if it is not there (the shaders a game uses)
++id<MTLLibrary> nspios_library_ex(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, int fresh, NSError **err) {
++    NSString *t = opt_text(src); if (!t) return library(dev, src, o, err);
++    if (!fresh && !has(t, o) && has(src, o)) return library(dev, src, o, err);
++    NSError *e = nil; id<MTLLibrary> l = library(dev, t, o, &e);
++    if (l) { uint8_t k[32]; key_of(src, o, k); forget(k); return l; }
++    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) say([NSString stringWithFormat:@"[RED] a shortened shader does not compile, taken as it is: %@", e.localizedDescription]);
++    return library(dev, src, o, err);
++}
++id<MTLLibrary> nspios_library(id<MTLDevice> dev, NSString *src, MTLCompileOptions *o, NSError **err) { return nspios_library_ex(dev, src, o, 0, err); }
+ NSString *nspios_lib_report(void) {
+     os_unfair_lock_lock(&g_lk); uint32_t n = g_n; uint64_t end = g_end; int st = g_state; os_unfair_lock_unlock(&g_lk);
+-    return [NSString stringWithFormat:@"%@, %u libraries, %.0f MB; this start: %llu from the store, %llu from the system or compiled, %llu of them stored, %llu without bytes, %llu damaged",
+-            st == 1 ? @"on" : @"off", n, end / 1048576.0, atomic_load(&g_hit), atomic_load(&g_made), atomic_load(&g_kept), atomic_load(&g_nobytes), atomic_load(&g_bad)];
++    return [NSString stringWithFormat:@"%@, %u libraries, %.0f MB; this start: %llu from the store, %llu from the system or compiled, %llu of them stored, %llu without bytes, %llu damaged; %.0f MB of older ones given back",
++            st == 1 ? @"on" : @"off", n, end / 1048576.0, atomic_load(&g_hit), atomic_load(&g_made), atomic_load(&g_kept), atomic_load(&g_nobytes), atomic_load(&g_bad), atomic_load(&g_freed) / 1048576.0];
+ }
+ int nspios_lib_complete(void) {   // whether everything asked for in this start is stored
+     os_unfair_lock_lock(&g_lk); int st = g_state; os_unfair_lock_unlock(&g_lk);
+diff --git a/dm/ios/Sources/nspios_msl_opt.h b/dm/ios/Sources/nspios_msl_opt.h
+new file mode 100644
+index 0000000..9899e32
+--- /dev/null
++++ b/dm/ios/Sources/nspios_msl_opt.h
+@@ -0,0 +1,72 @@
++// NSPiOS: the text of a translated shader, made cheaper before the device compiles it. Plain C, no Metal: dm/ios/Sources/nspios_lib_store.m calls it for every shader a package carries as
++// source, so the package itself, its translation chain and the reflection stay as they are.
++//  1. The blend and rounding fix-up at the end of a pixel shader (dmsh_rewrite.py blend_zero) read two words from a buffer and carried the code of every target format for every output.
++//     The words become function constants (dm_bz_fc 217, dm_rop_fc 221; bit 31 set or undefined: read the buffer as before), which nvn_mtl.m gives each pipeline (pso_off): only the
++//     rounding its targets need is left. An Unreal style G-buffer shader's GPU code goes from 8106 to 2768 bytes (applegpu_g17p).
++//  2. The float to half conversion toward zero in it: the GPU's own conversion, taken back by one step where it went past the value, instead of doing it by bit masks.
++//  3. support_buffer's render scale is 1.0 for ever (nvn_mtl.m support_buf): the pixel position is not divided by it, texel fetches are not multiplied by it.
++// A piece of text that is not exactly as expected is left alone. The result is malloc'ed, NULL when nothing changes.
++#pragma once
++#include <ctype.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++typedef struct { char *p; size_t n, cap; int bad; } mo_buf;
++static void mo_put(mo_buf *b, const char *s, size_t n) {
++    if (b->n + n + 1 > b->cap) { size_t c = (b->cap + n + 1) * 2; char *q = (char *)realloc(b->p, c); if (!q) { b->bad = 1; return; } b->p = q; b->cap = c; }
++    memcpy(b->p + b->n, s, n); b->n += n; b->p[b->n] = 0;
++}
++static void mo_str(mo_buf *b, const char *s) { mo_put(b, s, strlen(s)); }
++static int mo_count(const char *s, const char *w) { int n = 0; size_t l = strlen(w); while ((s = strstr(s, w))) { n++; s += l; } return n; }
++static int mo_swap(char **t, const char *a, const char *b) {   // every a in *t by b → how many; -1: no memory
++    int n = mo_count(*t, a); if (!n) return 0;
++    mo_buf o = {0}; const char *s = *t, *q; size_t l = strlen(a);
++    while ((q = strstr(s, a))) { mo_put(&o, s, (size_t)(q - s)); mo_str(&o, b); s = q + l; }
++    mo_str(&o, s); if (o.bad) { free(o.p); return -1; }
++    free(*t); *t = o.p; return n;
++}
++#define MO_OFF "constant bool dm_blend_off [[function_constant(217)]];"
++#define MO_WORDS "    if (is_function_constant_defined(dm_blend_off) && dm_blend_off) return;\n    uint m = dm_s.zero, r = dm_s.round;\n"
++#define MO_WORDS2 "    uint m = is_function_constant_defined(dm_bz_fc) && !(dm_bz_fc & 0x80000000u) ? dm_bz_fc : dm_s.zero;\n" \
++                  "    uint r = is_function_constant_defined(dm_rop_fc) && !(dm_rop_fc & 0x80000000u) ? dm_rop_fc : dm_s.round;\n"
++#define MO_HALF_A "        uint4 u = as_type<uint4>(c), e = (u >> 23u) & 0xffu, sg = u & 0x80000000u;\n"
++#define MO_HALF_Z "        return as_type<float4>(select(t, u, e == 255u));"
++#define MO_HALF2 "        ushort4 h = as_type<ushort4>(half4(c)); uint4 a = as_type<uint4>(c) & 0x7fffffffu, b = as_type<uint4>(float4(as_type<half4>(h))) & 0x7fffffffu;\n" \
++                 "        h = select(h, h - ushort4(1u), b > a && a <= uint4(0x7f800000u));   // the GPU's nearest half, one step back where that is past the value\n" \
++                 "        return float4(as_type<half4>(h));\n"
++static int mo_blend(char **t) {
++    int n = 0;
++    if (mo_count(*t, MO_OFF) == 1 && mo_count(*t, MO_WORDS) == 1 && mo_count(*t, "dm_blend_off") == 3) {
++        if (mo_swap(t, MO_OFF, "constant uint dm_bz_fc [[function_constant(217)]];\nconstant uint dm_rop_fc [[function_constant(221)]];") != 1 || mo_swap(t, MO_WORDS, MO_WORDS2) != 1) return -1;
++        n = 1;
++    }
++    const char *a = strstr(*t, MO_HALF_A), *z = a ? strstr(a, MO_HALF_Z) : NULL, *e = z ? strchr(z, '\n') : NULL;
++    if (e && e - a < 1200 && !strstr(e, MO_HALF_A)) {
++        mo_buf o = {0}; mo_put(&o, *t, (size_t)(a - *t)); mo_str(&o, MO_HALF2); mo_str(&o, e + 1);
++        if (o.bad) { free(o.p); return -1; }
++        free(*t); *t = o.p; n = 1;
++    }
++    return n;
++}
++static int mo_scale(char **t) {
++    if (!strstr(*t, "    float4 _m2;\n    float4 _m3;\n    int _m4;\n    float") || !strstr(*t, " _m5[73];\n")) return 0;   // SupportBuffer's layout
++    int n = mo_swap(t, "(*spvDescriptorSet0.support_buffer)._m5[0].x", "1.0"), k = 0;
++    if (n < 0) return -1;
++    char *s = *t;
++    while ((s = strstr(s, " = support_buffer._m5[_"))) {   // the texel fetch scale function: float _1 = support_buffer._m5[_2].x;
++        char *v = s + 3, *e = v + strlen("support_buffer._m5[_"); while (isdigit((unsigned char)*e)) e++;
++        if (strncmp(e, "].x;", 4)) { s = e; continue; }
++        memcpy(v, "1.0;", 4); memmove(v + 4, e + 4, strlen(e + 4) + 1); s = v; k = 1;
++    }
++    return n || k;
++}
++static char *nspios_msl_opt(const char *src) {
++    if (!strstr(src, "using namespace metal;")) return NULL;
++    size_t n = strlen(src); char *t = (char *)malloc(n + 1); if (!t) return NULL;
++    memcpy(t, src, n + 1);
++    int (*const step[])(char **) = {mo_blend, mo_scale}; int did = 0;
++    for (int i = 0; i < 2; i++) { int r = step[i](&t); if (r < 0) { free(t); return NULL; } did |= r; }
++    if (!did) { free(t); return NULL; }
++    return t;
++}

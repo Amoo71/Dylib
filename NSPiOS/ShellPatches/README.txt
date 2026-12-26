@@ -91,3 +91,15 @@ They only apply to the shell we build ourselves, that is, to games without a pro
   - Sound: played buffers go back to the game sooner, and the thread that reports them runs at the game's priority.
   - Phone: no file locks while suspended (the system ends an app that holds one); a swipe that starts beside the picture
     counts once it crosses the edge.
+
+0013-shorter-shaders.patch
+  The text of a shader is shortened on the device just before it is compiled (dm/ios/Sources/nspios_msl_opt.h); packages and the
+  translation chain stay as they are, and compiled libraries of a package (games with a profile) are not touched.
+  - The rounding at the end of a pixel shader carried the code of every target format for every output and chose by two words
+    from a buffer. Now each pipeline gets its two words as function constants, so only the code it needs is left. GPU code of
+    Unreal style test shaders (applegpu_g17p): G-buffer 8106 -> 2768 bytes, masked 5356 -> 1716, tone mapping 2510 -> 1282.
+  - Rounding to a 16-bit float uses the GPU's conversion (same result for all 2^32 floats); the render scale, always 1, is a
+    constant.
+  - Shaders the game has drawn with are compiled again once, on the page before the game; their older libraries are given
+    back to the storage. For all others the library that is already stored is used as it is.
+  DM_MSL_OPT=0: as before. The switch "Older shaders" in the game's settings.

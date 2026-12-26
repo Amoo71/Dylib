@@ -947,6 +947,8 @@ struct GameSettingsSheet: View {
                 toggle("DM_SHADER_PREP_MAX_S", L("Wait for all shaders at start", "Beim Start auf alle Shader warten"), icon: "hourglass", on: "86400")
                 toggle("DM_PSO_ASYNC", L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind")
                 toggle("DM_NVN_STORE_HOT", L("Copy every picture back", "Jedes Bild zurückkopieren"), icon: "doc.on.doc")
+                // ShellPatches/0013: shaders are compiled as the package holds them, without the shortening
+                toggle("DM_MSL_OPT", L("Older shaders", "Ältere Shader"), icon: "clock.arrow.circlepath", on: "0")
             }
             toggle("DM_PRESENT_DRAIN", L("More direct controls", "Direktere Steuerung"), icon: "bolt.fill")
         } header: {
@@ -958,7 +960,9 @@ struct GameSettingsSheet: View {
                     + L("Don't wait for new shaders: fewer stutters, an object can appear a moment later. Needs the current game shell (hold the game › Update game shell).\n",
                       "Nicht auf neue Shader warten: weniger Ruckler, ein Objekt kann einen Moment später erscheinen. Braucht die aktuelle Spiel-Shell (Spiel halten › Spiel-Shell aktualisieren).\n")
                     + L("Copy every picture back: slower. Only for a game where something is missing or old pictures appear since the last game shell.\n",
-                        "Jedes Bild zurückkopieren: langsamer. Nur für ein Spiel, in dem seit der letzten Spiel-Shell etwas fehlt oder alte Bilder auftauchen.\n") : "")
+                        "Jedes Bild zurückkopieren: langsamer. Nur für ein Spiel, in dem seit der letzten Spiel-Shell etwas fehlt oder alte Bilder auftauchen.\n")
+                    + L("Older shaders: slower. Only if colours or objects look wrong since the last game shell. The shaders used so far are prepared again once.\n",
+                        "Ältere Shader: langsamer. Nur wenn seit der letzten Spiel-Shell Farben oder Objekte falsch aussehen. Die bisher benutzten Shader werden einmal neu vorbereitet.\n") : "")
                  + L("More direct controls: clears the picture that stays queued after a stutter – up to 33 ms less delay at 30 fps.",
                      "Direktere Steuerung: räumt das Bild weg, das nach einem Ruckler in der Warteschlange stehen bleibt – bis zu 33 ms weniger Verzögerung bei 30 fps."))
         }
