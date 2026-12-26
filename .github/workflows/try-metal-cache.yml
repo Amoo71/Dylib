@@ -2,26 +2,36 @@ name: Try Metal cache
 on:
   push:
     branches: ["**"]
-    paths: [".github/workflows/try-metal-cache.yml", ".github/try/cache_probe.m"]
+    paths: [".github/workflows/try-metal-cache.yml", ".github/try/**"]
 permissions:
   contents: read
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        args: ["", "1600 200000"]
+  store:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Probe
+      - name: What a library offers
         run: |
           clang -fobjc-arc -O1 -framework Metal -framework Foundation .github/try/cache_probe.m -o "$RUNNER_TEMP/cache_probe"
-          "$RUNNER_TEMP/cache_probe" ${{ matrix.args }}
-      - name: How the paths are read
-        if: matrix.args == ''
+          "$RUNNER_TEMP/cache_probe"
+      - name: Store
         run: |
-          dyld_info -disassemble /System/Library/Frameworks/Metal.framework/Metal > "$RUNNER_TEMP/dis.txt" 2>/dev/null || true; wc -l "$RUNNER_TEMP/dis.txt"
-          for f in _MTLSetShaderCachePath _setShaderCachePath _getShaderCachePath _MTLGetShaderCachePath; do echo "--- $f"; grep -A40 "^$f:" "$RUNNER_TEMP/dis.txt" | head -42; done
-          grep -n -i "cache.*:$" "$RUNNER_TEMP/dis.txt" | head -150
+          clang -fobjc-arc -O2 -Wall -framework Metal -framework Foundation .github/try/nspios_lib_store.m .github/try/t_lib_store.m -o "$RUNNER_TEMP/t"
+          D="$HOME/Library/Application Support/nspios-metal"; rm -rf "${D:?}"; T="$RUNNER_TEMP/t"
+          "$T" 1; ls -ls "$D"; "$T" 2
+          python3 - "$D" <<'PY'
+          import sys,struct
+          d=sys.argv[1]; r=open(d+'/lib.idx','rb').read()[:64]; off,size=struct.unpack('<QQ',r[32:48])
+          f=open(d+'/lib.data','r+b'); f.seek(off+size//2); f.write(b'\x55'*16)
+          PY
+          "$T" damaged; "$T" 2
+          python3 - "$D" <<'PY'
+          import sys
+          p=sys.argv[1]+'/lib.idx'; b=open(p,'rb').read(); n=len(b)//64
+          # drop every record of the last key, and leave half a record behind
+          k=b[-64:-32]; b=b''.join(b[i*64:i*64+64] for i in range(n) if b[i*64:i*64+32]!=k); open(p,'wb').write(b+k)
+          PY
+          "$T" cut; "$T" 2
+          C="$(getconf DARWIN_USER_CACHE_DIR)com.apple.metal"; find "$C" -name 'lib*' -exec ls -l {} +
+          find "$C" -name 'libraries.*' -delete; "$T" 2; rm -rf "${D:?}"; "$T" 1; find "$C" -type f -exec ls -l {} +
