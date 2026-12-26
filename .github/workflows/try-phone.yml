@@ -27,7 +27,7 @@ jobs:
         run: |
           set +e; cd .github/phone; U="$RUNNER_TEMP/w/up/dm/ios/Sources/nspios_lib_store.m"; D="$HOME/Library/Application Support/nspios-metal"; rm -rf "${D:?}"
           clang -fobjc-arc -O1 -g -fsanitize=address,undefined -Wall -framework Metal -framework Foundation "$U" t_short.m -o "$RUNNER_TEMP/t" || exit 1
-          DM_MSL_OPT=0 "$RUNNER_TEMP/t" old *.metal; for s in play prep after; do "$RUNNER_TEMP/t" $s *.metal; done; DM_MSL_OPT=0 "$RUNNER_TEMP/t" off *.metal; "$RUNNER_TEMP/t" side *.metal; "$RUNNER_TEMP/t" side *.metal; true
+          DM_MSL_OPT=0 "$RUNNER_TEMP/t" old *.metal; for s in play prep after; do "$RUNNER_TEMP/t" $s *.metal; done; DM_MSL_OPT=0 "$RUNNER_TEMP/t" off *.metal; true
       - name: Host tests
         if: always()
         run: |

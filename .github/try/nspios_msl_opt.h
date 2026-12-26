@@ -5,10 +5,7 @@
 //     rounding its targets need is left. An Unreal style G-buffer shader's GPU code goes from 8106 to 2768 bytes (applegpu_g17p).
 //  2. The float to half conversion toward zero in it: the GPU's own conversion, taken back by one step where it went past the value, instead of doing it by bit masks.
 //  3. support_buffer's render scale is 1.0 for ever (nvn_mtl.m support_buf): the pixel position is not divided by it, texel fetches are not multiplied by it.
-//  4. A texture coordinate made of inputs, uniforms and constants by sums and products alone needs no "is it NaN" test.
-//  5. The entry points few draws take (<entry>_a: alpha test, <entry>_l: logic operation, main0_u: other output types) hold the whole body once more each, and main0_f, which nothing
-//     loads from this library, too. Part 0 of a source is without them, part 1 holds only them: nvn_mtl.m compiles it when a draw needs one (side_lib).
-// A piece of text that is not exactly as expected is left alone. The result is malloc'ed, NULL when nothing changes (part 1: when the source has no such entry point).
+// A piece of text that is not exactly as expected is left alone. The result is malloc'ed, NULL when nothing changes.
 #pragma once
 #include <ctype.h>
 #include <stdint.h>
@@ -64,95 +61,12 @@ static int mo_scale(char **t) {
     }
     return n || k;
 }
-// ---- 4: which values cannot be NaN when the inputs are numbers: floats declared once by a sum, product or clamp of such values
-#define MO_IDS 65536
-static int mo_id(const char **s) {   // _123 → 123, past it; -1: something else
-    const char *p = *s; int v = 0; if (*p != '_' || !isdigit((unsigned char)p[1])) return -1;
-    for (p++; isdigit((unsigned char)*p); p++) { v = v * 10 + (*p - '0'); if (v >= MO_IDS) return -1; }
-    if (isalnum((unsigned char)*p) || *p == '_') return -1;
-    *s = p; return v;
-}
-static int mo_word(const char **s, const char *w) { size_t l = strlen(w); if (strncmp(*s, w, l)) return 0; *s += l; return 1; }
-static int mo_comp(const char **s) { if (**s != '.' || !strchr("xyzw", (*s)[1]) || !(*s)[1] || isalnum((unsigned char)(*s)[2])) return 0; *s += 2; return 1; }
-static int mo_plain(const char *s, const char *e, const uint8_t *ok) {   // whether the expression s..e is made of allowed pieces only
-    static const char *const fn[] = {"fma(", "precise::clamp(", "precise::min(", "precise::max(", "floor(", "abs(", "float2(", "float3(", "float4("};
-    while (s < e) {
-        if (*s == '/') { do s++; while (*s == ' '); int i = mo_id(&s); if (i < 0 || ok[i] != 3) return 0; continue; }   // by a constant that is not 0
-        if (*s == '_') { int i = mo_id(&s); if (i < 0 || !(ok[i] & 1)) return 0; if (*s == '.' && !mo_comp(&s)) return 0; continue; }
-        if (isdigit((unsigned char)*s)) { while (s < e && (isalnum((unsigned char)*s) || *s == '.' || ((*s == '-' || *s == '+') && s[-1] == 'e'))) { if (isalpha((unsigned char)*s) && *s != 'e' && *s != 'f') return 0; s++; } continue; }
-        if (mo_word(&s, "in.m_")) { while (isdigit((unsigned char)*s)) s++; if (!mo_comp(&s)) return 0; continue; }
-        if (mo_word(&s, "gl_FragCoord")) { if (!mo_comp(&s)) return 0; continue; }
-        if (mo_word(&s, "(*spvDescriptorSet0.")) {
-            while (isalnum((unsigned char)*s) || *s == '_') s++;
-            if (!mo_word(&s, ")._m0[") || !isdigit((unsigned char)*s)) return 0;
-            while (isdigit((unsigned char)*s)) s++;
-            if (*s++ != ']' || !mo_comp(&s)) return 0;
-            continue;
-        }
-        if (strchr("+-*(), ", *s)) { s++; continue; }
-        size_t i; for (i = 0; i < sizeof fn / sizeof *fn; i++) if (mo_word(&s, fn[i])) break;
-        if (i == sizeof fn / sizeof *fn) return 0;
-    }
-    return 1;
-}
-static int mo_nan(char **t) {
-    if (!strstr(*t, "isnan(_")) return 0;
-    uint8_t *ok = (uint8_t *)calloc(1, MO_IDS); if (!ok) return -1;
-    for (int pass = 0; pass < 2; pass++) for (const char *l = *t, *e; *l; l = *e ? e + 1 : e) {   // ok: 1 yes, 2 never, 3 yes and a constant above 0
-        e = strchr(l, '\n'); if (!e) e = l + strlen(l);
-        const char *s = l; while (*s == ' ') s++;
-        if (!pass) { int i = mo_id(&s); if (i >= 0 && (s[0] == '.' || s[0] == '[' || (s[0] == ' ' && s[2] != '='))) ok[i] = 2; continue; }
-        if (!mo_word(&s, "float")) continue;
-        if (*s == '2' || *s == '3' || *s == '4') s++;
-        if (*s++ != ' ') continue;
-        int i = mo_id(&s); if (i < 0 || !mo_word(&s, " = ") || e == s || e[-1] != ';') continue;
-        if (ok[i]) { ok[i] = 2; continue; }   // declared twice (another function): neither counts
-        char *le; ok[i] = isdigit((unsigned char)*s) && strtod(s, &le) > 0 && le == e - 1 ? 3 : mo_plain(s, e - 1, ok) ? 1 : 2;
-    }
-    mo_buf o = {0}; const char *s = *t, *q; int n = 0;
-    while ((q = strstr(s, "select(_"))) {   // select(_1, float2(0.0), isnan(_1))
-        const char *p = q + 7, *v = p; int i = mo_id(&p), k; size_t vl = (size_t)(p - v);
-        mo_put(&o, s, (size_t)(q - s)); s = q + 7;
-        if (i >= 0 && (ok[i] & 1) && mo_word(&p, ", float") && (mo_word(&p, "(0.0), isnan(") || (p++, mo_word(&p, "(0.0), isnan("))) && (k = mo_id(&p)) == i && mo_word(&p, "))")) { mo_put(&o, v, vl); s = p; n = 1; }
-        else mo_put(&o, q, 7);
-    }
-    free(ok);
-    if (n) mo_str(&o, s);
-    if (o.bad) { free(o.p); return -1; }
-    if (n) { free(*t); *t = o.p; } else free(o.p);
-    return n;
-}
-// ---- 5: fragment entry points, each "[attributes ]fragment <type> <name>(...)\n{ ... \n}\n"
-static int mo_kind(const char *name, size_t n) {   // 0 the shader's own, 1 rarely taken, 2 never taken from here
-    if (n == 7 && !strncmp(name, "main0_f", 7)) return 2;
-    if (n == 7 && !strncmp(name, "main0_u", 7)) return 1;
-    return n > 6 && !strncmp(name, "main0", 5) && name[n - 2] == '_' && (name[n - 1] == 'a' || name[n - 1] == 'l');
-}
-static int mo_parts(char **t, int part) {   // part 0: without kinds 1 and 2; part 1: without 0 and 2 → whether the result differs (part 1: 0 = the source has none of kind 1)
-    mo_buf o = {0}; const char *from = *t; int cut = 0, side = 0, own = 0;
-    for (const char *l = *t, *nl; *l; l = nl) {
-        nl = strchr(l, '\n'); nl = nl ? nl + 1 : l + strlen(l);
-        const char *s = l; if (*s == '[') { const char *a = strstr(s, "]] "); if (!a || a > nl) continue; s = a + 3; }
-        if (!mo_word(&s, "fragment ")) continue;
-        while (s < nl && *s != ' ') s++;
-        const char *name = ++s; while (isalnum((unsigned char)*s) || *s == '_') s++;
-        const char *e = *s == '(' ? strstr(s, "\n}\n") : NULL, *next = strstr(s, "\nfragment "); if (!e || nl[0] != '{' || (next && next < e)) { free(o.p); return 0; }   // not a shape known here
-        e += 3; int k = mo_kind(name, (size_t)(s - name)); side += k == 1; own += k == 0;
-        if (k == 2 || k != part) { mo_put(&o, from, (size_t)(l - from)); from = e; cut++; }
-        nl = e;
-    }
-    if (!cut || !own || (part && !side)) { free(o.p); return 0; }
-    mo_str(&o, from); if (o.bad) { free(o.p); return -1; }
-    free(*t); *t = o.p; return 1;
-}
-static char *nspios_msl_opt(const char *src, int part) {
+static char *nspios_msl_opt(const char *src) {
     if (!strstr(src, "using namespace metal;")) return NULL;
     size_t n = strlen(src); char *t = (char *)malloc(n + 1); if (!t) return NULL;
     memcpy(t, src, n + 1);
-    int r = mo_parts(&t, part), did = r;
-    if (r < 0 || (part && !r)) { free(t); return NULL; }
-    int (*const step[])(char **) = {mo_blend, mo_scale, mo_nan};
-    for (int i = 0; i < 3; i++) { r = step[i](&t); if (r < 0) { free(t); return NULL; } did |= r; }
+    int (*const step[])(char **) = {mo_blend, mo_scale}; int did = 0;
+    for (int i = 0; i < 2; i++) { int r = step[i](&t); if (r < 0) { free(t); return NULL; } did |= r; }
     if (!did) { free(t); return NULL; }
     return t;
 }

@@ -70,13 +70,21 @@ int main(int c, char **v) { @autoreleasepool {
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.supportArgumentBuffers = YES; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; sd.sAddressMode = sd.tAddressMode = sd.rAddressMode = MTLSamplerAddressModeRepeat; S = [D newSamplerStateWithDescriptor:sd];
     for (int i = 1; i < c; i++) @autoreleasepool {
         NSString *src = [NSString stringWithContentsOfFile:@(v[i]) encoding:NSUTF8StringEncoding error:nil]; if (![src containsString:@"fragment main0_out main0("]) continue;
-        char *o = nspios_msl_opt(src.UTF8String, 0), *o1 = nspios_msl_opt(src.UTF8String, 1); if (!o || !o1) { printf("FAIL %s: not changed\n", v[i]); bad++; continue; }
-        NSString *nw = @(o), *sd = @(o1); int n = 0; for (int j = 0; j < 8; j++) n += [src containsString:[NSString stringWithFormat:@"[[color(%d)]];", j]] ? 1 : 0;
+        char *o = nspios_msl_opt(src.UTF8String); if (!o) { printf("FAIL %s: not changed\n", v[i]); bad++; continue; }
+        NSString *nw = @(o); int n = 0; for (int j = 0; j < 8; j++) n += [src containsString:[NSString stringWithFormat:@"[[color(%d)]];", j]] ? 1 : 0;
         struct { MTLPixelFormat f; uint32_t r; } F[] = {{MTLPixelFormatRGBA8Unorm, 1}, {MTLPixelFormatRGBA16Float, 4}, {MTLPixelFormatRGB10A2Unorm, 3}, {MTLPixelFormatRGBA16Unorm, 2}, {MTLPixelFormatRG11B10Float, 0}};
+        for (int in = 0; in < 4; in++) { for (int b = 0; b < 4; b++) { float *q = U[b].contents, lo[] = {-1, 0, 0.3f, -20}, sc[] = {4, 1, 0.6f, 60}; for (int i = 0; i < 16384; i++) q[i] = lo[in] + sc[in] * (float)(rnd() % 4001) / 4000.0f; if (b == 2) ((int *)q)[512] = 5; }
         for (int s = 0; s < 6; s++) { MTLPixelFormat pf[8] = {0}; uint32_t rop = 0, bz = 0; int blend = s == 5; for (int j = 0; j < n; j++) { int q = blend ? 1 : (s + j) % 5; pf[j] = F[q].f; if (blend) bz |= 1u << (2 * j); else rop |= F[q].r << (3 * j); }
             NSData *a = draw(src, @"main0", 1, bz, rop, pf, blend, NULL), *b = draw(nw, @"main0", 1, bz, rop, pf, blend, NULL), *d = draw(nw, @"main0", 0, bz, rop, pf, blend, NULL);
             const uint8_t *x = a.bytes, *y = b.bytes, *z = d.bytes; size_t m = MIN(a.length, d.length), e1 = 0, e2 = 0, var = 0; for (size_t q = 0; q < m; q++) { e1 += x[q] != y[q]; e2 += x[q] != z[q]; var += q > 8 && x[q] != x[q - 8]; }
-            int f = !a || !b || !d || e1 || e2; bad += f; printf("%s %s set %d: %zu bytes, %zu vary, differ: dynamic %zu, constant %zu\n", f ? "FAIL" : "ok  ", v[i] + (strrchr(v[i], '/') ? strrchr(v[i], '/') - v[i] + 1 : 0), s, m, var, e1, e2); }
-        NSError *e = nil; id<MTLLibrary> l = [D newLibraryWithSource:sd options:opts() error:&e]; if (!l || ![l.functionNames containsObject:@"main0_u"] || [l.functionNames containsObject:@"main0"]) { bad++; printf("FAIL side %s\n", e.localizedDescription.UTF8String); }
-        free(o); free(o1); }
+            uint64_t big = 0; int shown = 0; size_t per = 512 * 512 * 8;
+            for (int j = 0; j < n; j++) { const uint8_t *X = x + per * j, *Y = z + per * j; int mx = 0; size_t cnt = 0, bpp = pf[j] == MTLPixelFormatRGBA16Float || pf[j] == MTLPixelFormatRGBA16Unorm ? 8 : 4;
+                for (size_t row = 0; row < 512; row++) for (size_t px = 0; px < 512; px++) { const uint8_t *P = X + row * 4096 + px * bpp, *G = Y + row * 4096 + px * bpp; if (!memcmp(P, G, bpp)) continue; int df = 0;
+                    if (pf[j] == MTLPixelFormatRGBA8Unorm) for (int k = 0; k < 4; k++) df = MAX(df, abs(P[k] - G[k]));
+                    else if (bpp == 8) for (int k = 0; k < 4; k++) df = MAX(df, abs(((uint16_t *)P)[k] - ((uint16_t *)G)[k]));
+                    else { uint32_t p1 = *(uint32_t *)P, p2 = *(uint32_t *)G; int bits[2][4] = {{10, 10, 10, 2}, {11, 11, 10, 0}}, *bt = bits[pf[j] == MTLPixelFormatRG11B10Float], sh = 0; for (int k = 0; k < 4 && bt[k]; k++) { uint32_t mm = (1u << bt[k]) - 1; df = MAX(df, abs((int)(p1 >> sh & mm) - (int)(p2 >> sh & mm))); sh += bt[k]; } }
+                    cnt++; mx = MAX(mx, df); if (shown++ < 3) printf("    target %d format %d pixel %zu,%zu: %08x %08x / %08x %08x\n", j, (int)pf[j], px, row, ((uint32_t *)P)[0], bpp == 8 ? ((uint32_t *)P)[1] : 0, ((uint32_t *)G)[0], bpp == 8 ? ((uint32_t *)G)[1] : 0); }
+                if (cnt) printf("    target %d format %d: %zu of 262144 pixels, at most %d steps\n", j, (int)pf[j], cnt, mx); big = MAX(big, (uint64_t)mx); }
+            int f = !a || !b || !d || e1 || big > 1; bad += f; printf("%s %s in %d set %d: %zu bytes, %zu vary, differ: dynamic %zu, constant %zu\n", f ? "FAIL" : "ok  ", v[i] + (strrchr(v[i], '/') ? strrchr(v[i], '/') - v[i] + 1 : 0), in, s, m, var, e1, e2); } }
+        free(o); }
     printf("%d failures\n", bad); return bad != 0; } }

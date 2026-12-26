@@ -89,7 +89,7 @@ if __name__ == '__main__':
             for k, f in STEPS[1:]:
                 u = f(n, t); jobs[n, k] = ex.submit(size, n, u) if u != t else None; t = u
 
-            o = subprocess.run([sys.argv[2], str(src / (n.replace('16', '') + '.metal')), '0'], capture_output=True, text=True).stdout
+            o = subprocess.run([sys.argv[2], str(src / (n.replace('16', '') + '.metal'))], capture_output=True, text=True).stdout
             if o:
                 z, r = WORDS.get(n, (0, 0)); o = host(o); o = o.replace('constant uint dm_bz_fc [[function_constant(217)]];', f'constant uint dm_bz_fc = {z}u;').replace('constant uint dm_rop_fc [[function_constant(221)]];', f'constant uint dm_rop_fc = {r}u;')
                 for x in ('dm_bz_fc', 'dm_rop_fc'): o = o.replace(f'is_function_constant_defined({x})', 'true')
