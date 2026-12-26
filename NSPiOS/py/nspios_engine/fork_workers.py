@@ -205,16 +205,18 @@ class Pool:
             try: one[name] = _dump(value, g, store)
             except Exception as e: raise RuntimeError('the workers would miss %s (%s)' % (name, str(e)[:200])) from None
         boot = {'path': sys.path, 'argv': sys.argv, 'file': g['__file__'], 'nometal': bool(self.side), 'v2': store.v2, 'resets': store.resets, 'needs': need, 'try': one}
-        w = self._interpreter()
+        # One after another, before any of them runs: two interpreters made at the same moment can fail in Python's own start-up
+        for _ in range(count): self._create()
+        w = self._load(self.workers[0])
         bad = self._call(w, '_boot', self._boot_data(w, boot))   # whether each arrives, by name
         if bad: raise RuntimeError('the workers would miss ' + ', '.join(bad) if isinstance(bad, list) else str(bad)[-1500:])
         boot.update({'try': None, 'vars': _dump({n: g[n] for n in one} | {'STORE': store}, g, store)})   # in one piece: what two variables share stays shared
-        def ready(first):
-            v = first or self._interpreter()
+        def ready(v):
+            if v is not w: self._load(v)
             err = self._call(v, '_boot', self._boot_data(v, boot))
             if err: raise RuntimeError(str(err)[-1500:])
             self.idle.put(v)
-        with cf.ThreadPoolExecutor(count) as ex: list(ex.map(ready, [w] + [None] * (count - 1)))
+        with cf.ThreadPoolExecutor(count) as ex: list(ex.map(ready, self.workers))
 
     def _boot_data(self, w, boot): return pickle.dumps({**boot, 'fd': w['fd']}, 5)
 
@@ -229,7 +231,7 @@ class Pool:
             finally: self.Q.destroy(q)
         raise RuntimeError('queues between interpreters are different here')
 
-    def _interpreter(self):
+    def _create(self):
         here, there = socket.socketpair()
         for s in (here, there):
             for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
@@ -237,10 +239,12 @@ class Pool:
                 except OSError: pass
         w = {'here': here, 'there': there, 'fd': there.fileno(), 'id': self.I.create('isolated'), 'q': self.Q.create(0, 0, *self.tail)}
         self.workers.append(w)
+
+    def _load(self, w):
         err = self.I.exec(w['id'], 'import sys\nsys.path[:] = %r\n' % (sys.path,) + WORKER)
         if err is not None: raise RuntimeError(getattr(err, 'formatted', None) or str(err))
         served = self.g['SERVED']   # answers this worker's calls to the shader cache, as for a forked one
-        w['serve'] = threading.Thread(target=served._serve, args=(Conn(here.fileno()),), daemon=True); w['serve'].start()
+        w['serve'] = threading.Thread(target=served._serve, args=(Conn(w['here'].fileno()),), daemon=True); w['serve'].start()
         return w
 
     def _call(self, w, f, data):

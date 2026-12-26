@@ -119,6 +119,10 @@ if fast:
     check('the same results', slow and fast[:3] == slow[:3])
     cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
     check('faster', cores < 4 or t_fast < 0.6 * t_slow, '%.2f s, threads %.2f s, %d cores' % (t_fast, t_slow, cores))
+starts, t0 = [], time.time()   # their start again and again: it must never depend on which one is first
+while len(starts) < 40 and time.time() - t0 < 20:
+    rc, got, _, out = small_run(BREAK=''); starts.append(rc == 0 and bool(got) and got[3] >= 2 and got[:3] == fast[:3])
+check('%d starts in a row' % len(starts), all(starts), '%d without workers' % starts.count(False))
 rc, got, _, out = small_run('HANDLE.fileno()')
 check('a variable the workers cannot get: threads', rc == 0 and got and got[3] == 1 and got[1] == 200 and 'would miss HANDLE' in out, out[-300:] if rc else '')
 rc, got, _, out = small_run(BREAK='k50')
