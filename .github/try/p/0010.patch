@@ -648,7 +648,7 @@ index 9e86d30..1a47e0f 100644
      pthread_mutex_unlock(&g_map_lock);
  }
 diff --git a/dm/host/hle_thread.c b/dm/host/hle_thread.c
-index 8241708..bb58f79 100644
+index 8241708..e30c7cc 100644
 --- a/dm/host/hle_thread.c
 +++ b/dm/host/hle_thread.c
 @@ -82,6 +82,7 @@ typedef struct thr {
@@ -688,7 +688,7 @@ index 8241708..bb58f79 100644
          if (thread_info(t->mport, THREAD_BASIC_INFO, (thread_info_t)&bi, &c) != KERN_SUCCESS) continue;
          uint64_t us = (uint64_t)(bi.user_time.seconds + bi.system_time.seconds) * 1000000u + (uint64_t)(bi.user_time.microseconds + bi.system_time.microseconds);
 -        double ms = t->cpu_seen_us && us > t->cpu_seen_us ? (us - t->cpu_seen_us) / 1e3 / secs : 0; t->cpu_seen_us = us;   // ms per second; a thread's first report only takes its baseline
-+        double ms = t->cpu_seen_us && us > t->cpu_seen_us ? (us - t->cpu_seen_us) / 1e3 / secs : 0; t->cpu_seen_us = us; t->cpu_hot = ms > 20;   // ms per second; a thread's first report only takes its baseline
++        double ms = t->cpu_seen_us && us > t->cpu_seen_us ? (us - t->cpu_seen_us) / 1e3 / secs : 0; t->cpu_seen_us = us; if (!t->cpu_hot) t->cpu_frame_us = us; t->cpu_hot = ms > 20;   // ms per second; a thread's first report only takes its baseline
          band[t->prio <= 44 ? 0 : t->prio < 60 ? 1 : 2] += ms;
          for (int i = 0; i < 3; i++) if (ms > d[i]) { for (int j = 2; j > i; j--) { top[j] = top[j - 1]; d[j] = d[j - 1]; } top[i] = t; d[i] = ms; break; }
      }

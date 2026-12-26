@@ -45,11 +45,22 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Tools
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+            echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"; export PATH="$RUNNER_TEMP/xg/xcodegen/bin:$PATH"
+          fi
+          xcodegen --version
+          python3 -m pip install --quiet --break-system-packages fonttools || true
       - name: Phone build
         run: |
-          python3 -m pip install --quiet --break-system-packages fonttools || true
           cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
           rm -f ShellPatches/*.patch; cp ../.github/try/p/*.patch ShellPatches/
           bash scripts/build_shell.sh "$PWD/dist-shell" x > shell-build.log 2>&1 && echo built || echo "NOT BUILT"
-          grep -hE "error:|FAIL|warning:.*(nspios|hle_nvn|nvn_queue)" shell-build.log shell-xcodebuild.log 2>/dev/null | sort -u | head -40; tail -5 shell-build.log
+          grep -hE "error:|FAIL|warning:.*(nspios|hle_nvn|nvn_queue)" shell-build.log shell-xcodebuild.log 2>/dev/null | sort -u | head -40; tail -25 shell-build.log
           test -s dist-shell/x.zip
