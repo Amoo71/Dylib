@@ -1,0 +1,66 @@
+name: Try shell
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/try-shell.yml", ".github/try/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-shell-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  shell:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sources
+        run: |
+          cd NSPiOS; mkdir -p "$RUNNER_TEMP/sp"
+          grep -q ns2ios-shell scripts/fetch_deps.sh && bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          cp ../.github/try/0011*.patch ShellPatches/
+          # build_shell.sh up to its own patches and the SDK shims
+          sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
+          bash scripts/prep.sh "$RUNNER_TEMP/out" x
+      - name: Tests
+        run: |
+          cp .github/try/t_relaxed.m "$RUNNER_TEMP/w/up/dm/gfx/tests/t_alias_scope.m"
+          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests; export GAME=0100000000010000
+          bad=0
+          for t in t_alias_scope t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait; do
+            if make GAME=$GAME -j4 $t > $t.build 2>&1; then
+              for m in "" full game; do [ $t = t_alias_scope ] || [ -z "$m" ] || continue
+                echo "== $t ${m:-default}"; set +e; if [ -n "$m" ]; then export DM_NVN_BARRIER=$m; else unset DM_NVN_BARRIER; fi
+                perl -e 'alarm 120; exec @ARGV' ./$t > $t.out 2>&1; r=$?; set -e; unset DM_NVN_BARRIER; grep FAIL $t.out | head -20 || true; tail -4 $t.out; echo "exit $r"; [ $r = 0 ] || bad=1; done
+            else bad=1; echo "== $t: not built"; grep -E "error|No rule|not found|Undefined|FAIL" $t.build | head -20; tail -4 $t.build; fi; done
+          exit $bad
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Tools
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+            echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"; export PATH="$RUNNER_TEMP/xg/xcodegen/bin:$PATH"
+          fi
+          xcodegen --version
+          python3 -m pip install --quiet --break-system-packages fonttools || true
+      - name: Phone build
+        run: |
+          cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          cp ../.github/try/0011*.patch ShellPatches/
+          bash scripts/build_shell.sh "$PWD/dist-shell" x > shell-build.log 2>&1 && echo built || echo "NOT BUILT"
+          grep -hE "error:|FAIL|warning:.*(nspios|hle_nvn|nvn_queue)" shell-build.log shell-xcodebuild.log 2>/dev/null | sort -u | head -40; tail -25 shell-build.log
+          test -s dist-shell/x.zip
