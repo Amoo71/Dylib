@@ -74,3 +74,20 @@ They only apply to the shell we build ourselves, that is, to games without a pro
     all stages; passes that only clear do not use up the game's barriers; recycled memory with one user needs no flush.
   Log: "NSPiOS: draw passes up to frame ..."; the long-frame lines also give the time of residency commits and of reading
   file pages.
+
+0012-upstream-fixes.patch
+  Later upstream work, host side only (no shader changes, so finished shaders stay valid):
+  - Threads: a yield keeps the thread's priority (the system's yield could park a thread for up to 10 ms while other threads
+    were busy; DM_YIELD_PRI=0: as before). A lock another thread holds is polled for up to 20 us before the waiter sleeps
+    (DM_LOCK_SPIN=<us>, 0: off). Sleeps below 100 us really sleep. New threads take over the floating-point mode.
+  - Graphics thread: finalized textures, alias IDs and written pages are found by index instead of by walking every entry at
+    each submission; buffer textures that are made and dropped each frame no longer pile up; edge pages are hashed faster;
+    a clear of several layers is one pass.
+  - Memory: the buffer of a memory pool is made when the GPU first needs it; no padding on new texture memory on devices with
+    8 GB; dropped textures are freed one or two submissions earlier.
+  - Fixes: a search that never ended with many small buffer updates; stale texture copies after more than 64 stores; textures
+    read through a second pool marked at the wrong place; a view freed while the GPU still used it; a wait of the graphics
+    thread behind a file write; residency commits from two threads at once.
+  - Sound: played buffers go back to the game sooner, and the thread that reports them runs at the game's priority.
+  - Phone: no file locks while suspended (the system ends an app that holds one); a swipe that starts beside the picture
+    counts once it crosses the edge.

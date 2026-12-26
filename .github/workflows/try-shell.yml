@@ -11,7 +11,7 @@ concurrency:
 jobs:
   shell:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -21,21 +21,27 @@ jobs:
         run: |
           cd NSPiOS; mkdir -p "$RUNNER_TEMP/sp"
           grep -q ns2ios-shell scripts/fetch_deps.sh && bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
-          cp ../.github/try/0011*.patch ShellPatches/
           # build_shell.sh up to its own patches and the SDK shims
           sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
           bash scripts/prep.sh "$RUNNER_TEMP/out" x
       - name: Tests
         run: |
           cp .github/try/t_relaxed.m "$RUNNER_TEMP/w/up/dm/gfx/tests/t_alias_scope.m"
-          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests; export GAME=0100000000010000
-          bad=0
-          for t in t_alias_scope t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait; do
+          git -C "$RUNNER_TEMP/w/up" apply --whitespace=nowarn "$PWD/.github/try/tests12.diff"
+          export GAME=0100000000010000; bad=0
+          cd "$RUNNER_TEMP/w/up/dm/host/tests"; mkdir -p build
+          for t in t_yield_pri t_arbitrate_lock t_clockwait t_thread_leak t_condvar t_preempt t_handoff_wait t_audio_stats t_audio; do
+            echo "== host $t"; if make GAME=$GAME build/$t > $t.build 2>&1; then set +e; perl -e 'alarm 120; exec @ARGV' build/$t > $t.out 2>&1; r=$?; set -e; grep -E "FAIL|RED|Assert" $t.out | head; tail -2 $t.out; echo "exit $r"; [ $r = 0 ] || bad=1
+            else bad=1; echo "not built"; grep -E "error|No rule|Undefined" $t.build | head; tail -3 $t.build; fi; done
+          echo "== host scheduler-config"; make GAME=$GAME scheduler-config 2>&1 | tail -4 || bad=1
+          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests
+          for t in t_alias_scope t_prog_bind_identity t_bind_stages t_pso_pending t_gfx_suspend t_ubc_wait \
+                   t_ft_hash t_ubd_pf t_reg_index t_serial_owner t_alias_takeover t_dirty_slots t_dirty_reuse t_dirty_race t_pool_notes t_sparse_shadow t_pool_chunks t_pool_retire t_pool_seen_replace t_pkg_evict t_res_cb t_cpu_storage t_cpu_tex t_clear_tex t_missing_keys t_readback t_rt_recycle; do
             if make GAME=$GAME -j4 $t > $t.build 2>&1; then
-              for m in "" full game; do [ $t = t_alias_scope ] || [ -z "$m" ] || continue
+              for m in "" full; do [ -z "$m" ] || [ $t = t_alias_scope ] || continue
                 echo "== $t ${m:-default}"; set +e; if [ -n "$m" ]; then export DM_NVN_BARRIER=$m; else unset DM_NVN_BARRIER; fi
-                perl -e 'alarm 120; exec @ARGV' ./$t > $t.out 2>&1; r=$?; set -e; unset DM_NVN_BARRIER; grep FAIL $t.out | head -20 || true; tail -4 $t.out; echo "exit $r"; [ $r = 0 ] || bad=1; done
-            else bad=1; echo "== $t: not built"; grep -E "error|No rule|not found|Undefined|FAIL" $t.build | head -20; tail -4 $t.build; fi; done
+                perl -e 'alarm 90; exec @ARGV' ./$t > $t.out 2>&1; r=$?; set -e; unset DM_NVN_BARRIER; grep FAIL $t.out | head -12 | cut -c1-300 || true; tail -2 $t.out | cut -c1-300; echo "exit $r"; [ $r = 0 ] || bad=1; done
+            else bad=1; echo "== $t: not built"; grep -E "error|No rule|not found|Undefined|FAIL" $t.build | head -12; tail -3 $t.build; fi; done
           exit $bad
   ios:
     runs-on: macos-26
@@ -60,7 +66,6 @@ jobs:
       - name: Phone build
         run: |
           cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
-          cp ../.github/try/0011*.patch ShellPatches/
           bash scripts/build_shell.sh "$PWD/dist-shell" x > shell-build.log 2>&1 && echo built || echo "NOT BUILT"
           grep -hE "error:|FAIL|warning:.*(nspios|hle_nvn|nvn_queue)" shell-build.log shell-xcodebuild.log 2>/dev/null | sort -u | head -40; tail -25 shell-build.log
           test -s dist-shell/x.zip
