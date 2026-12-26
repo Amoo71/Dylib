@@ -1,5 +1,5 @@
 diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
-index f6ef393..40ed577 100644
+index f6ef393..a77187d 100644
 --- a/dm/gfx/nvn/hle_nvn.c
 +++ b/dm/gfx/nvn/hle_nvn.c
 @@ -3026,6 +3026,8 @@ static void power_line(uint64_t frame) {
@@ -11,11 +11,49 @@ index f6ef393..40ed577 100644
          char tc[400]; dm_thread_cpu(tc, sizeof tc, s);
          LOG("[nvn] threads up to frame %llu: CPU %s", frame, tc); }
      else { char yt[192], rs[400], tc[400]; dm_yield_top(yt, sizeof yt); mtl_res_stats(rs, sizeof rs); dm_thread_cpu(tc, sizeof tc, 1); }   // the first call only takes the baselines
+@@ -3076,6 +3078,9 @@ static void tsummary(uint64_t frame) {
+     uint64_t up, re, es = mtl_pkg_edge_skips(), fa, pr, op, oc, ea, eb, ep, ef, efb; mtl_pkg_stats(&up, &re); mtl_pkg_edge_stats(&ea, &eb, &ep, &ef, &efb); nvn_dirty_stats(&fa, &pr); nvn_dirty_open_stats(&op, &oc);
+     { uint64_t sh, st, sm; mtl_spare_stats(&sh, &st, &sm); LOG("[nvn] packaged textures' spares: held %llu, retired idle or at memory pressure %llu, %llu MB", (unsigned long long)sh, (unsigned long long)st, (unsigned long long)sm); }
+     LOG("[nvn] packaged textures: first uploads %llu, re-uploads on pool content change %llu, writes beside a texture only (not re-uploaded) %llu, edge snapshots %llu (%llu KB, peak %llu KB, failed %llu / %llu KB); write-protection faults %llu, pages unprotected before host writes %llu, opened for pool buffers %llu (changed while open %llu); missed %llu (cumulative); CPU-written textures alive %u", up, re, es, (unsigned long long)ea, (unsigned long long)(eb >> 10), (unsigned long long)(ep >> 10), (unsigned long long)ef, (unsigned long long)(efb >> 10), fa, pr, op, oc, mtl_pkg_miss(), mtl_cpu_tex_count());
++    { void mtl_pkg_dims(uint64_t *); uint64_t d[6]; mtl_pkg_dims(d);   // NSPiOS: whether the large mips of streamed textures ever arrive
++      LOG("[nvn] NSPiOS: packaged textures so far by their longer side: up to 128 %llu, 256 %llu, 512 %llu, 1024 %llu, 2048 %llu, more %llu", (unsigned long long)d[0], (unsigned long long)d[1], (unsigned long long)d[2],
++          (unsigned long long)d[3], (unsigned long long)d[4], (unsigned long long)d[5]); }
+     memset(g_tn, 0, sizeof g_tn);
+ }
+ // DM_SLOWFRAME=1 (test switch, read over the log port on a real device): per-frame timings are first stored in a ring of the last 16 frames; dropped frames are judged 8 frames late (GPU / on-screen present times are back by then),
 diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
-index 53c751c..c20dbc2 100644
+index 53c751c..a76246c 100644
 --- a/dm/gfx/nvn/nvn_mtl.m
 +++ b/dm/gfx/nvn/nvn_mtl.m
-@@ -26328,8 +26328,26 @@ static int async_draw_ok(const p_draw_idx *di) {
+@@ -5098,6 +5098,9 @@ static void pkg_share_put(const tex_t *t, NvPkg *pk) {
+ // not a command), so the replay checks each one once a submission (sub: the submission, g_sub_serial, of its last check). Games remap streamed pages all the time, so the
+ // mapping generation alone rarely let the check be skipped: Mario Kart World's terrain targets walked theirs at nearly every lookup
+ static inline int sparse_checked(const NvPkg *pk) { return pk->sub == g_sub_serial && pk->own == nvn_dirty_own_writes(); }
++static uint64_t g_pkg_dim[6];   // NSPiOS: first uploads by the longer side: up to 128, 256, 512, 1024, 2048, more
++static void pkg_dim_note(int w, int h) { int m = w > h ? w : h, k = 0; while (k < 5 && m > 128 << k) k++; g_pkg_dim[k]++; }
++void mtl_pkg_dims(uint64_t *d) { memcpy(d, g_pkg_dim, sizeof g_pkg_dim); }
+ static uint64_t g_pkg_uploads, g_pkg_reuploads, g_pkg_miss, g_pkg_edge_skips;
+ static uint64_t g_pfv_upgrades;
+ // DM_NVN_DIRTYCHECK=1 (diagnostic, compared against ground truth): fully hash the pool content on every use; changed but not detected by dirty-page tracking = a missed detection
+@@ -7953,7 +7956,7 @@ static int movie_tex_resolve(const tex_t *t, int off, id<MTLTexture> __strong *o
+         pk->mem = (uintptr_t)t->mem; pk->pool = t->pool; pk->size = t->L.size; pk->used_tu = g_tu_now;
+         pk->lost_gen = atomic_load(&g_up_lost_gen); pk->sub = g_sub_serial;
+         pk->tex = nt; pk->movie_gen = up_gen;
+-        g_pkg_uploads++;
++        g_pkg_uploads++; pkg_dim_note((int)t->d.width, (int)t->d.height);
+         tex_put(t->serial, pk);
+         if (!(t->pool && nvn_sparse_pool(t->pool))) pkg_share_put(t, pk);
+     }
+@@ -8635,7 +8638,7 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<M
+         pk->tex = pkg_upload(t, &pk->stamp, nil, 0, nil, NULL, 0, NULL);
+         if (!pk->tex) return NULL;
+         pk->span = nvn_dirty_span(t->mem, t->L.size);
+-        pk->seen = pk->stamp; g_pkg_uploads++; pkg_hash_take(pk, t);   // "nothing written since" starts at the stamp: a write that faulted during the upload moved "now" past it
++        pk->seen = pk->stamp; g_pkg_uploads++; pkg_dim_note((int)t->d.width, (int)t->d.height); pkg_hash_take(pk, t);   // "nothing written since" starts at the stamp: a write that faulted during the upload moved "now" past it
+         pkg_edges_take(pk, t);
+         if (pk->sparse) sparse_view(pk, t);
+         zb_report(t, pk->sparse ? (unsigned)pk->vbase : 0, "upload");
+@@ -26328,8 +26331,26 @@ static int async_draw_ok(const p_draw_idx *di) {
      return pso_async_on() && di && !di->ind && !di->mdi_cnt && di->count > 6 && S.prog && R.has_rt && R.rt.depth && R.rt.n && R.rt.color[0] && !S.tf_on && !S.rast_discard &&
          !g_geo_program && !g_wl.on && !g_geo_mesh.on && !g_mtk.on && (S.chmask.mask & 0xf) && async_plain_prog();
  }
@@ -97,22 +135,23 @@ index e7660d8..8241708 100644
          } else if (i > 0 && i < MAX_H && g_h[i].type == O_THREAD) {
              thr_t *t = g_h[i].obj;
 diff --git a/dm/host/hle_uecvar.c b/dm/host/hle_uecvar.c
-index e575d5f..f021811 100644
+index e575d5f..cfa4137 100644
 --- a/dm/host/hle_uecvar.c
 +++ b/dm/host/hle_uecvar.c
-@@ -18,7 +18,10 @@ uint64_t dm_ue_cvar(const char *name) {
+@@ -18,7 +18,11 @@ uint64_t dm_ue_cvar(const char *name) {
  // device profile sets it (DRAGON QUEST VII Reimagined: 200 on the Switch, 1000 on Windows) and the streaming manager reads it again whenever it changes. The host raises a smaller
  // value the game sets to the target, whenever the game sets it back; a larger one, or -1 (no pool size: the engine sizes its pool otherwise), stays. The profile key applies on the
  // Mac; on iOS only DM_UE_TEXTURE_POOL turns it on (Documents/env.txt), until an iPhone run shows the memory fits. DM_UE_TEXTURE_POOL=0 leaves the game's value
 -void dm_ue_cvar_tick(void) {
 +static void ue_resolution_tick(void);
 +static void ue_texture_pool_tick(void);
-+void dm_ue_cvar_tick(void) { ue_resolution_tick(); ue_texture_pool_tick(); }
++static void ue_streaming_tick(void);
++void dm_ue_cvar_tick(void) { ue_resolution_tick(); ue_streaming_tick(); ue_texture_pool_tick(); }
 +static void ue_texture_pool_tick(void) {
      static int state = -1, target, nlog; static uint64_t obj_off; static const char *src;
      if (!state) return;
      if (state < 0) {
-@@ -27,6 +30,7 @@ void dm_ue_cvar_tick(void) {
+@@ -27,6 +31,7 @@ void dm_ue_cvar_tick(void) {
          target = e ? atoi(e) : TARGET_OS_IPHONE ? 0 : DM_GAME_UE_TEXTURE_POOL; src = e ? "DM_UE_TEXTURE_POOL" : "game profile ue_texture_pool";
          if (target <= 0) { if (DM_GAME_UE_TEXTURE_POOL) LOG("main: Unreal r.Streaming.PoolSize left as the game sets it (%s)", e ? src : "iOS without DM_UE_TEXTURE_POOL"); return; }
          obj_off = dm_ue_cvar("r.Streaming.PoolSize");
@@ -120,7 +159,7 @@ index e575d5f..f021811 100644
          if (!obj_off) { LOG("[RED] main: Unreal r.Streaming.PoolSize not found in main by the rewriter (ue_cvar.py; %s %d MB not applied)", src, target); return; }
          LOG("main: Unreal r.Streaming.PoolSize at main+%#llx, raised to %d MB (%s)", (unsigned long long)obj_off, target, src);
          state = 1;
-@@ -42,3 +46,56 @@ void dm_ue_cvar_tick(void) {
+@@ -42,3 +47,88 @@ void dm_ue_cvar_tick(void) {
          if (nlog < 8) { nlog++; LOG("main: Unreal r.Streaming.PoolSize (%s thread) %d → %d MB (%s)", c ? "render" : "game", cur, target, src); }
      }
  }
@@ -174,6 +213,38 @@ index e575d5f..f021811 100644
 +            if (cur[c] == want[i] || (i == UE_SP2 && !(cur[c] >= 1 && cur[c] < want[i]))) continue;
 +            float *p = (float *)(uintptr_t)(val + 4 * (uint64_t)c);
 +            dm_guest_write_prepare(p, sizeof *p); __atomic_store(p, &want[i], __ATOMIC_RELAXED);
++        }
++    }
++}
++
++// The other variables by which a Switch config keeps textures small. They are logged once with what the game sets, and the pool's own value with them; with DM_UE_TEXTURE_POOL (above) those that
++// would hold the larger pool back are put to the engine's defaults, again whenever the game sets them
++static void ue_streaming_tick(void) {
++    enum { N = 6 };
++    static const struct { const char *name; int flt; float to; } k[N] = {   // to: the engine's default; only a value on the saving side of it is changed
++        { "r.Streaming.MipBias", 1, 0 }, { "r.Streaming.Boost", 1, 1 }, { "r.Streaming.LimitPoolSizeToVRAM", 0, 0 }, { "r.Streaming.MaxEffectiveScreenSize", 0, 0 },
++        { "r.Streaming.UsePerTextureBias", 0, 1 }, { "r.Streaming.PoolSize", 0, 0 } };   // the last two only logged
++    static int state = -1, raise, nlog, seen[N]; static uint64_t off[N]; static float had[N];
++    if (!state) return;
++    if (state < 0) {
++        state = 0; const char *e = getenv("DM_UE_TEXTURE_POOL"); raise = e && atoi(e) > 0;
++        for (int i = 0; i < N; i++) if ((off[i] = i == N - 1 ? dm_ue_cvar(k[i].name) : ue_res_off(k[i].name))) state = 1;
++        if (!state) return;
++    }
++    uint8_t *base = NULL; size_t size = 0;
++    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) { base = g_mod[i].base; size = g_mod[i].size; }
++    if (!base) return;
++    for (int i = 0; i < N; i++) {
++        uint64_t val; int32_t raw[2];
++        if (!off[i] || off[i] + 0x18 > size || !rd((uint64_t)(uintptr_t)(base + off[i] + 0x10), &val, sizeof val) || !val || !rd(val, raw, sizeof raw)) continue;
++        float cur[2]; for (int c = 0; c < 2; c++) if (k[i].flt) memcpy(&cur[c], &raw[c], 4); else cur[c] = (float)raw[c];
++        if (!(cur[0] >= -16 && cur[0] <= 100000)) continue;
++        if (!seen[i] || (had[i] != cur[0] && cur[0] != k[i].to)) { seen[i] = 1; had[i] = cur[0]; if (nlog++ < 24) LOG("main: NSPiOS: the game has Unreal %s = %g", k[i].name, cur[0]); }
++        if (!raise || i >= 4) continue;
++        for (int c = 0; c < 2; c++) {
++            if (i == 1 ? !(cur[c] > 0 && cur[c] < 1) : !(cur[c] > 0)) continue;
++            int32_t w = 0, *p = (int32_t *)(uintptr_t)(val + 4 * (uint64_t)c); if (k[i].flt) memcpy(&w, &k[i].to, 4); else w = (int32_t)k[i].to;
++            dm_guest_write_prepare(p, sizeof *p); __atomic_store_n(p, w, __ATOMIC_RELAXED);
 +        }
 +    }
 +}

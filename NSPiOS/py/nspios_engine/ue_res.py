@@ -1,4 +1,4 @@
-"""The console variables an Unreal game takes its 3D resolution from, for the game shell (ShellPatches/0008).
+"""The console variables an Unreal game takes its 3D resolution and its texture sizes from, for the game shell (ShellPatches/0008).
 
 The rewriter names the variables its host writes itself (frame limit, texture pool) in main.fixups.tsv. The resolution's are
 not among them, and the shells of games with a profile could not take them there (names too long for their table). So they go
@@ -8,7 +8,9 @@ import re, sys
 from pathlib import Path
 
 NAMES = ('r.DynamicRes.OperationMode', 'r.DynamicRes.MinScreenPercentage', 'r.DynamicRes.MaxScreenPercentage',
-         'r.ScreenPercentage', 'r.SecondaryScreenPercentage.GameViewport')
+         'r.ScreenPercentage', 'r.SecondaryScreenPercentage.GameViewport',
+         'r.Streaming.MipBias', 'r.Streaming.Boost', 'r.Streaming.LimitPoolSizeToVRAM', 'r.Streaming.MaxEffectiveScreenSize',
+         'r.Streaming.UsePerTextureBias')
 KEY = 'DM_UE_CVARS'
 
 

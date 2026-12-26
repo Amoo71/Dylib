@@ -27,7 +27,8 @@ They only apply to the shell we build ourselves, that is, to games without a pro
 0008-unreal-resolution-and-closed-events.patch
   DM_RENDER_SCALE and DM_DYNAMIC_RESOLUTION for Unreal games: the packer names the engine's resolution variables in
   dm/env.txt (DM_UE_CVARS, py/nspios_engine/ue_res.py), the host writes them whenever the game sets them back. Neither
-  set: the game's own values. The log names what the game asks for ("NSPiOS: the game sets Unreal r....") and the size
+  set: the game's own values. DM_UE_TEXTURE_POOL (megabytes for textures) also takes back the engine's other savings on
+  textures (r.Streaming.MipBias, LimitPoolSizeToVRAM, ...). The log names what the game asks for ("NSPiOS: the game sets Unreal r....") and the size
   its 3D scene is drawn at ("NSPiOS: 3D scene up to frame ...").
   And: an event that is closed between a thread's wake and its reset counts as reset instead of stopping the game
   (Wwise's audio thread when the app comes back to the front).

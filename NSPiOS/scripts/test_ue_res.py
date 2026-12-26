@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as t:
     (app / 'dm').mkdir(parents=True); env = app / 'dm' / 'env.txt'; env.write_text('DM_APP_POOL=0x1\n')
     say = ue_res.for_app(t / 'main', out, app, tools); want = {n: objs[n] for n in ue_res.NAMES}
     lines = env.read_text().splitlines()
-    check('all five found', len(lines) == 2 and dict((a, int(b, 16)) for a, b in (x.split(':') for x in lines[1].split('=', 1)[1].split(','))) == want, (say, lines))
+    check('all found', len(lines) == 2 and dict((a, int(b, 16)) for a, b in (x.split(':') for x in lines[1].split('=', 1)[1].split(','))) == want, (say, lines))
     check('the other lines stay', lines[0] == 'DM_APP_POOL=0x1')
     (t / 'main').write_bytes(b'x'); ue_res.for_app(t / 'main', out, app, tools)
     check('kept for the next time, one line', env.read_text().splitlines() == lines)
