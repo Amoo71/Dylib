@@ -779,7 +779,7 @@ def _nro_hooks(mod):
     for name in ('step_rewrite', 'step_guest', 'step_assemble', 'romfs_source', 'run', 'say', 'warn', 'TOOLS', 'PY'):
         if name not in mod.__dict__:
             return
-    state = {'own_shell': False}
+    state = {'own_shell': False, 'exefs': None}
     orig_rewrite, orig_guest, orig_assemble = mod.step_rewrite, mod.step_guest, mod.step_assemble
 
     def nros_complete(out):
@@ -788,6 +788,7 @@ def _nro_hooks(mod):
         return all((out / (n + s)).is_file() for n in names for s in ('.patched.bin', '.fixups.tsv', '.gates.tsv'))
 
     def step_rewrite(exe_dir, mods, out, work, tid, force=False):
+        state['exefs'] = Path(exe_dir)
         orig_rewrite(exe_dir, mods, out, work, tid, force)
         out = Path(out)
         if not force and ((out / 'nro-none.v2').is_file() or ((out / 'nro.tsv').is_file() and nros_complete(out))):
@@ -833,7 +834,15 @@ def _nro_hooks(mod):
 
     def step_assemble(shell, *a, **k):
         state['own_shell'] = Path(str(shell)).name.startswith('nspios-shell-')
-        return orig_assemble(shell, *a, **k)
+        app = orig_assemble(shell, *a, **k)
+        if state['own_shell'] and state['exefs'] is not None:
+            try:   # a = stage, game, patched, ...
+                from . import ue_res
+                line = ue_res.for_app(state['exefs'] / 'main', a[2] if len(a) > 2 else k['patched'], app, mod.TOOLS)
+                if line: mod.say(line)
+            except Exception as e:   # only a setting: the game runs without it
+                mod.warn('Unreal resolution: not looked up (%s: %s)' % (type(e).__name__, e))
+        return app
 
     def step_guest(patched, mods, stage):
         from . import guest_nro

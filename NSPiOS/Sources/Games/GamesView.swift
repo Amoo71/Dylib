@@ -685,7 +685,7 @@ struct GameSettingsSheet: View {
     }
 
     private static let performanceKeys = ["DM_OPMODE", "DM_SCREEN_ASPECT", "DM_FPS_TARGET", "DM_VARIABLE_STEP", "DM_FRAMEGEN", "DM_DYNAMIC_RESOLUTION", "DM_RENDER_SCALE",
-                                          "DM_PRESENT_UPSCALE", "DM_UPSCALER", "DM_DISPLAY_RES", "DM_PRESENT_SNAP", "DM_FPS_HOLD",
+                                          "DM_PRESENT_UPSCALE", "DM_UPSCALER", "DM_DISPLAY_RES", "DM_UE_TEXTURE_POOL", "DM_PRESENT_SNAP", "DM_FPS_HOLD",
                                           "DM_NVN_ENC_THREAD", "DM_PSO_MTL4", "DM_PSO_PREBUILD", "DM_PSO_WARM_MAX", "DM_NVN_BARRIER",
                                           "DM_FRAMEGEN_SCALE"]
 
@@ -706,9 +706,9 @@ struct GameSettingsSheet: View {
                    values: ["DM_FPS_TARGET": "30", "DM_FRAMEGEN": "1", "DM_FRAMEGEN_SCALE": "0.75", "DM_RENDER_SCALE": "0.75",
                             "DM_DYNAMIC_RESOLUTION": "1", "DM_PRESENT_UPSCALE": "metalfx", "DM_NVN_ENC_THREAD": "1"]),
             Preset(title: L("Quality", "Qualität"),
-                   subtitle: L("Full resolution, the game's own frame rate", "Volle Auflösung, Bildrate des Spiels"),
+                   subtitle: L("Docked, full resolution, sharper textures, the game's own frame rate", "Docked, volle Auflösung, schärfere Texturen, Bildrate des Spiels"),
                    icon: "sparkles",
-                   values: ["DM_RENDER_SCALE": "1.0", "DM_DYNAMIC_RESOLUTION": "0", "DM_PRESENT_UPSCALE": "off"]),
+                   values: ["DM_OPMODE": "1", "DM_RENDER_SCALE": "1.0", "DM_DYNAMIC_RESOLUTION": "0", "DM_PRESENT_UPSCALE": "off", "DM_UE_TEXTURE_POOL": "800"]),
             Preset(title: L("Tested defaults", "Getestete Standardwerte"),
                    subtitle: L("Removes all performance changes", "Entfernt alle Leistungs-Änderungen"),
                    icon: "arrow.uturn.backward", values: [:]),
@@ -734,8 +734,8 @@ struct GameSettingsSheet: View {
                        pairs: [("on", on), ("off", off)]),
             ]),
             Group(title: L("Resolution", "Auflösung"),
-                  footer: L("Lower render scale = more fps (only games with a render-scale fix; others keep their size). MetalFX upscales the picture back to full size. Handheld renders fewer pixels than Docked.",
-                            "Niedrigere Renderskala = mehr fps (nur Spiele mit Renderskala-Fix; andere behalten ihre Größe). MetalFX skaliert das Bild wieder auf volle Größe. Handheld rendert weniger Pixel als Docked."),
+                  footer: L("Lower render scale = more fps, higher = sharper (Unreal Engine games and games with a render-scale fix; others keep their size). With dynamic resolution on, the game stays between the render scale and 100 %. MetalFX upscales the picture back to full size. Handheld renders fewer pixels than Docked.",
+                            "Niedrigere Renderskala = mehr fps, höhere = schärfer (Unreal-Engine-Spiele und Spiele mit Renderskala-Fix; andere behalten ihre Größe). Mit dynamischer Auflösung bleibt das Spiel zwischen Renderskala und 100 %. MetalFX skaliert das Bild wieder auf volle Größe. Handheld rendert weniger Pixel als Docked."),
                   options: [
                 Option(key: "DM_OPMODE", title: L("Console mode", "Konsolenmodus"), icon: "tv",
                        pairs: [("1", "Docked"), ("0", L("Handheld (faster)", "Handheld (schneller)"))]),
@@ -745,6 +745,8 @@ struct GameSettingsSheet: View {
                        pairs: [("1", on), ("0", off)]),
                 Option(key: "DM_DISPLAY_RES", title: L("Docked resolution (Switch 2 games)", "Docked-Auflösung (Switch-2-Spiele)"), icon: "display",
                        pairs: [("auto", L("Automatic", "Automatisch")), ("720", "720p"), ("1080", "1080p"), ("1440", "1440p"), ("2160", "4K")]),
+                Option(key: "DM_UE_TEXTURE_POOL", title: L("Texture memory (Unreal Engine)", "Texturspeicher (Unreal Engine)"), icon: "photo.stack",
+                       pairs: [("500", "500 MB"), ("800", L("800 MB (sharper)", "800 MB (schärfer)")), ("1200", "1200 MB")]),
                 Option(key: "DM_PRESENT_UPSCALE", title: L("Upscaling", "Hochskalieren"), icon: "wand.and.stars",
                        pairs: [("off", "Standard"), ("metalfx", "MetalFX")]),
                 Option(key: "DM_UPSCALER", title: L("Game's upscaler", "Upscaler des Spiels"), icon: "wand.and.rays",

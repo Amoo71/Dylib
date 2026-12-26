@@ -39,6 +39,7 @@ jobs:
           pip -q install lz4 zstandard backports.zstd
       - run: python3 -IB scripts/test_ue_paks.py "$RUNNER_TEMP/packer"
       - run: python3 -IB scripts/test_fps60.py
+      - run: python3 -IB scripts/test_ue_res.py "$RUNNER_TEMP/packer"
       - run: python3 -IB scripts/test_ue_split.py "$RUNNER_TEMP/packer"
       - name: Shader translation on all cores
         run: |

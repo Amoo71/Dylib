@@ -23,3 +23,11 @@ They only apply to the shell we build ourselves, that is, to games without a pro
   GPU texture storage … not copied". DM_NVN_STORE_HOT=1: copy every time, as before.
   And: when the game starts while shaders are still unprepared ("Play now"), it does not wait for them (0006) unless
   DM_PSO_ASYNC says otherwise.
+
+0008-unreal-resolution-and-closed-events.patch
+  DM_RENDER_SCALE and DM_DYNAMIC_RESOLUTION for Unreal games: the packer names the engine's resolution variables in
+  dm/env.txt (DM_UE_CVARS, py/nspios_engine/ue_res.py), the host writes them whenever the game sets them back. Neither
+  set: the game's own values. The log names what the game asks for ("NSPiOS: the game sets Unreal r....") and the size
+  its 3D scene is drawn at ("NSPiOS: 3D scene up to frame ...").
+  And: an event that is closed between a thread's wake and its reset counts as reset instead of stopping the game
+  (Wwise's audio thread when the app comes back to the front).
