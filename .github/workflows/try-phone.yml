@@ -1,0 +1,59 @@
+name: Try phone
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/try-phone.yml", ".github/phone/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-phone-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  store:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sources
+        run: |
+          cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          cp ../.github/phone/*.patch ShellPatches/
+          sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
+          bash scripts/prep.sh "$RUNNER_TEMP/out" x
+      - name: Store
+        run: |
+          set +e; cd .github/phone; U="$RUNNER_TEMP/w/up/dm/ios/Sources/nspios_lib_store.m"; D="$HOME/Library/Application Support/nspios-metal"; rm -rf "${D:?}"
+          clang -fobjc-arc -O1 -g -fsanitize=address,undefined -Wall -framework Metal -framework Foundation "$U" t_short.m -o "$RUNNER_TEMP/t" || exit 1
+          DM_MSL_OPT=0 "$RUNNER_TEMP/t" old *.metal; for s in play prep after; do "$RUNNER_TEMP/t" $s *.metal; done; DM_MSL_OPT=0 "$RUNNER_TEMP/t" off *.metal; "$RUNNER_TEMP/t" side *.metal; "$RUNNER_TEMP/t" side *.metal; true
+      - name: Host tests
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests; export GAME=0100000000010000
+          for t in t_blend_zero t_border t_rop_round t_alpha t_logic t_typed_outputs t_integer_blend t_pso_pending t_pso_bg_look t_pso_race t_pso_skey t_pso_warm t_prog_bind_identity; do
+            if make GAME=$GAME -j4 $t > $t.build 2>&1; then echo "== $t"; perl -e 'alarm 120; exec @ARGV' ./$t > $t.out 2>&1; r=$?; grep -E "FAIL|FATAL|no Metal|checks|passed|ok$" $t.out | tail -6; echo "exit $r"
+            else echo "== $t: not built"; grep -E "error|No rule|Undefined" $t.build | head -12; fi || true; done
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with: { xcode-version: latest-stable }
+      - name: Phone build
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"; export PATH="$RUNNER_TEMP/xg/xcodegen/bin:$PATH"
+          fi
+          python3 -m pip install --quiet --break-system-packages fonttools || true
+          cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          cp ../.github/phone/*.patch ShellPatches/
+          bash scripts/build_shell.sh "$PWD/dist-shell" x > shell-build.log 2>&1 && echo built || echo "NOT BUILT"
+          grep -hE "error:|FAIL|warning:.*(nspios|nvn_mtl|shader_prep)" shell-build.log shell-xcodebuild.log 2>/dev/null | sort -u | head -40; tail -15 shell-build.log
+          test -s dist-shell/x.zip
