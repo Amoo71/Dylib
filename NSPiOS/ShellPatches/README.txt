@@ -112,7 +112,8 @@ They apply to the shell we build ourselves. Every game uses it; a game with a pr
   - The sorted index by address is made anew when a large pool is freed, not only when one is added.
   - Each answer is checked once more; a wrong one is made anew and logged ("[RED] memory pool ...: the chunk noted for ...").
   Log: "[RED] index buffer is in no memory pool, draw left out" now with a count instead of once.
-  Test: a table under 60,000 random steps fails without the patch and passes with it.
+  Tested on a Mac against the built code (60,000 random steps): without the patch wrong answers and a crash, with it 44,495
+  lookups, all right.
 
 0015-draw-order-and-coverage.patch
   Later upstream corrections of the picture, host side only (no shader changes, so finished shaders stay valid):
@@ -123,3 +124,4 @@ They apply to the shell we build ourselves. Every game uses it; a game with a pr
   - Copies through a second address of the same memory are noticed by the textures that lie there.
   - Texture views with too many layers are cut to the layers that exist; copies into small levels of compressed textures.
   - The per-game texture upload options also work where only a profile compiled into the shell was asked before.
+  The build machines have no GPU with Metal 4, so the picture itself can only be checked on a device.
