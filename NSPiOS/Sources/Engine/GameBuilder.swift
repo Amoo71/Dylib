@@ -114,14 +114,34 @@ final class GameBuilder: ObservableObject {
         ?? URL(string: "https://github.com/xinerqu/ns2ios-shell/releases/download/v0.0.0047/ns2ios-20261121-ba34f1b-ba34f1b.zip")!
     nonisolated static let shellSHA256 = upstream["shellSHA256"] ?? "fb5175921a6ac63c82797093d2d66ddf7737952d7e2c56452eebfcc0c23dec4c"
 
-    /// Own shell built from source (scripts/build_shell.sh, with a symbol table in the release): only for games without
-    /// a profile. It is either a download (url) or already in the app (shell/, scripts/public_ipa.sh).
+    /// Own shell built from source (scripts/build_shell.sh, with a symbol table in the release), with all our fixes and
+    /// improvements (ShellPatches). It is either a download (url) or already in the app (shell/, scripts/public_ipa.sh).
     nonisolated static let ownShell: (file: String, url: URL?, sha: String)? = {
         guard let file = upstream["ownShellFile"], let sha = upstream["ownShellSHA256"] else { return nil }
         let url = upstream["ownShellURL"].flatMap { URL(string: $0) }
         guard url != nil || bundledShell(file) != nil else { return nil }
         return (file, url, sha)
     }()
+
+    /// The own shell belongs to exactly the packer and the profiles of this NSPiOS build. If its CI build failed, an older one is in
+    /// the app: good enough for games without a profile, which run with no other shell, but not for the others.
+    nonisolated static let ownShellCurrent = ownShell != nil && upstream["ownShellCurrent"] == "1"
+
+    /// Per-game setting: a game with a profile goes back to the upstream shell. Never written into the game's env.txt.
+    nonisolated static let originalShellKey = "NSPIOS_ORIGINAL_SHELL"
+
+    /// Every game gets our own shell; only a game with a profile can also run with the upstream one.
+    nonisolated static func usesOwnShell(_ program: GameProgram, settings: [String: String]) -> Bool {
+        program.isExperimental || (ownShellCurrent && settings[originalShellKey] != "1")
+    }
+
+    /// The installed game has another shell than it would be built with now.
+    nonisolated static func shellOutdated(_ game: GameEntry) -> Bool {
+        guard game.state == .ready, let own = ownShell?.file else { return false }
+        if usesOwnShell(game.program, settings: game.settings) { return game.builtShell != own }
+        // Upstream shell: a newer one is announced as "New nxnative"; here only a game that still has our shell
+        return ownShellCurrent && game.builtShell?.hasPrefix("nspios-shell-") == true
+    }
 
     private nonisolated static func bundledShell(_ file: String) -> URL? {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent("shell/\(file)"),
@@ -422,7 +442,8 @@ final class GameBuilder: ObservableObject {
 
     /// Builds the game app. `noShaders` = capture run (the game creates its shaders on the first start).
     @discardableResult
-    func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, nvnCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:]) async throws -> URL {
+    func build(_ program: GameProgram, noShaders: Bool, vkCapture: URL? = nil, nvnCapture: URL? = nil, extraVersions: [UInt32: GameProgram] = [:],
+               ownShell: Bool? = nil) async throws -> URL {
         guard !running else { throw GameBuilderError.pack(L("A build is already running.", "Es läuft schon ein Build.")) }
         running = true
         currentTitle = program.titleID
@@ -458,8 +479,8 @@ final class GameBuilder: ObservableObject {
             endBackgroundWork()
         }
 
-        // Games without a profile: the shell we built ourselves (symbol table for crash addresses in the release, own fixes)
-        let shell = try await ensureShell(own: program.profileTitleID == nil)
+        // The shell we built ourselves, unless the game is set to the upstream one (usesOwnShell)
+        let shell = try await ensureShell(own: ownShell ?? Self.usesOwnShell(program, settings: [:]))
         try checkCancel()
         progress = L("Preparing packer …", "Bereite Packer vor …")
         let packer = try await ensurePacker()

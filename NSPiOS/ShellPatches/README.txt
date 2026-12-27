@@ -1,5 +1,5 @@
 NSPiOS's own changes to the game shell (git diffs against the nxnative tree that scripts/build_shell.sh puts together).
-They only apply to the shell we build ourselves, that is, to games without a profile.
+They apply to the shell we build ourselves. Every game uses it; a game with a profile can be set back to the upstream shell.
 
 0005-shader-prep-same-options-used-first.patch
   The preparation page compiles with the same options as the game (preserveInvariance, mathMode relaxed). Without them
@@ -104,3 +104,22 @@ They only apply to the shell we build ourselves, that is, to games without a pro
     back to the storage. For all others the library that is already stored is used as it is.
   DM_MSL_OPT=0: as before. The switch "Older shaders" in the game's settings.
   Log: "NSPiOS: shader store: ... MB of older ones given back"; "[RED] a shortened shader does not compile" names a fallback.
+
+0014-memory-pool-lookups.patch
+  Wrong or missing objects, stripes and flicker in many games: the table that finds the memory behind an address could answer
+  with another pool's memory, or with none, after a large pool had been freed or moved in the table.
+  - When an entry moves, every address step that points at it follows, also those of other pools that borrowed it.
+  - The sorted index by address is made anew when a large pool is freed, not only when one is added.
+  - Each answer is checked once more; a wrong one is made anew and logged ("[RED] memory pool ...: the chunk noted for ...").
+  Log: "[RED] index buffer is in no memory pool, draw left out" now with a count instead of once.
+  Test: a table under 60,000 random steps fails without the patch and passes with it.
+
+0015-draw-order-and-coverage.patch
+  Later upstream corrections of the picture, host side only (no shader changes, so finished shaders stay valid):
+  - A copy of a target that the same pass reads (depth, colour) is taken again once a pass has written that target.
+  - Clears that still wait come before a later copy or clear of the same texture, not after it.
+  - A draw whose vertex data is declared longer than its memory pool is drawn with the part that exists instead of left out.
+  - Small buffer copies inside a pass reach the GPU before the part of the frame that uses them.
+  - Copies through a second address of the same memory are noticed by the textures that lie there.
+  - Texture views with too many layers are cut to the layers that exist; copies into small levels of compressed textures.
+  - The per-game texture upload options also work where only a profile compiled into the shell was asked before.

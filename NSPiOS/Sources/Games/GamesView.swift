@@ -755,8 +755,8 @@ struct GameSettingsSheet: View {
                        pairs: [("0", L("16:9 (Switch, faster)", "16:9 (Switch, schneller)")), ("auto", L("Match screen", "Wie Bildschirm"))]),
             ]),
             Group(title: L("Performance", "Leistung"),
-                  footer: L("Frame buffering adds up to one frame of latency but keeps the GPU busy. Relaxed GPU barriers saves GPU time and is on by default for games without a profile; turn it off if objects flicker.",
-                            "Bildpuffer kostet bis zu ein Bild Verzögerung, hält aber die GPU ausgelastet. Lockere GPU-Barrieren spart GPU-Zeit und ist bei Spielen ohne Profil von selbst an; ausschalten, wenn Objekte flackern."),
+                  footer: L("Frame buffering adds up to one frame of latency but keeps the GPU busy. Relaxed GPU barriers saves GPU time and is on by default with the current game shell; turn it off if objects flicker.",
+                            "Bildpuffer kostet bis zu ein Bild Verzögerung, hält aber die GPU ausgelastet. Lockere GPU-Barrieren spart GPU-Zeit und ist mit der aktuellen Spiel-Shell von selbst an; ausschalten, wenn Objekte flackern."),
                   options: [
                 Option(key: "DM_PRESENT_SNAP", title: L("Frame buffering", "Bildpuffer"), icon: "square.stack",
                        pairs: [("1", on), ("0", off)]),
@@ -794,6 +794,7 @@ struct GameSettingsSheet: View {
             List {
                 fps60Section
                 smoothSection
+                shellSection
                 Section {
                     ForEach(presets) { preset in
                         Button {
@@ -936,13 +937,28 @@ struct GameSettingsSheet: View {
         return text
     }
 
+    /// These switches do something only in our own shell
+    private var ownShell: Bool { GameBuilder.usesOwnShell(game.program, settings: values) }
+
+    /// A game with a profile can go back to the upstream shell (GameBuilder.usesOwnShell).
+    @ViewBuilder private var shellSection: some View {
+        if !game.program.isExperimental, GameBuilder.ownShellCurrent {
+            Section {
+                toggle(GameBuilder.originalShellKey, L("Original game shell", "Originale Spiel-Shell"), icon: "arrow.uturn.backward")
+            } footer: {
+                Text(L("Only if this game got worse with the current game shell: it is then built with the original one, without our fixes and improvements. Afterwards hold the game › Update game shell. The shaders are prepared again once.",
+                       "Nur wenn dieses Spiel mit der aktuellen Spiel-Shell schlechter läuft: Es wird dann mit der originalen gebaut, ohne unsere Korrekturen und Verbesserungen. Danach Spiel halten › Spiel-Shell aktualisieren. Die Shader werden einmal neu vorbereitet."))
+            }
+        }
+    }
+
     /// DM_PSO_ASYNC only exists in our own game shell (ShellPatches/0006): scene objects do not wait for their shader.
     /// DM_NVN_STORE_HOT=1 (ShellPatches/0007) turns off a saving: targets drawn in every frame are not copied into the game's memory.
     /// DM_PRESENT_DRAIN: after a stutter one frame otherwise stays in the queue for good (33 ms at 30 fps);
     /// nxnative has it on for the Mac and off for iOS because it was never measured there, hence a switch here.
     private var smoothSection: some View {
         Section {
-            if game.program.isExperimental {
+            if ownShell {
                 // The page before the game otherwise waits 3 minutes at most once everything was prepared before (ShellPatches/0005); a day = no limit
                 toggle("DM_SHADER_PREP_MAX_S", L("Wait for all shaders at start", "Beim Start auf alle Shader warten"), icon: "hourglass", on: "86400")
                 toggle("DM_PSO_ASYNC", L("Don't wait for new shaders", "Nicht auf neue Shader warten"), icon: "wind")
@@ -954,7 +970,7 @@ struct GameSettingsSheet: View {
         } header: {
             Text(L("Smoother (new, for this game only)", "Flüssiger (neu, nur für dieses Spiel)"))
         } footer: {
-            Text((game.program.isExperimental
+            Text((ownShell
                   ? L("Wait for all shaders at start: the preparation no longer stops after 3 minutes. You can still start playing at any time.\n",
                       "Beim Start auf alle Shader warten: Die Vorbereitung hört nicht mehr nach 3 Minuten auf. Losspielen kannst du trotzdem jederzeit.\n")
                     + L("Don't wait for new shaders: fewer stutters, an object can appear a moment later. Needs the current game shell (hold the game › Update game shell).\n",

@@ -3,7 +3,7 @@
 #   seedds/nxnative at the state of .shell-base.txt, on top of it the files from .shell-overlay.txt and the patches from
 #   .shell-patches (all from Vendor/ns2ios-shell, so exactly the state packer and profiles belong to),
 #   then NSPiOS's own shell patches (ShellPatches/*.patch).
-# NSPiOS only uses this shell for games without a profile; games with a profile keep the finished upstream shell.
+# NSPiOS uses this shell for every game; a game with a profile can be set back to the finished upstream shell.
 # Output in <output folder>: <name>.zip (like the upstream shell) and <name>.nm (symbol table before stripping,
 # so that crash addresses "DmIOS+0x…" from the game log can be matched to a function).
 #   scripts/build_shell.sh <output folder> <name>
@@ -86,7 +86,7 @@ grep -q '^strip -x "\$EXE"' "$SB" || { echo "build_shell: strip line not found i
 sed -i '' 's|^strip -x "\$EXE"|nm -n "$EXE" > "$O/DmIOS.nm" 2>/dev/null \|\| true; strip -x "$EXE"|' "$SB"
 
 # Swift: longer time limit for type checking. On slow runners Library.swift stopped with "unable to type-check this
-# expression in reasonable time" (nxnative v0.0.0059), and all games without a profile got the upstream shell
+# expression in reasonable time" (nxnative v0.0.0059), and all games got the upstream shell
 grep -q "TARGETED_DEVICE_FAMILY='1,2'" "$SB" || { echo "build_shell: xcodebuild line not found in shell_build.sh" >&2; exit 1; }
 sed -i '' "s|TARGETED_DEVICE_FAMILY='1,2'|TARGETED_DEVICE_FAMILY='1,2' OTHER_SWIFT_FLAGS='\$(inherited) -Xfrontend -solver-expression-time-threshold=900'|" "$SB"
 grep -q 'solver-expression-time-threshold' "$SB" || { echo "build_shell: Swift time limit not set" >&2; exit 1; }

@@ -33,7 +33,7 @@ struct GameFacts: Equatable, Sendable {
         facts.playTime = PlayTime.total(game.titleID, documents: LiveContainer.dataRoot?.appendingPathComponent(container, isDirectory: true)
             .appendingPathComponent("Documents", isDirectory: true))
         facts.experimental = program.isExperimental
-        facts.shellOutdated = game.state == .ready && facts.experimental && GameBuilder.ownShell.map { $0.file != game.builtShell } == true
+        facts.shellOutdated = GameBuilder.shellOutdated(game)
         facts.newNxnative = !facts.shellOutdated && game.state == .ready && game.packerTag != GameBuilder.shellTag
         facts.missingVersions = GameLibrary.missingVersions(for: program)
         facts.guessedMemory = facts.experimental && profile?.guessedMemory == true
@@ -63,7 +63,11 @@ struct GameHint: Identifiable {
                                   icon: "sparkles", color: Theme.accent))
         }
         if facts.shellOutdated {
-            hints.append(GameHint(text: L("New game shell – hold › Update game shell", "Neue Spiel-Shell – halten › Spiel-Shell aktualisieren"),
+            // From the upstream shell to ours (or back): another shader store, so the shaders are prepared once more
+            let other = !facts.experimental && (game.builtShell?.hasPrefix("nspios-shell-") == true) != GameBuilder.usesOwnShell(game.program, settings: game.settings)
+            hints.append(GameHint(text: other
+                ? L("Other game shell – hold › Update game shell (shaders are prepared once)", "Andere Spiel-Shell – halten › Spiel-Shell aktualisieren (Shader werden einmal vorbereitet)")
+                : L("New game shell – hold › Update game shell", "Neue Spiel-Shell – halten › Spiel-Shell aktualisieren"),
                                   icon: "arrow.up.circle", color: Theme.accent))
         } else if facts.newNxnative {
             hints.append(GameHint(text: L("New nxnative \(GameBuilder.shellTag) – hold › Rebuild", "Neues nxnative \(GameBuilder.shellTag) – halten › Neu bauen"),

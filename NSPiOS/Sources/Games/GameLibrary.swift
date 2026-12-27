@@ -50,7 +50,7 @@ struct GameEntry: Codable, Identifiable, Hashable {
     var engine: String?
     /// Needs the game's Oodle decoder (that is, JIT through StikDebug), detected by the packer.
     var needsJIT: Bool?
-    /// Shell file the installed version was built with (our own shell for games without a profile).
+    /// Shell file the installed version was built with (GameBuilder.usesOwnShell).
     var builtShell: String?
 
     var id: String { titleID }
@@ -448,8 +448,11 @@ final class GameLibrary: ObservableObject {
             let program = try sources(entry)
             // Mods: romfs layers and code patches (60 fps, fixes) go in before packing
             let modded = try await ModStore.applyForBuild(program)
+            // Which shell: decided once, the setting can change while the build runs
+            let ownShell = GameBuilder.usesOwnShell(entry.program, settings: entry.settings)
             let app = try await GameBuilder.shared.build(modded.program, noShaders: !final, vkCapture: capture, nvnCapture: nvnCapture,
-                                                         extraVersions: Self.extraVersionSources(for: program))
+                                                         extraVersions: Self.extraVersionSources(for: program),
+                                                         ownShell: ownShell)
             Self.keepExeFS(program)
             if let report = modded.report { NSLog("NSPiOS mods for \(entry.titleID): \(report)") }
             if entry.expectedShaders == 0 { entry.expectedShaders = Self.expectedShaderCount(entry.titleID) }
@@ -459,7 +462,7 @@ final class GameLibrary: ObservableObject {
             entry.builtShaders = final ? atStart.intersection(await capturedNames(entry, live: true))
                 .union(await capturedNames(entry, live: false)).count : nil   // saved: also what the packer found itself
             entry.packerTag = GameBuilder.shellTag
-            entry.builtShell = entry.program.isExperimental ? (GameBuilder.ownShell?.file ?? GameBuilder.shellFile) : GameBuilder.shellFile
+            entry.builtShell = ownShell ? (GameBuilder.ownShell?.file ?? GameBuilder.shellFile) : GameBuilder.shellFile
             entry.builtAt = Date()
             save(entry)
             let count = await capturedNames(entry, live: true).count
@@ -997,6 +1000,7 @@ final class GameLibrary: ObservableObject {
                 values[String(key.dropFirst(Self.tvPrefix.count))] = value
             }
         }
+        values[GameBuilder.originalShellKey] = nil   // for the build only
         FPS60.apply(to: &values, game: entry)
         // romfs mods at run time (no rebuild): active mod folders before the game's RomFS (the first one wins);
         // DLC: <index>/ → romfs of the DLC (index = DLC ID − game ID − 0x1000), also without a rebuild
@@ -1187,11 +1191,8 @@ final class GameLibrary: ObservableObject {
         await buildAndInstall(entry, final: !entry.program.needsCapture || capturedCount(entry) > 0)
     }
 
-    /// Game without a profile built with an older shell of ours: "Update shell" (rebuild with caches, without unpacking again).
-    func shellOutdated(_ entry: GameEntry) -> Bool {
-        guard entry.state == .ready, entry.program.isExperimental, let own = GameBuilder.ownShell?.file else { return false }
-        return entry.builtShell != own
-    }
+    /// Built with another game shell than now: "Update game shell" (rebuild with caches, without unpacking again).
+    func shellOutdated(_ entry: GameEntry) -> Bool { GameBuilder.shellOutdated(entry) }
 
     var needsRebuildForShell: [String] {
         games.filter { $0.packerTag != GameBuilder.shellTag }.map(\.titleID)

@@ -1,0 +1,119 @@
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index ec7cd52..fffb3c3 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -1783,10 +1783,14 @@ void mtl_pool_add_flags(const void *mem, uint64_t size, uint32_t flags) {
+ }
+ void mtl_pool_add(const void *mem, uint64_t size) { mtl_pool_add_flags(mem, size, 0); }
+ 
+-static void big_moved(int i) {   // caller holds g_mu: entry i has a new index
++static void big_moved(int i, int was) {   // caller holds g_mu: entry was is now entry i
+     const pool_ent *e = &g_pools[i];
+     for (int k = 0; k < g_nbig; k++) { big_pool *b = &g_big[k]; if (b->mem != e->key) continue;
+-        if (e->reach == REACH_WHOLE) b->full = i + 1; else b->chunk[(e->lo - b->a) >> BIG_IDX] = i + 1;
++        if (e->reach == REACH_WHOLE) { b->full = i + 1; return; }
++        // NSPiOS: every stride that answers with this entry, not only the one it was made for. big_lookup lends a chunk to the strides after its own; those kept the old index, and
++        // the entry that came to stand there next answered for them: an offset before its buffer (reads as zeros), another pool's memory, or an index past the table
++        size_t n = ((b->b - b->a) >> BIG_IDX) + 1, s1 = (e->end - 1 - b->a) >> BIG_IDX;
++        for (size_t s = (e->base - b->a) >> BIG_IDX; s <= s1 && s < n; s++) if (b->chunk[s] == was + 1) b->chunk[s] = i + 1;
+         return; }
+ }
+ // Replaced pool-run ranges (mtl_pool_replace): sparse buffer-backed textures (tex_buffer / tex_linear) over the untouched part of a merged or split run must re-resolve onto the new
+@@ -1833,12 +1837,15 @@ static void pool_take_out(const void *mem, NSMutableArray<id<MTLBuffer>> *gone,
+                 [g_dead_pools addObject:b];
+             }
+             g_pools[i] = g_pools[--g_npool]; g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1);
+-            if (i < g_npool) big_moved(i);   // the entry moved into this place
++            if (i < g_npool) big_moved(i, g_npool);   // the entry moved into this place
+             if (bg < 0) break;   // a large pool has an entry per chunk
+             i--; }
+     if (bg >= 0) {
+         if (record_run && !noted) prun_note_locked(g_big[bg].lo, g_big[bg].hi, nil);
+         if (g_big[bg].has_chunks) atomic_fetch_sub_explicit(&g_big_chunked_n, 1, memory_order_relaxed);
++        // NSPiOS: g_bidx holds places in g_big, and one has just been given up. Kept, big_of searched pools that were no longer there and missed ones that were, until the game made its
++        // next large pool: draws were left out as "in no memory pool", and a removed pool's freed chunk table was read
++        g_bidx_ok = 0;
+         free(g_big[bg].chunk); g_big[bg] = g_big[--g_nbig]; g_pidx_ok = 0; g_plast = -1; atomic_fetch_add(&g_pool_gen, 1); atomic_fetch_sub(&g_big_n, 1);
+     }
+ }
+@@ -1965,7 +1972,7 @@ static void big_take_chunks_locked(big_pool *b, NSMutableArray<id<MTLBuffer>> *g
+         g_pools[i] = g_pools[--g_npool];
+         g_pidx_ok = 0; g_plast = -1;
+         atomic_fetch_add(&g_pool_gen, 1);
+-        if (i < g_npool) big_moved(i);
++        if (i < g_npool) big_moved(i, g_npool);
+         i--;
+     }
+     memset(b->chunk, 0, (((b->b - b->a) >> BIG_IDX) + 1) * sizeof *b->chunk);
+@@ -2065,7 +2072,18 @@ static int pool_held(uint64_t addr, uint64_t len) {   // the entry of g_pools ho
+ }
+ // The entry for a GPU use of [addr, addr + len): a large pool's chunk is made or lengthened to reach as far as asked (big_lookup)
+ static int pool_find_ex(uint64_t addr, uint64_t len, const char *why, const void **promote_mem) {
+-    if (g_nbig) { int b = big_of(addr); if (b >= 0) return big_lookup(&g_big[b], addr, len, why, promote_mem); }
++    if (g_nbig) { int b = big_of(addr);
++        if (b >= 0) {
++            int i = big_lookup(&g_big[b], addr, len, why, promote_mem);
++            // NSPiOS: the entry has to be this pool's and hold the address. If the table is ever wrong again, forget the stride and make its chunk anew instead of drawing from other memory
++            if (i >= 0 && !g_big[b].full && (i >= g_npool || g_pools[i].key != g_big[b].mem || addr < g_pools[i].base || addr >= g_pools[i].end)) {
++                static uint64_t n; if (n++ < 6 || !(n & (n - 1))) MLOG("[RED] memory pool %p: the chunk noted for %#llx is not its own, made anew (%llu so far)", g_big[b].mem, (unsigned long long)addr, (unsigned long long)n);
++                size_t k = (addr - g_big[b].a) >> BIG_IDX;
++                for (size_t j = k > 1 ? k - 1 : 0; j <= k; j++) g_big[b].chunk[j] = 0;   // and the one before it, which lends its chunk to this stride
++                i = big_lookup(&g_big[b], addr, len, why, promote_mem);
++            }
++            return i;
++        } }
+     return pool_held(addr, len);
+ }
+ static int pool_find(uint64_t addr, uint64_t len) { return pool_find_ex(addr, len, NULL, NULL); }
+@@ -4978,6 +4996,8 @@ static BOOL obj_is_tex(id object) {
+ }
+ 
+ static int g_red_once[191];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
++// NSPiOS: for something left out of the picture: the first cases and then every doubling, with the count. RED_ONCE hid whether one draw was missing or thousands
++#define RED_COUNT(what) do { static _Atomic uint64_t n_; uint64_t c_ = atomic_fetch_add_explicit(&n_, 1, memory_order_relaxed) + 1; if (c_ <= 3 || !(c_ & (c_ - 1))) MLOG("[RED] %s (%llu so far)", what, (unsigned long long)c_); } while (0)
+ #define RED_ONCE(k, ...) do { _Static_assert((k) < sizeof g_red_once / sizeof *g_red_once, "a RED_ONCE key past g_red_once: raise its size"); if (!g_red_once[k]++) MLOG("[RED] " __VA_ARGS__); } while (0)
+ // NVN vertex streams 0–15 → Metal vertex buffer slots: 0–13 go to 16–29 (30 is the constant fallback buffer), 14 and 15 to 14 and 15. Metal has only the 31 slots 0–30; translated shaders use only buffer(0) (the argument buffer),
+ // and the host's own vertex functions read no vertex buffers. 13 Sentinels uses stream 15, and the old 16 + stream went out of range (Metal assertion: buffer index (31) must be < 31)
+@@ -25060,13 +25080,13 @@ static void fsp_encode(id<MTLRenderCommandEncoder> en, MTLPrimitiveType mp, cons
+         const wide_ent *w = wide_wanted(di) ? wide_find(di) : NULL; ty = MTLIndexTypeUInt16; il = (uint64_t)di->count * 2;
+         if (w && w->gpu) gpu = w->gpu;
+         else { void *mb; uint64_t mo; const uint8_t *src;
+-            if (!mtl_addr(di->ibuf, di->count, &mb, &mo) || !(src = [(__bridge id<MTLBuffer>)mb contents])) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
++            if (!mtl_addr(di->ibuf, di->count, &mb, &mo) || !(src = [(__bridge id<MTLBuffer>)mb contents])) { RED_COUNT("index buffer is in no memory pool, draw left out"); return; }
+             __unsafe_unretained id<MTLBuffer> ab; arena_at at = arena_take_u(((size_t)di->count * 2 + 15) & ~(size_t)15, &ab); (void)ab;
+             uint16_t *d = (uint16_t *)(void *)at.cpu; src += mo;
+             for (int32_t i = 0; i < di->count; i++) d[i] = src[i];
+             gpu = at.gpu; }
+     } else if (di) { void *mb; uint64_t mo, blen = 0;
+-        if (!mtl_gpu_addr_len(di->ibuf, (uint64_t)di->count * (di->itype == 1 ? 2 : 4), &mb, &mo, &gpu, &blen)) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
++        if (!mtl_gpu_addr_len(di->ibuf, (uint64_t)di->count * (di->itype == 1 ? 2 : 4), &mb, &mo, &gpu, &blen)) { RED_COUNT("index buffer is in no memory pool, draw left out"); return; }
+         il = blen - mo; ty = di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32; }
+     for (int i = 0; i < g_fsp_n; i++) { __unsafe_unretained id<MTLRenderPipelineState> ps = g_fsp_ps[i]; if (!ps) continue;
+         if (ps != g_enc_pso) { enc_r_pso(en, ps); g_enc_pso = ps; }
+@@ -26770,7 +26790,7 @@ static void draw_issue(__unsafe_unretained id en, MTLPrimitiveType mp, int prim,
+             uint32_t nt = prim == 7 ? (uint32_t)(di->count / 4) * 2 : di->count >= 3 ? (uint32_t)di->count - 2 : 0;
+             if (!nt) return;
+             void *mb; uint64_t mo; const uint8_t *src;
+-            if (!mtl_addr(di->ibuf, (uint64_t)di->count * isz, &mb, &mo) || !(src = [(__bridge id<MTLBuffer>)mb contents])) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
++            if (!mtl_addr(di->ibuf, (uint64_t)di->count * isz, &mb, &mo) || !(src = [(__bridge id<MTLBuffer>)mb contents])) { RED_COUNT("index buffer is in no memory pool, draw left out"); return; }
+             if (pend_hits(di->ibuf, (uint64_t)di->count * isz)) RED_ONCE(73, "triangle fan / quad index buffer has GPU-side writes in this submission: expanded from the current content");
+             src += mo;
+             __unsafe_unretained id<MTLBuffer> ab; arena_at at = arena_take_u(((size_t)nt * 12 + 15) & ~(size_t)15, &ab); (void)ab;
+@@ -26809,7 +26829,7 @@ static void draw_issue(__unsafe_unretained id en, MTLPrimitiveType mp, int prim,
+                 return;
+             }
+             void *mb; uint64_t mo; const uint8_t *src;
+-            if (!mtl_addr(di->ibuf, di->count, &mb, &mo) || !(src = [(__bridge id<MTLBuffer>)mb contents])) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
++            if (!mtl_addr(di->ibuf, di->count, &mb, &mo) || !(src = [(__bridge id<MTLBuffer>)mb contents])) { RED_COUNT("index buffer is in no memory pool, draw left out"); return; }
+             if (pend_hits(di->ibuf, di->count)) RED_ONCE(48, "8-bit index buffer has GPU-side writes in this submission and the GPU expansion failed: expanded from the current content");
+             __unsafe_unretained id<MTLBuffer> ab; arena_at at = arena_take_u(((size_t)di->count * 2 + 15) & ~(size_t)15, &ab); (void)ab;
+             uint16_t *d = (uint16_t *)(void *)at.cpu; src += mo;
+@@ -26818,7 +26838,7 @@ static void draw_issue(__unsafe_unretained id en, MTLPrimitiveType mp, int prim,
+             return;
+         }
+         uint64_t gpu, rem = 0;
+-        if (!ib_gpu_addr(di->ibuf, (uint64_t)di->count * (di->itype == 1 ? 2 : 4), &gpu, &rem)) { RED_ONCE(22, "index buffer is in no memory pool"); return; }
++        if (!ib_gpu_addr(di->ibuf, (uint64_t)di->count * (di->itype == 1 ? 2 : 4), &gpu, &rem)) { RED_COUNT("index buffer is in no memory pool, draw left out"); return; }
+         if (di->count) enc_r_draw_indexed(en, mp, di->count, di->itype == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32, gpu, rem,
+                 di->instances ? di->instances : 1, di->base_vertex, di->base_instance);
+     }

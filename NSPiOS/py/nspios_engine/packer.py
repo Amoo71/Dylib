@@ -772,8 +772,8 @@ _UE_INLINE_NEW = """        if not listing and uepak.unreal_paks(str(src), inlin
 # NRO modules (nn::ro): games load parts of their code at run time (Outlast: PhysX cooking/extensions). nxn_pack.py
 # does not collect them; the host then reports "no rewritten NRO … not in the patched modules' nro.tsv" and the game
 # crashes. Like build_ipa_from_nsp.py (collect_nros + rewrite): nro_collect.py finds them by the SHA-256 of the NRRs,
-# patch_nso.py rewrites them, nro.tsv lies next to the modules. They only get into the app with our own shell
-# (games without a profile): only its loader knows the packed NRO sections in Guest.framework (ShellPatches).
+# patch_nso.py rewrites them, nro.tsv lies next to the modules. They only get into the app with our own shell:
+# only its loader knows the packed NRO sections in Guest.framework (ShellPatches).
 def _nro_hooks(mod):
     import shutil
     for name in ('step_rewrite', 'step_guest', 'step_assemble', 'romfs_source', 'run', 'say', 'warn', 'TOOLS', 'PY'):
@@ -850,8 +850,8 @@ def _nro_hooks(mod):
         if not names:
             return orig_guest(patched, mods, stage)
         if not state['own_shell']:
-            mod.warn('the game loads %d NRO module(s), but this shell cannot hold them (only the NSPiOS shell for games '
-                     'without a profile can): they stay out' % len(names))
+            mod.warn('the game loads %d NRO module(s), but this shell cannot hold them (only the NSPiOS '
+                     'shell can): they stay out' % len(names))
             return orig_guest(patched, mods, stage)
         sys.path.insert(0, str(mod.TOOLS))
         import guest_dylib

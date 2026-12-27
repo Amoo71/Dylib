@@ -12,7 +12,7 @@
 - **Library** as 3D cases, cartridges with shiny foil or a list, with 19 themes, in English and German
 - **Unpacks** NSP, NSZ, XCI and XCZ, including RomFS and ExeFS with your own `prod.keys`
 - **Builds game apps on the device**, installs them into LiveContainer and starts them from there
-- **Games without a profile** use a separate game shell with extra fixes (experimental)
+- **Own game shell** with extra fixes and speed-ups for every game; games without a profile are experimental
 - **Per game:** graphics options, cheats and mods, touch layout, TV and second controller, shader refresh, logs to copy
 
 ## You need
