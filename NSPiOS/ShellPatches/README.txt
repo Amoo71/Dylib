@@ -132,8 +132,8 @@ They apply to the shell we build ourselves. Every game uses it; a game with a pr
     the screen at 60 Hz. DM_PRESENT_FINE=0: as before. The switch "Older frame timing" in the game's settings.
   - Shaders the picture would stand still for (depth-only passes such as shadows, compute) are prepared before the others: on the
     page before the game, in the background after "Play now", and when the game creates its programs. Finished ones stay valid.
-  - Frame generation measures no candidate twice and gives one up once it cannot win: 28 to 53 % fewer texture reads in six test
-    scenes, the same picture bit for bit (checked by running both versions of the shader's text on the CPU).
+  - Frame generation: the motion search and its check read each patch of the newer frame once. On an Apple GPU the search takes half
+    the time and the check two thirds, about a sixth of the whole; the vectors, and with them the picture, are the same bit for bit.
   - DM_GPU_MEASURE=1 (the switch "Measure graphics", off by default): the GPU time of the picture's parts as a short table, the
     twelve that cost most, about every 40 s. Lines start with "[gpu]".
   Log: "NSPiOS: display link asked for 120 Hz: ... callbacks a second", "NSPiOS: ... shaders the picture would stand still for".

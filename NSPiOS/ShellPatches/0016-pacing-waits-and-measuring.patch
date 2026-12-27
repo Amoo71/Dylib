@@ -1,17 +1,17 @@
 diff --git a/dm/gfx/msl/fgwarp.metal b/dm/gfx/msl/fgwarp.metal
-index e3c4b78..dabe41b 100644
+index e3c4b78..3c20ff5 100644
 --- a/dm/gfx/msl/fgwarp.metal
 +++ b/dm/gfx/msl/fgwarp.metal
 @@ -5,6 +5,8 @@
  //   fgw_pick                per 2x2 pixels of the picture: pick best motion among {0, global mean, 3x3 block neighbours}
  //   fgw_interp              per pixel: pick best of 4 nearest 2x2 tiles (5-tap plus), Catmull-Rom bidirectional warp,
  //                           and newer-frame fine-detail preservation (so moving camera pans keep real-frame sharpness)
-+// NSPiOS: a candidate that was measured before, or whose sum has already reached the best one's, is not measured further. Each choice is a strict "less than" over sums that
-+// only grow, so the vectors, and with them the picture, are the same as with every candidate measured in full
++// NSPiOS: fgw_search and fgw_conf read the newer frame's patch once instead of again for each candidate: half and two thirds of their GPU time, the same vectors bit for bit.
++// Giving a candidate up early, or leaving out equal ones in fgw_pick and fgw_interp, reads less but took longer (the GPU runs neighbouring pixels in step), so those are as they were
  #include <metal_stdlib>
  using namespace metal;
  
-@@ -32,10 +34,18 @@ kernel void fgw_down2(texture2d<float> src [[texture(0)]], texture2d<float, acce
+@@ -32,10 +34,15 @@ kernel void fgw_down2(texture2d<float> src [[texture(0)]], texture2d<float, acce
  
  static inline float fgw_px(texture2d<float> t, int2 q, int2 lim) { return t.read(uint2(clamp(q, int2(0), lim))).r; }
  
@@ -19,13 +19,10 @@ index e3c4b78..dabe41b 100644
 -    float c = 0;
 -    for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++)
 -        c += fabs(fgw_px(cur, q + int2(x, y), lim) - fgw_px(prev, q + d + int2(x, y), lim));
-+// Sum of differences between a (2r+1)^2 patch of cur, read once by the caller into c0, and prev at q + d; given up (at or above lim_c) once it cannot win any more
-+static float fgw_sad3(thread const float *c0, texture2d<float> prev, int2 q, int2 d, int2 lim, float lim_c) {
++// Sum of differences between a (2r+1)^2 patch of cur, read once by the caller into c0, and prev at q + d
++static float fgw_sad3(thread const float *c0, texture2d<float> prev, int2 q, int2 d, int2 lim) {
 +    float c = 0; int n = 0;
-+    for (int y = -1; y <= 1; y++) {
-+        for (int x = -1; x <= 1; x++) c += fabs(c0[n++] - fgw_px(prev, q + d + int2(x, y), lim));
-+        if (c >= lim_c) break;
-+    }
++    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c += fabs(c0[n++] - fgw_px(prev, q + d + int2(x, y), lim));
 +    return c;
 +}
 +static float fgw_sad5(thread const float *c0, texture2d<float> prev, int2 q, int2 d, int2 lim) {
@@ -34,18 +31,18 @@ index e3c4b78..dabe41b 100644
      return c;
  }
  
-@@ -43,28 +53,32 @@ kernel void fgw_search(texture2d<float> cur [[texture(0)]], texture2d<float> pre
+@@ -43,28 +50,32 @@ kernel void fgw_search(texture2d<float> cur [[texture(0)]], texture2d<float> pre
                         texture2d<float, access::write> mv [[texture(3)]], constant FgwParams &p [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {
      int2 lim = int2(cur.get_width(), cur.get_height()) - 1;
      if (g.x > uint(lim.x) || g.y > uint(lim.y)) return;
 -    int2 q = int2(g); int r = p.patch;
-+    int2 q = int2(g); const float all = 1e30f;   // the patch is 3x3 at every level (p.patch is 1)
++    int2 q = int2(g);   // the patch is 3x3 at every level (p.patch is 1)
 +    float c3[9]; int n = 0;
 +    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c3[n++] = fgw_px(cur, q + int2(x, y), lim);
      float2 base = 0;
      if (p.coarse) {
 -        float bc = fgw_sad(cur, prev, q, int2(0), r, lim);
-+        float bc = fgw_sad3(c3, prev, q, int2(0), lim, all);
++        float bc = fgw_sad3(c3, prev, q, int2(0), lim);
          int2 cl = int2(coarse.get_width(), coarse.get_height()) - 1, cq = q / 2;
 +        float2 last = 0;
          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
@@ -53,7 +50,7 @@ index e3c4b78..dabe41b 100644
 -            float c = fgw_sad(cur, prev, q, int2(round(v)), r, lim) + p.zbias * length(v);
 +            if (v.x == last.x && v.y == last.y) continue;   // the neighbour's vector, or the zero measured first
 +            last = v;
-+            float bias = p.zbias * length(v), c = fgw_sad3(c3, prev, q, int2(round(v)), lim, bc) + bias;
++            float bias = p.zbias * length(v), c = fgw_sad3(c3, prev, q, int2(round(v)), lim) + bias;
              if (c < bc) { bc = c; base = v; }
          }
      }
@@ -63,7 +60,7 @@ index e3c4b78..dabe41b 100644
          int2 d = b0 + int2(x, y);
 -        float c = fgw_sad(cur, prev, q, d, r, lim) + p.lambda * length(float2(x, y)) + p.zbias * length(float2(d));
 -        if (c < bestc) { bestc = c; best = d; }
-+        float sum = fgw_sad3(c3, prev, q, d, lim, bestc), c = sum + p.lambda * length(float2(x, y)) + p.zbias * length(float2(d));
++        float sum = fgw_sad3(c3, prev, q, d, lim), c = sum + p.lambda * length(float2(x, y)) + p.zbias * length(float2(d));
 +        if (c < bestc) { bestc = c; best = d; c0 = sum; }
      }
      float2 v = float2(best);
@@ -71,12 +68,12 @@ index e3c4b78..dabe41b 100644
 -        float c0 = fgw_sad(cur, prev, q, best, r, lim);
 -        float cl = fgw_sad(cur, prev, q, best + int2(-1, 0), r, lim), cr = fgw_sad(cur, prev, q, best + int2(1, 0), r, lim);
 -        float cu = fgw_sad(cur, prev, q, best + int2(0, -1), r, lim), cd = fgw_sad(cur, prev, q, best + int2(0, 1), r, lim);
-+        float cl = fgw_sad3(c3, prev, q, best + int2(-1, 0), lim, all), cr = fgw_sad3(c3, prev, q, best + int2(1, 0), lim, all);
-+        float cu = fgw_sad3(c3, prev, q, best + int2(0, -1), lim, all), cd = fgw_sad3(c3, prev, q, best + int2(0, 1), lim, all);
++        float cl = fgw_sad3(c3, prev, q, best + int2(-1, 0), lim), cr = fgw_sad3(c3, prev, q, best + int2(1, 0), lim);
++        float cu = fgw_sad3(c3, prev, q, best + int2(0, -1), lim), cd = fgw_sad3(c3, prev, q, best + int2(0, 1), lim);
          float dx = cl - 2.0f * c0 + cr, dy = cu - 2.0f * c0 + cd;
          if (dx > 1e-4f) v.x += clamp(0.5f * (cl - cr) / dx, -0.5f, 0.5f);
          if (dy > 1e-4f) v.y += clamp(0.5f * (cu - cd) / dy, -0.5f, 0.5f);
-@@ -96,15 +110,17 @@ kernel void fgw_conf(texture2d<float> cur [[texture(0)]], texture2d<float> prev
+@@ -96,15 +107,17 @@ kernel void fgw_conf(texture2d<float> cur [[texture(0)]], texture2d<float> prev
      int2 d = int2(round(vf));
      atomic_fetch_add_explicit((device atomic_int *)&p.gx, int(clamp(vf.x, -512.0f, 512.0f) * 16.0f), memory_order_relaxed);
      atomic_fetch_add_explicit((device atomic_int *)&p.gy, int(clamp(vf.y, -512.0f, 512.0f) * 16.0f), memory_order_relaxed);
@@ -98,68 +95,6 @@ index e3c4b78..dabe41b 100644
          if (r0 / (a + 0.004f + 0.02f * m) < float(p.sub) * 0.01f && r0 < 0.5f * r) u = 2.0f;
      }
      dst.write(float4(u), g);
-@@ -141,15 +157,33 @@ kernel void fgw_pick(texture2d<float> a [[texture(0)]], texture2d<float> b [[tex
-     float2 px1 = 1.0f / float2(a.get_width(), a.get_height());
-     float n = msz.x * msz.y;
-     float2 best_v = 0; float best = 1e9f;
--    for (int i = 0; i < 11; i++) {
-+    // The block's own vector (candidate 6) wins most of the time: measured first, its result bounds all others. A candidate above that bound loses to it later on at the latest,
-+    // so what is left of its sum does not matter; the order in which equal ones win stays as it is
-+    float2 vs[11]; float es[11], bound = 1e9f;
-+    for (int k = -1; k < 11; k++) {
-+        if (k == 6) { float e = es[6] * 0.95f; if (e < best) { best = e; best_v = vs[6]; } continue; }
-+        int i = k < 0 ? 6 : k;
-         float2 v = i == 0 ? float2(0) : i == 1 ? float2(q.gx, q.gy) / 16.0f / n / msz
-                  : mv.sample(sn, uv + float2((i - 2) % 3 - 1, (i - 2) / 3 - 1) / msz).xy / msz;
--        float2 h = 0.5f * v; float e = 0;
--        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
--            float2 o = float2(x, y) * px1 * 1.5f;
--            e += fabs(fgw_lum(a.sample(s, uv + h + o)) - fgw_lum(b.sample(s, uv - h + o)));
-+        float e = -1;
-+        if (k >= 0) {
-+            if (vs[6].x == v.x && vs[6].y == v.y) e = es[6];
-+            else for (int j = 0; j < i; j++) if (vs[j].x == v.x && vs[j].y == v.y) { e = es[j]; break; }
-+        }
-+        vs[i] = v;
-+        if (e < 0) {
-+            float2 h = 0.5f * v; e = 0;
-+            for (int y = -1; y <= 1; y++) {
-+                for (int x = -1; x <= 1; x++) {
-+                    float2 o = float2(x, y) * px1 * 1.5f;
-+                    e += fabs(fgw_lum(a.sample(s, uv + h + o)) - fgw_lum(b.sample(s, uv - h + o)));
-+                }
-+                if (e * 0.95f >= best || e * 0.95f > bound) break;   // 0.95 is the smallest weight: neither this candidate nor a later equal one can win
-+            }
-         }
--        e *= i == 0 ? 0.98f : i == 6 ? 0.95f : 1.0f;
-+        es[i] = e;
-+        if (k < 0) { bound = e * 0.95f; continue; }
-+        e *= i == 0 ? 0.98f : 1.0f;
-         if (e < best) { best = e; best_v = v; }
-     }
-     dst.write(float4(best_v, best / 9.0f, 0), g);
-@@ -166,11 +200,17 @@ kernel void fgw_interp(texture2d<float> a [[texture(0)]], texture2d<float> b [[t
-     constexpr sampler sn(filter::nearest, address::clamp_to_edge, coord::normalized);
-     float2 dsz = float2(dst.get_width(), dst.get_height()), uv = (float2(g) + 0.5f) / dsz, px1 = 1.0f / dsz;
-     float2 msz = float2(ms.get_width(), ms.get_height()), p = uv * msz - 0.5f, b0 = (floor(p) + 0.5f) / msz;
--    float best = 1e9f; float2 h = 0;
--    for (int i = 0; i < 4; i++) {
--        float2 hh = 0.5f * ms.sample(sn, b0 + float2(i & 1, i >> 1) / msz).xy; float e = 0;
-+    float best = 1e9f; float2 hs[4], h;
-+    for (int i = 0; i < 4; i++) hs[i] = 0.5f * ms.sample(sn, b0 + float2(i & 1, i >> 1) / msz).xy;
-+    h = hs[0];
-+    bool same = true;
-+    for (int i = 1; i < 4; i++) same = same && hs[i].x == h.x && hs[i].y == h.y;
-+    if (!same) for (int i = 0; i < 4; i++) {   // four equal tiles, most of a picture, leave nothing to choose
-+        float2 hh = hs[i]; float e = 0; bool seen = false;
-+        for (int j = 0; j < i; j++) seen = seen || (hs[j].x == hh.x && hs[j].y == hh.y);
-+        if (seen) continue;
-         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
--            if (x != 0 && y != 0) continue;   // 5-tap plus
-+            if ((x != 0 && y != 0) || e >= best) continue;   // 5-tap plus
-             float2 o = float2(x, y) * px1;
-             e += fabs(fgw_lum(a.sample(s, uv + hh + o)) - fgw_lum(b.sample(s, uv - hh + o)));
-         }
 diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
 index 3baccb0..9a57969 100644
 --- a/dm/gfx/nvn/nvn_mtl.m
