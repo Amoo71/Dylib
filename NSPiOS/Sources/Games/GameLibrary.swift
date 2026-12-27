@@ -46,7 +46,7 @@ struct GameEntry: Codable, Identifiable, Hashable {
     var builtShaders: Int?
     /// Title version of the game files (nil/0 = base game).
     var version: UInt32?
-    /// Formerly: "melonx" for games in the emulator MeloNX (no longer supported, such entries are ignored).
+    /// "mcla": the game comes with a program of its own (MCLA.swift), nothing is built. Formerly also "melonx" (such entries are ignored).
     var engine: String?
     /// Needs the game's Oodle decoder (that is, JIT through StikDebug), detected by the packer.
     var needsJIT: Bool?
@@ -55,6 +55,8 @@ struct GameEntry: Codable, Identifiable, Hashable {
 
     var id: String { titleID }
     var bundleName: String { "NSPiOS-\(titleID).app" }
+    /// Has a program of its own: no build, no shell, none of the shell's settings
+    var isRecomp: Bool { engine == MCLA.engineID }
     var program: GameProgram {
         GameProgram(titleID: titleID, exefs: URL(fileURLWithPath: exefsPath), romfs: URL(fileURLWithPath: romfsPath),
                     version: version ?? 0)
@@ -116,7 +118,7 @@ final class GameLibrary: ObservableObject {
         if !buildActive { BuildHeartbeat.clear() }
         let loaded: [GameEntry] = dirs.compactMap { dir in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent("game.json")) else { return nil }
-            guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil else { return nil }
+            guard var entry = try? decoder.decode(GameEntry.self, from: data), entry.engine == nil || entry.isRecomp else { return nil }
             if !buildActive { recoverInstall(entry) }
             // No build runs at launch: if it still says "Building …"/"Finishing …", the app was ended in the middle of it
             // (load() also runs whenever the app or the Games tab opens: a running build is NOT interrupted)
@@ -410,6 +412,7 @@ final class GameLibrary: ObservableObject {
     }
 
     func buildAndInstall(_ start: GameEntry, final: Bool) async {
+        guard !start.isRecomp else { return }
         // Oodle game without JIT: first StikDebug, then build, so that nobody has to switch in the middle of the build (iOS ends
         // NSPiOS in the background). All other games build without JIT as before.
         if JIT.gameNeedsJIT(start), !JIT.enabled {
@@ -551,7 +554,6 @@ final class GameLibrary: ObservableObject {
         guard let apps = LiveContainer.applicationsDir else {
             throw GameBuilderError.pack(L("Installing needs LiveContainer.", "Zum Installieren wird LiveContainer benötigt."))
         }
-        let fm = FileManager.default
         let target = apps.appendingPathComponent(entry.bundleName, isDirectory: true)
         let plistURL = app.appendingPathComponent("Info.plist")
         var plist = Self.readPlist(plistURL) ?? [:]
@@ -564,7 +566,13 @@ final class GameLibrary: ObservableObject {
         try writeLiveContainerInfo(in: app, previous: previous, entry: entry,
                                    bundleID: plist["CFBundleIdentifier"] as? String)
 
-        // Only delete the installed game once the new one is in place: its RomFS can be the only copy of the game data
+        try replaceApp(at: target, with: app)
+        Self.resetShaderPrep(target: target, entry: entry)
+    }
+
+    /// Only delete the installed game once the new one is in place: its RomFS can be the only copy of the game data
+    private func replaceApp(at target: URL, with app: URL) throws {
+        let fm = FileManager.default
         let backup = Self.backupURL(target)
         if fm.fileExists(atPath: target.path) {
             try? fm.removeItem(at: backup)
@@ -580,7 +588,6 @@ final class GameLibrary: ObservableObject {
             throw error
         }
         try? fm.removeItem(at: backup)
-        Self.resetShaderPrep(target: target, entry: entry)
     }
 
     private static func backupURL(_ target: URL) -> URL { target.appendingPathExtension("old") }
@@ -982,7 +989,7 @@ final class GameLibrary: ObservableObject {
     }
 
     private func writeEnvironment(_ entry: GameEntry, tv: Bool = false) throws {
-        guard let docs = documents(entry) else { return }
+        guard !entry.isRecomp, let docs = documents(entry) else { return }
         var entry = entry
         if let data = try? Data(contentsOf: docs.appendingPathComponent("log.txt"), options: .mappedIfSafe),
            data.range(of: Data("SetHeapSize OOM".utf8)) != nil,   // otherwise do not search the whole log (on every start)
@@ -1065,7 +1072,8 @@ final class GameLibrary: ObservableObject {
             Task { await rebuild(entry, recapture: false) }
         }
         for entry in games { repairLiveContainerInfo(entry) }
-        for entry in games where entry.state == .ready {
+        if game(MCLA.titleID) != nil { updateRecomp() }
+        for entry in games where entry.state == .ready && !entry.isRecomp {
             let count = await capturedNames(entry, live: true).count
             if captured[entry.titleID] != count { captured[entry.titleID] = count }
         }
@@ -1129,12 +1137,20 @@ final class GameLibrary: ObservableObject {
     // MARK: - Starting / deleting
 
     func launch(_ entry: GameEntry, tv: Bool = false) {
+        if entry.isRecomp {
+            guard !recompBusy else {
+                errorMessage = L("\(entry.name) is still being unpacked.", "\(entry.name) wird noch entpackt.")
+                return
+            }
+            updateRecomp()
+            if let missing = game(entry.titleID)?.lastError { errorMessage = missing; return }
+        }
         guard installedApp(entry) != nil else {
             errorMessage = L("The game is not installed in LiveContainer.", "Das Spiel ist nicht in LiveContainer installiert.")
             return
         }
         try? writeEnvironment(entry, tv: tv)
-        ModStore.syncCheats(entry, documents: documents(entry))
+        if !entry.isRecomp { ModStore.syncCheats(entry, documents: documents(entry)) }
         guard isPreparedByLiveContainer(entry) else {
             errorMessage = L("First start: open LiveContainer and tap „\(entry.name)“ in its app list. LiveContainer signs the game once – after that, Play works from NSPiOS.",
                              "Erster Start: Öffne LiveContainer und tippe dort in der App-Liste auf „\(entry.name)“. LiveContainer signiert das Spiel einmalig – danach startet es direkt aus NSPiOS.")
@@ -1156,7 +1172,14 @@ final class GameLibrary: ObservableObject {
             errorMessage = L("\(entry.name) is being built – cancel the build first.", "\(entry.name) wird gerade gebaut – brich zuerst den Bau ab.")
             return
         }
+        guard !(entry.isRecomp && recompBusy) else {
+            errorMessage = L("\(entry.name) is still being unpacked.", "\(entry.name) wird noch entpackt.")
+            return
+        }
         let fm = FileManager.default
+        if entry.isRecomp, keepSaves, let docs = documents(entry) {   // several GB of game data next to the saves
+            try? fm.removeItem(at: docs.appendingPathComponent(MCLA.dataFolder))
+        }
         if !keepSaves { PlayTime.forget(entry.titleID) }
         if !keepSaves, let docs = documents(entry) {
             try? fm.removeItem(at: docs.deletingLastPathComponent())
@@ -1168,8 +1191,64 @@ final class GameLibrary: ObservableObject {
         message = L("\(entry.name) removed", "\(entry.name) entfernt")
     }
 
+    // MARK: - Game with a program of its own (MCLA.swift)
+
+    /// Its files are being unpacked right now (FileStore)
+    var recompBusy = false
+
+    private var recompEntry: GameEntry {
+        game(MCLA.titleID) ?? GameEntry(
+            titleID: MCLA.titleID, name: MCLA.name,
+            exefsPath: Self.savedExeFS(MCLA.titleID).path,
+            romfsPath: Self.savedExeFS(MCLA.titleID).deletingLastPathComponent().appendingPathComponent("romfs").path,
+            dataUUID: MCLA.dataUUID, state: .failed, packerTag: "", expectedShaders: 0, engine: MCLA.engineID)
+    }
+
+    /// Where its data belongs, and a folder on the same volume for unpacking; nil without LiveContainer
+    func recompFolders() -> (data: URL, work: URL)? {
+        guard LiveContainer.isAvailable, let docs = documents(recompEntry) else { return nil }
+        return (docs.appendingPathComponent(MCLA.dataFolder, isDirectory: true),
+                docs.deletingLastPathComponent().appendingPathComponent("nspios-work", isDirectory: true))
+    }
+
+    /// What is there: its program (the app) and the data from the disc
+    func recompParts() -> (engine: String?, data: Bool) {
+        let entry = recompEntry
+        let version = installedApp(entry).map { Self.readPlist($0.appendingPathComponent("Info.plist"))?["CFBundleShortVersionString"] as? String ?? "?" }
+        return (version, recompFolders().map { MCLA.firstMissing(in: $0.data) == nil } ?? false)
+    }
+
+    /// Puts the app next to the other games in LiveContainer; saves and settings stay.
+    func installRecompEngine(_ app: URL) throws {
+        guard let apps = LiveContainer.applicationsDir else { throw RecompError.needsLiveContainer }
+        let entry = recompEntry
+        let target = apps.appendingPathComponent(entry.bundleName, isDirectory: true)
+        let plistURL = app.appendingPathComponent("Info.plist")
+        var plist = Self.readPlist(plistURL) ?? [:]
+        plist["CFBundleDisplayName"] = entry.name
+        try Self.writePlist(plist, to: plistURL)
+        try writeLiveContainerInfo(in: app, previous: Self.readPlist(target.appendingPathComponent("LCAppInfo.plist")), entry: entry,
+                                   bundleID: MCLA.bundleID)
+        try replaceApp(at: target, with: app)
+    }
+
+    /// Card in the Games tab with what is still missing
+    func updateRecomp() {
+        var entry = recompEntry
+        let parts = recompParts()
+        entry.state = parts.engine != nil && parts.data ? .ready : .failed
+        switch (parts.engine != nil, parts.data) {
+        case (true, true): entry.lastError = nil
+        case (true, false): entry.lastError = L("Still needed: your game (ISO, ZIP, RAR, 7z or folder)", "Fehlt noch: dein Spiel (ISO, ZIP, RAR, 7z oder Ordner)")
+        case (false, true): entry.lastError = L("Still needed: the MCLA 4iOS app (IPA)", "Fehlt noch: die App MCLA 4iOS (IPA)")
+        case (false, false): entry.lastError = L("Still needed: your game and the MCLA 4iOS app (IPA)", "Fehlt noch: dein Spiel und die App MCLA 4iOS (IPA)")
+        }
+        if entry != game(MCLA.titleID) { save(entry) }
+    }
+
     /// Rebuild: finished directly if there is a capture, otherwise a capture run.
     func rebuild(_ entry: GameEntry, recapture: Bool) async {
+        guard !entry.isRecomp else { return }
         var entry = entry
         if recapture {
             try? FileManager.default.removeItem(at: GameBuilder.gamesRoot.appendingPathComponent(entry.titleID).appendingPathComponent("vkcap"))

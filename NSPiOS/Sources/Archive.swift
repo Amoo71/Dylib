@@ -65,7 +65,7 @@ enum Archive {
     static var isAvailable: Bool { api != nil }
 
     /// Unpacks all regular files to `destination` (paths stay inside it: no "..", no absolute paths).
-    static func extract(_ source: URL, to destination: URL) throws {
+    static func extract(_ source: URL, to destination: URL, cancelled: () -> Bool = { false }) throws {
         guard let api else { throw Failure.unavailable }
         guard let a = api.new() else { throw Failure.unavailable }
         defer { _ = api.free(a) }
@@ -100,6 +100,7 @@ enum Archive {
             guard fd >= 0 else { throw Failure.failed(String(cString: strerror(errno))) }
             defer { close(fd) }
             while true {
+                if cancelled() { throw PackageError.cancelled }
                 let n = api.read(a, buffer, 1 << 16)
                 if n == 0 { break }
                 guard n > 0 else { throw Failure.failed(why()) }

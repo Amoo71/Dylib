@@ -137,7 +137,7 @@ final class GameBuilder: ObservableObject {
 
     /// The installed game has another shell than it would be built with now.
     nonisolated static func shellOutdated(_ game: GameEntry) -> Bool {
-        guard game.state == .ready, let own = ownShell?.file else { return false }
+        guard game.state == .ready, !game.isRecomp, let own = ownShell?.file else { return false }
         if usesOwnShell(game.program, settings: game.settings) { return game.builtShell != own }
         // Upstream shell: a newer one is announced as "New nxnative"; here only a game that still has our shell
         return ownShellCurrent && game.builtShell?.hasPrefix("nspios-shell-") == true

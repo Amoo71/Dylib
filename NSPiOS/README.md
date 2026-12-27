@@ -13,6 +13,8 @@
 - **Unpacks** NSP, NSZ, XCI and XCZ, including RomFS and ExeFS with your own `prod.keys`
 - **Builds game apps on the device**, installs them into LiveContainer and starts them from there
 - **Own game shell** with extra fixes and speed-ups for every game; games without a profile are experimental
+- **Midnight Club: Los Angeles – Complete Edition (Xbox 360):** recognises your disc as ISO, ZIP, RAR, 7z or folder, checks and
+  unpacks it, and installs it together with the MCLA 4iOS app that you download yourself
 - **Per game:** graphics options, cheats and mods, touch layout, TV and second controller, shader refresh, logs to copy
 
 ## You need
@@ -54,6 +56,7 @@ repository and run *Actions → Build NSPiOS IPA*. The run produces:
 | [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile) by **jhaizhou-ops** (MIT) | The native execution approach that nxnative started from |
 | **Ryujinx** shader library (MIT) | Shader translation |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross), [capstone](https://github.com/capstone-engine/capstone), [lz4](https://github.com/lz4/lz4), [zstd](https://github.com/facebook/zstd) | Shaders, code analysis, compression |
+| [MCLA 4iOS](https://github.com/KoreanSeats1/MCLA-4iOS) by **KoreanSeats1** (GPL-3.0), based on [LARecomp](https://github.com/mzzvxm/LARecomp) and [ReXGlue](https://github.com/rexglue/rexglue-sdk) | The program of Midnight Club: Los Angeles; not included, you download it yourself |
 | [Python-Apple-support](https://github.com/beeware/Python-Apple-support) by **BeeWare** | Python on iOS |
 | [switch-cheats-db](https://github.com/HamletDuFromage/switch-cheats-db), [GameBanana](https://gamebanana.com) | Cheat and mod lists, loaded in the app |
 | [FPSLocker-Warehouse](https://github.com/masagrator/FPSLocker-Warehouse) by **masagrator** and contributors | 60 fps configs, loaded in the app |

@@ -97,6 +97,8 @@ final class FileStore: ObservableObject {
         var installedRomFS: URL? = nil
         /// DLC: (game ID, DLC ID), content goes to Games/<ID>/dlc/<DLC ID>/romfs.
         var dlc: (game: String, ids: [String])? = nil
+        /// Xbox 360 game or its app (MCLA.swift)
+        var recomp = false
     }
 
     private var pending: [PendingExtraction] = []
@@ -211,7 +213,8 @@ final class FileStore: ObservableObject {
     }
 
     /// Copies NSP/XCI files into the app folder "NSP" (an instant clone on APFS).
-    func importFiles(_ urls: [URL], extractAfterwards: Bool) {
+    func importFiles(_ all: [URL], extractAfterwards: Bool) {
+        let urls = takeRecomp(all)
         guard !urls.isEmpty else { return }
         let dir = packagesDir
         let existing = packages.map(\.url)
@@ -309,7 +312,9 @@ final class FileStore: ObservableObject {
 
     /// "Unpack directly": updates, DLC and base games waiting for their update need a copy under Packages
     /// (for merging) and go through the normal import. Everything else is unpacked directly.
-    func extractDirect(_ urls: [URL]) {
+    func extractDirect(_ all: [URL]) {
+        let urls = takeRecomp(all)
+        guard !urls.isEmpty else { return }
         guard keyCount > 0 else {
             for url in urls { enqueueExtraction(of: url, securityScoped: true) }
             return
@@ -524,7 +529,9 @@ final class FileStore: ObservableObject {
     func handleOpenedURL(_ url: URL) {
         guard url.isFileURL else { return }
         let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
-        if url.resolvingSymlinksInPath().path.hasPrefix(inbox.resolvingSymlinksInPath().path) {
+        if MCLA.mayTake(url) {
+            _ = takeRecomp([url])
+        } else if url.resolvingSymlinksInPath().path.hasPrefix(inbox.resolvingSymlinksInPath().path) {
             let destination = FS.uniqueURL(in: packagesDir, fileName: url.lastPathComponent, isDirectory: false)
             do {
                 try FileManager.default.moveItem(at: url, to: destination)
@@ -672,6 +679,23 @@ final class FileStore: ObservableObject {
         startNextIfIdle()
     }
 
+    /// ISO, ZIP, IPA, RAR, 7z and folders are no Switch packages: they are recognised by their content and installed
+    /// directly, without a copy under Packages. Returns the rest.
+    func takeRecomp(_ urls: [URL]) -> [URL] {
+        let mine = urls.filter { MCLA.mayTake($0) }
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true).resolvingSymlinksInPath().path + "/"
+        for url in mine {
+            // "Open in …" leaves a copy in the inbox
+            pending.append(PendingExtraction(source: url, securityScoped: true, deleteSource: url.resolvingSymlinksInPath().path.hasPrefix(inbox),
+                                             options: PackageReader.ExtractOptions(), recomp: true))
+        }
+        if !mine.isEmpty {
+            queuedCount = pending.count
+            startNextIfIdle()
+        }
+        return urls.filter { !mine.contains($0) }
+    }
+
     func cancelExtraction() {
         pending.removeAll()
         queuedCount = 0
@@ -698,6 +722,11 @@ final class FileStore: ObservableObject {
         }
 
         beginBackgroundWork()
+
+        if next.recomp {
+            startRecompJob(next, flag: flag)
+            return
+        }
 
         if next.romfsOnly {
             startRomFSJob(next, flag: flag)
@@ -919,6 +948,58 @@ final class FileStore: ObservableObject {
                 await then(finalURL)
             }
         }
+    }
+
+    private func startRecompJob(_ next: PendingExtraction, flag: CancelFlag) {
+        let source = next.source, library = GameLibrary.shared
+        guard let folders = library.recompFolders() else {
+            finishRecompJob(source, .failure(RecompError.needsLiveContainer))
+            return
+        }
+        library.recompBusy = true
+        Task.detached(priority: .userInitiated) {
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let report: (UInt64, UInt64, String) -> Void = { done, total, file in
+                Task { @MainActor in self.updateProgress(flag: flag, done: done, total: total, file: file) }
+            }
+            MCLA.clearWork(folders.work, data: folders.data)
+            // Coordinated: a file that is still in iCloud is loaded first
+            var outcome: Result<MCLA.Outcome, Error> = .failure(RecompError.unreadable(source.lastPathComponent))
+            var problem: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: source, options: [.withoutChanges], error: &problem) { url in
+                outcome = Result {
+                    try MCLA.unpack(url, to: folders.data, work: folders.work, free: FS.freeSpace(),
+                                    cancelled: { flag.isCancelled }, progress: report)
+                }
+            }
+            if let problem { outcome = .failure(problem) }
+            if case .success(.engine(let app)) = outcome {
+                do { try await library.installRecompEngine(app) } catch { outcome = .failure(error) }
+            }
+            MCLA.clearWork(folders.work, data: folders.data)
+            if next.deleteSource, case .success = outcome { try? FileManager.default.removeItem(at: source) }
+            let result = outcome
+            await MainActor.run { self.finishRecompJob(source, result) }
+        }
+    }
+
+    private func finishRecompJob(_ source: URL, _ outcome: Result<MCLA.Outcome, Error>) {
+        let library = GameLibrary.shared
+        library.recompBusy = false
+        withAnimation(.smooth) { job = nil }
+        switch outcome {
+        case .success:
+            completedCount += 1
+            library.updateRecomp()
+            toast = library.game(MCLA.titleID)?.lastError ?? L("\(MCLA.name) is ready", "\(MCLA.name) ist bereit")
+        case .failure(PackageError.cancelled):
+            toast = L("Cancelled", "Abgebrochen")
+        case .failure(let error):
+            alert = AlertMessage(title: L("Import failed", "Import fehlgeschlagen"), message: "\(source.lastPathComponent)\n\n\(error.localizedDescription)")
+        }
+        refresh()
+        if pending.isEmpty { endBackgroundWork() } else { startNextIfIdle() }
     }
 
     private func startRomFSJob(_ next: PendingExtraction, flag: CancelFlag) {

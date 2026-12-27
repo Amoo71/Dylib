@@ -82,5 +82,6 @@ shot 14-open-failed 9 -demoTab games -demoOpen YES -demoGame 010000000ABC6000
 shot 11-cards-open 9 -demoTab games -gamesLayout cards -demoOpen YES
 shot 12-game-settings 8 -demoTab games -demoSheet settings
 shot 13-game-log 8 -demoTab games -demoSheet log
+shot 15-xbox 8 -demoTab games -demoSheet recomp
 mkdir -p "$OUT/crash"; cp ~/Library/Logs/DiagnosticReports/*NSPiOS* "$OUT/crash/" 2>/dev/null || true
 ls -la "$OUT"

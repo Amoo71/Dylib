@@ -26,12 +26,13 @@ enum GamesLayout: String, CaseIterable, Identifiable {
 
 /// Everything that opens as a sheet in the Games tab
 private enum GameSheet: Identifiable {
-    case add
+    case add, recomp
     case mods(GameEntry), otherFiles(GameEntry), settings(GameEntry), log(GameEntry), installUpdate(GameEntry), tv(GameEntry)
 
     var id: String {
         switch self {
         case .add: return "add"
+        case .recomp: return "recomp"
         case .mods(let g): return "mods-\(g.titleID)"
         case .otherFiles(let g): return "files-\(g.titleID)"
         case .settings(let g): return "settings-\(g.titleID)"
@@ -298,7 +299,7 @@ struct GamesView: View {
                 OpenCaseView(game: game, art: artStore.art[id], facts: facts(game), captured: captured(game),
                              live: live(game), busy: isBuilding(game), start: openFrom,
                              play: { library.launch(library.game(id) ?? game) },
-                             showLog: { sheet = .log(game) },
+                             showLog: { sheet = game.isRecomp ? .recomp : .log(game) },
                              cancelBuild: { library.cancelBuild(game) },
                              closed: { opened = nil; opening = nil }) { menu(for: game) }
                     .id(id)
@@ -334,7 +335,7 @@ struct GamesView: View {
     private func tap(_ game: GameEntry) {
         switch game.state {
         case .ready, .needsCapture: library.launch(game)
-        case .failed: sheet = .log(game)
+        case .failed: sheet = game.isRecomp ? .recomp : .log(game)
         case .building, .buildingFinal: break
         }
     }
@@ -350,8 +351,10 @@ struct GamesView: View {
     private func sheetContent(_ item: GameSheet) -> some View {
         switch item {
         case .add:
-            GamePicker(folder: store.extractedDir) { program in Task { await library.add(program) } }
+            GamePicker(folder: store.extractedDir, recomp: { sheet = .recomp }) { program in Task { await library.add(program) } }
                 .presentationDetents([.medium, .large])
+        case .recomp:
+            RecompSheet().presentationDetents([.large])
         case .mods(let game):
             ModsSheet(game: game).presentationDetents([.medium, .large])
         case .otherFiles(let game):
@@ -375,7 +378,7 @@ struct GamesView: View {
     private func demoOpen() async {
         if let name = UserDefaults.standard.string(forKey: "demoSheet") {
             try? await Task.sleep(for: .seconds(2))
-            if let game = library.games.first { sheet = name == "log" ? .log(game) : .settings(game) }
+            if name == "recomp" { sheet = .recomp } else if let game = library.games.first { sheet = name == "log" ? .log(game) : .settings(game) }
             return
         }
         if UserDefaults.standard.bool(forKey: "demoBuild") {   // UITests/MenuTests.swift
@@ -405,6 +408,7 @@ private struct GameMenu: View {
         let library = GameLibrary.shared
         let running = GameBuilder.shared.running
         let fresh = library.newShaders(game)
+        if game.isRecomp { recompMenu } else {
         // Only what can be used right now; the rarer entries are in "More", so that the menu fits next to the cartridge
         Section {
             if !building, library.installedApp(game) != nil {
@@ -451,6 +455,23 @@ private struct GameMenu: View {
             } else {
                 Button(role: .destructive) { deleteFor = game } label: { Label(L("Delete", "Löschen"), systemImage: "trash") }
             }
+        }
+        }
+    }
+
+    /// The game has its own settings page at its start
+    @ViewBuilder
+    private var recompMenu: some View {
+        Section {
+            if game.state == .ready {
+                Button { GameLibrary.shared.launch(game) } label: { Label(L("Play", "Spielen"), systemImage: "play.fill") }
+            }
+            Button { sheet = .recomp } label: { Label(L("Game files", "Spieldateien"), systemImage: "externaldrive") }
+            covers
+            Button { sheet = .log(game) } label: { Label(L("Logs", "Logs"), systemImage: "doc.text.magnifyingglass") }
+        }
+        Section {
+            Button(role: .destructive) { deleteFor = game } label: { Label(L("Delete", "Löschen"), systemImage: "trash") }
         }
     }
 
@@ -559,12 +580,13 @@ private struct GamePicker: View {
     let folder: URL
     var only: String?
     var title: String = L("Add game", "Spiel hinzufügen")
+    var recomp: (() -> Void)?
     let onPick: (GameProgram) -> Void
     @State private var programs: [GameProgram]?
 
     var body: some View {
         if let programs {
-            AddGameSheet(programs: programs, title: title, onPick: onPick)
+            AddGameSheet(programs: programs, title: title, recomp: recomp, onPick: onPick)
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -582,6 +604,8 @@ private struct GamePicker: View {
 struct AddGameSheet: View {
     let programs: [GameProgram]
     var title: String = L("Add game", "Spiel hinzufügen")
+    /// Opens the page of the Xbox 360 game
+    var recomp: (() -> Void)?
     let onPick: (GameProgram) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -629,6 +653,14 @@ struct AddGameSheet: View {
                     .foregroundStyle(.primary)
                     .disabled(!program.isSupported)
                     .listRowBackground(Theme.rowBackground)
+                }
+                if let recomp {
+                    Section("Xbox 360") {
+                        Button(action: recomp) {
+                            Label(MCLA.name, systemImage: "car.side.fill")
+                        }
+                        .listRowBackground(Theme.rowBackground)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -1059,14 +1091,16 @@ struct GameLogSheet: View {
                 if loading { ProgressView() }
             }
             .safeAreaInset(edge: .top) {
-                Picker("", selection: $kind) {
-                    Text(L("Game log", "Spiel-Log")).tag(0)
-                    Text(L("Build log", "Build-Log")).tag(1)
-                    Text(L("Shaders", "Shader")).tag(2)
+                if !game.isRecomp {   // nothing is built there
+                    Picker("", selection: $kind) {
+                        Text(L("Game log", "Spiel-Log")).tag(0)
+                        Text(L("Build log", "Build-Log")).tag(1)
+                        Text(L("Shaders", "Shader")).tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 6)
             }
             .safeAreaInset(edge: .bottom) {
                 Button { Task { await copyAll() } } label: {
@@ -1134,9 +1168,29 @@ struct GameLogSheet: View {
         let header = kind != 0 ? "" : "state: \(game.state.rawValue) · shaders captured: \(library.capturedCount(game))/\(game.expectedShaders)"
             + " · prepared by LiveContainer: \(library.isPreparedByLiveContainer(game) ? "yes" : "no")\n"
         let docs = kind == 0 ? library.documents(game) : nil
+        if game.isRecomp {
+            guard kind == 0 else { return "" }
+            let parts = library.recompParts()
+            let start = header + "program: \(parts.engine ?? "missing") · game data: \(parts.data ? "complete" : "missing")\n"
+            return await Task.detached(priority: .userInitiated) { recompLog(start, docs: docs) }.value
+        }
         return await Task.detached(priority: .userInitiated) {
             kind == 0 ? gameLog(header, docs: docs) : kind == 1 ? latestLog(game) : shaderLog(game)
         }.value
+    }
+
+    /// What the game's own program writes (Library/Application Support/MCLA): status always, details only with Retail Mode off.
+    nonisolated static func recompLog(_ start: String, docs: URL?) -> String {
+        guard let docs else { return start + "(no LiveContainer data folder)" }
+        let folder = docs.deletingLastPathComponent().appendingPathComponent("Library/Application Support/MCLA", isDirectory: true)
+        var text = start
+        let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["txt", "log"].contains($0.pathExtension) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for url in files {
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
+            text += "\n== \(url.lastPathComponent)\n" + (data.count > 200_000 ? "…\n" : "") + String(decoding: data.suffix(200_000), as: UTF8.self) + "\n"
+        }
+        return files.isEmpty ? text + "(no log yet – start the game once; Graphics › Retail Mode off writes more)" : text
     }
 
     /// log.txt of the game shell (the game's Documents in LiveContainer) plus shader status.

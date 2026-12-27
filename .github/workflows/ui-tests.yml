@@ -36,6 +36,8 @@ jobs:
             unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
             echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"
           fi
+      - name: Xbox discs
+        run: ./scripts/test_xbox/run.sh
       - name: Dependencies
         env:
           GITHUB_TOKEN: ${{ github.token }}

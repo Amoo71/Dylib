@@ -32,6 +32,7 @@ struct GameFacts: Equatable, Sendable {
         facts.lastPlayed = PlayTime.lastPlayed(game.titleID)
         facts.playTime = PlayTime.total(game.titleID, documents: LiveContainer.dataRoot?.appendingPathComponent(container, isDirectory: true)
             .appendingPathComponent("Documents", isDirectory: true))
+        if game.isRecomp { return facts }   // no profile, no shell
         facts.experimental = program.isExperimental
         facts.shellOutdated = GameBuilder.shellOutdated(game)
         facts.newNxnative = !facts.shellOutdated && game.state == .ready && game.packerTag != GameBuilder.shellTag
