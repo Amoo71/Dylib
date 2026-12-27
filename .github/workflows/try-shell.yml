@@ -1,0 +1,79 @@
+name: Try shell
+on:
+  push:
+    branches: ["**"]
+    paths: [".github/workflows/try-shell.yml", ".github/try/**"]
+permissions:
+  contents: read
+concurrency:
+  group: try-shell-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  shell:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [new, base]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sources
+        run: |
+          cd NSPiOS; mkdir -p "$RUNNER_TEMP/sp"
+          [ "${{ matrix.v }}" = new ] || rm ShellPatches/0016-*
+          grep -q ns2ios-shell scripts/fetch_deps.sh && bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          # build_shell.sh up to its own patches and the SDK shims
+          sed -e '/^# Save the symbol table/,$d' -e "s|^W=.*|W=$RUNNER_TEMP/w; mkdir -p \$W|" scripts/build_shell.sh > scripts/prep.sh
+          bash scripts/prep.sh "$RUNNER_TEMP/out" x
+      - name: Tests
+        run: |
+          TRY="$PWD/.github/try"; export GAME=0100000000010000
+          cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m
+          if [ "${{ matrix.v }}" = new ]; then
+            clang -O1 -fobjc-arc -framework Metal -framework Foundation -framework CoreGraphics -o "$RUNNER_TEMP/fgcmp" "$TRY/fgcmp.m" && "$RUNNER_TEMP/fgcmp" "$TRY/fgwarp_old.metal" msl/fgwarp.metal || echo "RESULT fgcmp FAILED"
+          fi
+          cd tests; cp "$TRY/t_fine.m" .
+          printf 't_fine: $(OBJ_DIR)/t/t_fine.m.o $(MTL_T_OBJ)\n\tclang $(CFLAGS) -fobjc-arc -o $@ $^ $(FW)\n' >> Makefile
+          sed -i '' 's/^static _Atomic int g_classic_ok;/static _Atomic int g_classic_ok = 1;/' ../nvn/nvn_mtl.m; grep -c 'g_classic_ok = 1' ../nvn/nvn_mtl.m
+          cat > one.sh <<'X'
+          t=$1; if [ -x $t ]; then perl -e 'alarm 100; exec @ARGV' ./$t > $t.out 2>&1; r=$?
+            echo "RESULT $2$t exit $r fails $(grep -c FAIL $t.out) passes $(grep -c PASS $t.out)
+          $(grep -E 'FAIL|Assert|FATAL' $t.out | head -15 | cut -c1-220)
+          $(tail -2 $t.out | cut -c1-220)"
+          else echo "RESULT $2$t not built $(make GAME=$GAME $t 2>&1 | grep -E 'error|No rule|not found|Undefined' | head -5)"; fi
+          X
+          T="t_link_ticks t_link_latch_cb t_link_drain t_link_latch t_framegen t_pace t_present_snap t_present_queue t_present_history t_present_rescue t_present_lifetime t_present_copy t_present_alloc t_pool_chunks t_cpu_tex t_pend_index"
+          [ "${{ matrix.v }}" = base ] || T="t_fine $T"
+          make GAME=$GAME -k -j4 $T > all.build 2>&1 || true
+          for t in $T; do bash one.sh $t || true; done
+          if [ "${{ matrix.v }}" = new ]; then cat t_fine.out; grep -E "nvn_mtl.m.*(warning|error)" all.build | sort -u | head -20; for t in t_link_ticks t_present_queue t_framegen; do DM_PRESENT_FINE=1 bash one.sh $t fine- || true; done; fi
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Tools
+        run: |
+          if ! command -v xcodegen >/dev/null; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip
+            unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+            echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"; export PATH="$RUNNER_TEMP/xg/xcodegen/bin:$PATH"
+          fi
+          xcodegen --version
+          python3 -m pip install --quiet --break-system-packages fonttools || true
+      - name: Phone build
+        run: |
+          cd NSPiOS; bash scripts/fetch_deps.sh > "$RUNNER_TEMP/deps.log" 2>&1 || tail -20 "$RUNNER_TEMP/deps.log"
+          bash scripts/build_shell.sh "$PWD/dist-shell" x > shell-build.log 2>&1 && echo built || echo "NOT BUILT"
+          grep -hE "error:|FAIL|warning:.*(nspios|hle_nvn|nvn_queue)" shell-build.log shell-xcodebuild.log 2>/dev/null | sort -u | head -40; tail -25 shell-build.log
+          test -s dist-shell/x.zip

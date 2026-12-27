@@ -1,0 +1,459 @@
+diff --git a/dm/gfx/msl/fgwarp.metal b/dm/gfx/msl/fgwarp.metal
+index e3c4b78..dabe41b 100644
+--- a/dm/gfx/msl/fgwarp.metal
++++ b/dm/gfx/msl/fgwarp.metal
+@@ -5,6 +5,8 @@
+ //   fgw_pick                per 2x2 pixels of the picture: pick best motion among {0, global mean, 3x3 block neighbours}
+ //   fgw_interp              per pixel: pick best of 4 nearest 2x2 tiles (5-tap plus), Catmull-Rom bidirectional warp,
+ //                           and newer-frame fine-detail preservation (so moving camera pans keep real-frame sharpness)
++// NSPiOS: a candidate that was measured before, or whose sum has already reached the best one's, is not measured further. Each choice is a strict "less than" over sums that
++// only grow, so the vectors, and with them the picture, are the same as with every candidate measured in full
+ #include <metal_stdlib>
+ using namespace metal;
+ 
+@@ -32,10 +34,18 @@ kernel void fgw_down2(texture2d<float> src [[texture(0)]], texture2d<float, acce
+ 
+ static inline float fgw_px(texture2d<float> t, int2 q, int2 lim) { return t.read(uint2(clamp(q, int2(0), lim))).r; }
+ 
+-static float fgw_sad(texture2d<float> cur, texture2d<float> prev, int2 q, int2 d, int r, int2 lim) {
+-    float c = 0;
+-    for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++)
+-        c += fabs(fgw_px(cur, q + int2(x, y), lim) - fgw_px(prev, q + d + int2(x, y), lim));
++// Sum of differences between a (2r+1)^2 patch of cur, read once by the caller into c0, and prev at q + d; given up (at or above lim_c) once it cannot win any more
++static float fgw_sad3(thread const float *c0, texture2d<float> prev, int2 q, int2 d, int2 lim, float lim_c) {
++    float c = 0; int n = 0;
++    for (int y = -1; y <= 1; y++) {
++        for (int x = -1; x <= 1; x++) c += fabs(c0[n++] - fgw_px(prev, q + d + int2(x, y), lim));
++        if (c >= lim_c) break;
++    }
++    return c;
++}
++static float fgw_sad5(thread const float *c0, texture2d<float> prev, int2 q, int2 d, int2 lim) {
++    float c = 0; int n = 0;
++    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) c += fabs(c0[n++] - fgw_px(prev, q + d + int2(x, y), lim));
+     return c;
+ }
+ 
+@@ -43,28 +53,32 @@ kernel void fgw_search(texture2d<float> cur [[texture(0)]], texture2d<float> pre
+                        texture2d<float, access::write> mv [[texture(3)]], constant FgwParams &p [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {
+     int2 lim = int2(cur.get_width(), cur.get_height()) - 1;
+     if (g.x > uint(lim.x) || g.y > uint(lim.y)) return;
+-    int2 q = int2(g); int r = p.patch;
++    int2 q = int2(g); const float all = 1e30f;   // the patch is 3x3 at every level (p.patch is 1)
++    float c3[9]; int n = 0;
++    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c3[n++] = fgw_px(cur, q + int2(x, y), lim);
+     float2 base = 0;
+     if (p.coarse) {
+-        float bc = fgw_sad(cur, prev, q, int2(0), r, lim);
++        float bc = fgw_sad3(c3, prev, q, int2(0), lim, all);
+         int2 cl = int2(coarse.get_width(), coarse.get_height()) - 1, cq = q / 2;
++        float2 last = 0;
+         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+             float2 v = coarse.read(uint2(clamp(cq + int2(x, y), int2(0), cl))).xy * 2.0f;
+-            float c = fgw_sad(cur, prev, q, int2(round(v)), r, lim) + p.zbias * length(v);
++            if (v.x == last.x && v.y == last.y) continue;   // the neighbour's vector, or the zero measured first
++            last = v;
++            float bias = p.zbias * length(v), c = fgw_sad3(c3, prev, q, int2(round(v)), lim, bc) + bias;
+             if (c < bc) { bc = c; base = v; }
+         }
+     }
+-    int2 b0 = int2(round(base)), best = b0; float bestc = 1e30f;
++    int2 b0 = int2(round(base)), best = b0; float bestc = 1e30f, c0 = 0;
+     for (int y = -p.R; y <= p.R; y++) for (int x = -p.R; x <= p.R; x++) {
+         int2 d = b0 + int2(x, y);
+-        float c = fgw_sad(cur, prev, q, d, r, lim) + p.lambda * length(float2(x, y)) + p.zbias * length(float2(d));
+-        if (c < bestc) { bestc = c; best = d; }
++        float sum = fgw_sad3(c3, prev, q, d, lim, bestc), c = sum + p.lambda * length(float2(x, y)) + p.zbias * length(float2(d));
++        if (c < bestc) { bestc = c; best = d; c0 = sum; }
+     }
+     float2 v = float2(best);
+     if (p.sub) {
+-        float c0 = fgw_sad(cur, prev, q, best, r, lim);
+-        float cl = fgw_sad(cur, prev, q, best + int2(-1, 0), r, lim), cr = fgw_sad(cur, prev, q, best + int2(1, 0), r, lim);
+-        float cu = fgw_sad(cur, prev, q, best + int2(0, -1), r, lim), cd = fgw_sad(cur, prev, q, best + int2(0, 1), r, lim);
++        float cl = fgw_sad3(c3, prev, q, best + int2(-1, 0), lim, all), cr = fgw_sad3(c3, prev, q, best + int2(1, 0), lim, all);
++        float cu = fgw_sad3(c3, prev, q, best + int2(0, -1), lim, all), cd = fgw_sad3(c3, prev, q, best + int2(0, 1), lim, all);
+         float dx = cl - 2.0f * c0 + cr, dy = cu - 2.0f * c0 + cd;
+         if (dx > 1e-4f) v.x += clamp(0.5f * (cl - cr) / dx, -0.5f, 0.5f);
+         if (dy > 1e-4f) v.y += clamp(0.5f * (cu - cd) / dy, -0.5f, 0.5f);
+@@ -96,15 +110,17 @@ kernel void fgw_conf(texture2d<float> cur [[texture(0)]], texture2d<float> prev
+     int2 d = int2(round(vf));
+     atomic_fetch_add_explicit((device atomic_int *)&p.gx, int(clamp(vf.x, -512.0f, 512.0f) * 16.0f), memory_order_relaxed);
+     atomic_fetch_add_explicit((device atomic_int *)&p.gy, int(clamp(vf.y, -512.0f, 512.0f) * 16.0f), memory_order_relaxed);
+-    float r = fgw_sad(cur, prev, int2(g), d, 2, lim) / 25.0f;
++    float c5[25]; int n = 0;
++    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) c5[n++] = fgw_px(cur, int2(g) + int2(x, y), lim);
++    float r = fgw_sad5(c5, prev, int2(g), d, lim) / 25.0f;
+     float m = 0, a = 0;
+-    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) m += fgw_px(cur, int2(g) + int2(x, y), lim);
++    for (int i = 0; i < 25; i++) m += c5[i];
+     m /= 25.0f;
+-    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) a += fabs(fgw_px(cur, int2(g) + int2(x, y), lim) - m);
++    for (int i = 0; i < 25; i++) a += fabs(c5[i] - m);
+     a /= 25.0f;
+     float rel = r / (a + 0.004f + 0.02f * m), u = smoothstep(p.lambda, p.zbias, rel);
+     if (p.sub > 0 && length(vf) >= 1.0f && a > 0.01f) {
+-        float r0 = fgw_sad(cur, prev, int2(g), int2(0), 2, lim) / 25.0f;
++        float r0 = fgw_sad5(c5, prev, int2(g), int2(0), lim) / 25.0f;
+         if (r0 / (a + 0.004f + 0.02f * m) < float(p.sub) * 0.01f && r0 < 0.5f * r) u = 2.0f;
+     }
+     dst.write(float4(u), g);
+@@ -141,15 +157,33 @@ kernel void fgw_pick(texture2d<float> a [[texture(0)]], texture2d<float> b [[tex
+     float2 px1 = 1.0f / float2(a.get_width(), a.get_height());
+     float n = msz.x * msz.y;
+     float2 best_v = 0; float best = 1e9f;
+-    for (int i = 0; i < 11; i++) {
++    // The block's own vector (candidate 6) wins most of the time: measured first, its result bounds all others. A candidate above that bound loses to it later on at the latest,
++    // so what is left of its sum does not matter; the order in which equal ones win stays as it is
++    float2 vs[11]; float es[11], bound = 1e9f;
++    for (int k = -1; k < 11; k++) {
++        if (k == 6) { float e = es[6] * 0.95f; if (e < best) { best = e; best_v = vs[6]; } continue; }
++        int i = k < 0 ? 6 : k;
+         float2 v = i == 0 ? float2(0) : i == 1 ? float2(q.gx, q.gy) / 16.0f / n / msz
+                  : mv.sample(sn, uv + float2((i - 2) % 3 - 1, (i - 2) / 3 - 1) / msz).xy / msz;
+-        float2 h = 0.5f * v; float e = 0;
+-        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+-            float2 o = float2(x, y) * px1 * 1.5f;
+-            e += fabs(fgw_lum(a.sample(s, uv + h + o)) - fgw_lum(b.sample(s, uv - h + o)));
++        float e = -1;
++        if (k >= 0) {
++            if (vs[6].x == v.x && vs[6].y == v.y) e = es[6];
++            else for (int j = 0; j < i; j++) if (vs[j].x == v.x && vs[j].y == v.y) { e = es[j]; break; }
++        }
++        vs[i] = v;
++        if (e < 0) {
++            float2 h = 0.5f * v; e = 0;
++            for (int y = -1; y <= 1; y++) {
++                for (int x = -1; x <= 1; x++) {
++                    float2 o = float2(x, y) * px1 * 1.5f;
++                    e += fabs(fgw_lum(a.sample(s, uv + h + o)) - fgw_lum(b.sample(s, uv - h + o)));
++                }
++                if (e * 0.95f >= best || e * 0.95f > bound) break;   // 0.95 is the smallest weight: neither this candidate nor a later equal one can win
++            }
+         }
+-        e *= i == 0 ? 0.98f : i == 6 ? 0.95f : 1.0f;
++        es[i] = e;
++        if (k < 0) { bound = e * 0.95f; continue; }
++        e *= i == 0 ? 0.98f : 1.0f;
+         if (e < best) { best = e; best_v = v; }
+     }
+     dst.write(float4(best_v, best / 9.0f, 0), g);
+@@ -166,11 +200,17 @@ kernel void fgw_interp(texture2d<float> a [[texture(0)]], texture2d<float> b [[t
+     constexpr sampler sn(filter::nearest, address::clamp_to_edge, coord::normalized);
+     float2 dsz = float2(dst.get_width(), dst.get_height()), uv = (float2(g) + 0.5f) / dsz, px1 = 1.0f / dsz;
+     float2 msz = float2(ms.get_width(), ms.get_height()), p = uv * msz - 0.5f, b0 = (floor(p) + 0.5f) / msz;
+-    float best = 1e9f; float2 h = 0;
+-    for (int i = 0; i < 4; i++) {
+-        float2 hh = 0.5f * ms.sample(sn, b0 + float2(i & 1, i >> 1) / msz).xy; float e = 0;
++    float best = 1e9f; float2 hs[4], h;
++    for (int i = 0; i < 4; i++) hs[i] = 0.5f * ms.sample(sn, b0 + float2(i & 1, i >> 1) / msz).xy;
++    h = hs[0];
++    bool same = true;
++    for (int i = 1; i < 4; i++) same = same && hs[i].x == h.x && hs[i].y == h.y;
++    if (!same) for (int i = 0; i < 4; i++) {   // four equal tiles, most of a picture, leave nothing to choose
++        float2 hh = hs[i]; float e = 0; bool seen = false;
++        for (int j = 0; j < i; j++) seen = seen || (hs[j].x == hh.x && hs[j].y == hh.y);
++        if (seen) continue;
+         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+-            if (x != 0 && y != 0) continue;   // 5-tap plus
++            if ((x != 0 && y != 0) || e >= best) continue;   // 5-tap plus
+             float2 o = float2(x, y) * px1;
+             e += fabs(fgw_lum(a.sample(s, uv + hh + o)) - fgw_lum(b.sample(s, uv - hh + o)));
+         }
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 3baccb0..9a57969 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -2871,10 +2871,12 @@ static const void *g_gp_e;   // the encoder g_gp_cur belongs to: m4_end also end
+ static _Atomic int g_gp_busy;   // a periodic profile's report has not been printed yet: the heap is still being read
+ static uint64_t g_bw_load, g_bw_store, g_gp_bw_l0, g_gp_bw_s0;   // the bandwidth ledger (defined with the pass statistics below) and its values at the last render pass end
+ static uint64_t g_stat_pass, g_stat_draw; static _Atomic uint64_t g_cur_frame; static uint32_t g_seg; static uint32_t g_gp_copies, g_gp_disp, g_gp_ubd;   // copies / dispatches encoded (for the compute encoders' labels)
++static int g_gp_sum;   // NSPiOS: DM_GPU_MEASURE=1: gp_sum's short table instead of a line for every encoder
+ static int gp_active(void) {
+     if (__builtin_expect(g_gp_f0 == -1, 1)) return 0;
+     if (g_gp_f0 == -2) { const char *e = getenv("DM_NVN_GPUPROF");
+         if (e && !strncmp(e, "every:", 6)) { g_gp_every = atol(e + 6); g_gp_f0 = g_gp_every > 0 ? 0 : -1; if (g_gp_every > 0) MLOG("DM_NVN_GPUPROF: one frame in every %ld profiled", g_gp_every); }
++        else if (!e && (e = getenv("DM_GPU_MEASURE")) && !strcmp(e, "1")) { g_gp_sum = 1; g_gp_every = 20; g_gp_f0 = 0; MLOG("NSPiOS: measuring the GPU time of the picture's parts (DM_GPU_MEASURE=1), one frame in 20"); }
+         else { g_gp_f0 = e ? atol(e) : -1; g_gp_f1 = e && strchr(e, '-') ? atol(strchr(e, '-') + 1) : g_gp_f0; }
+         if (g_gp_f0 < 0) return 0; }
+     long f = (long)atomic_load(&g_cur_frame);
+@@ -2921,9 +2923,38 @@ static void gp_end(id e) {   // right before that encoder ends
+     if (g_gp_lab[k].kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_gp_heap atIndex:2 * k + 1];
+     else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_gp_heap atIndex:2 * k + 1];
+ }
++// NSPiOS: DM_GPU_MEASURE=1: the encoders of 60 measured frames, added up by what they draw into, the twelve that take most as one line each (about every 40 s at 30 fps). A pass's time
++// runs from its first vertex work to its last pixel, and the GPU overlaps passes, so the parts add up to more than the frame ("whole frame": first start to last end)
++static double g_fg_gpu_last;   // nvn_fg.inc
++typedef struct { gp_lab l; uint32_t n; uint64_t draws, ld, st; double us, max; } gp_acc;
++static void gp_sum(int n, const gp_lab *lab, const uint64_t *t, double tick_ns) {   // one at a time (g_gp_busy)
++    enum { GS_ACC = 192, GS_FRAMES = 60, GS_SHOW = 12 };
++    static gp_acc *a; static int na, frames; static double span, all; static uint64_t enc;
++    if (!a) a = calloc(GS_ACC, sizeof *a); if (!a) return;
++    uint64_t t0 = 0, t1 = 0;
++    for (int i = 0; i < n; i++) { uint64_t b = t[2 * i], e = t[2 * i + 1]; if (!b || !e || e < b) continue;
++        const gp_lab *l = &lab[i]; double us = (e - b) * tick_ns / 1e3; int r = l->kind == 'R', k = 0;
++        if (!t0 || b < t0) t0 = b; if (e > t1) t1 = e;
++        for (; k < na; k++) { const gp_lab *x = &a[k].l; if (x->kind == l->kind && (!r || (x->w == l->w && x->h == l->h && x->nc == l->nc && x->depth == l->depth && x->cfmt == l->cfmt && x->dfmt == l->dfmt))) break; }
++        if (k == na) { if (na == GS_ACC) continue; a[na++] = (gp_acc){.l = *l}; }
++        a[k].n++; a[k].us += us; if (us > a[k].max) a[k].max = us;
++        a[k].draws += r ? l->draws : l->w; a[k].ld += l->ld_kb; a[k].st += l->st_kb; all += us; enc++; }
++    span += (t1 - t0) * tick_ns / 1e6;
++    if (++frames < GS_FRAMES) return;
++    MLOG("[gpu] %d frames: whole frame %.2f ms, parts together %.2f ms, %.0f parts a frame, %d kinds; frame generation %.2f ms", frames, span / frames, all / 1e3 / frames, (double)enc / frames, na, g_fg_gpu_last * 1e3);
++    for (int s = 0; s < GS_SHOW; s++) { int m = -1; for (int k = 0; k < na; k++) if (a[k].n && (m < 0 || a[k].us > a[m].us)) m = k;
++        if (m < 0) break;
++        gp_acc *x = &a[m]; double f = frames;
++        if (x->l.kind == 'R') MLOG("[gpu] %6.2f ms  %ux%u, %u colour (format %u)%s: %.1f a frame, %.0f draws, load %.1f MB, store %.1f MB, longest %.2f ms", x->us / 1e3 / f, x->l.w, x->l.h, x->l.nc, x->l.cfmt, x->l.depth ? ", depth" : "",
++                                   x->n / f, x->draws / f, x->ld / 1024.0 / f, x->st / 1024.0 / f, x->max / 1e3);
++        else MLOG("[gpu] %6.2f ms  compute and copies: %.1f a frame, %.0f dispatches, longest %.2f ms", x->us / 1e3 / f, x->n / f, x->draws / f, x->max / 1e3);
++        x->n = 0; }
++    na = frames = 0; span = all = 0; enc = 0; memset(a, 0, GS_ACC * sizeof *a);
++}
+ static void gp_report(int n, gp_lab *lab, uint64_t frame) {   // the frame's last command buffer has completed
+     NSData *r = [g_gp_heap resolveCounterRange:NSMakeRange(0, 2 * n)]; const uint64_t *t = r.bytes; if (!t) { free(lab); atomic_store(&g_gp_busy, 0); return; }
+     double tick_ns = 1e9 / (double)[g_dev queryTimestampFrequency], tot[2] = {0}, span = 0; uint64_t t0 = 0, t1 = 0, ld = 0, st = 0; int np = 0;
++    if (g_gp_sum) { gp_sum(n, lab, t, tick_ns); free(lab); atomic_store(&g_gp_busy, 0); return; }
+     // DM_NVN_GPUPROF_MIN=<ms> (with every:<n>): report only frames whose encoders took at least that long in all, and one frame in 600 below it for comparison
+     static double min_ms = -1; static uint64_t quiet; if (min_ms < 0) { const char *e = getenv("DM_NVN_GPUPROF_MIN"); min_ms = e ? atof(e) : 0; if (min_ms > 0) MLOG("DM_NVN_GPUPROF_MIN: frames under %.1f ms of encoder time are not reported (one in 600 is)", min_ms); }
+     if (min_ms > 0) { double sum = 0; for (int i = 0; i < n; i++) { uint64_t a = t[2 * i], b = t[2 * i + 1]; if (a && b && b >= a) sum += (b - a) * tick_ns / 1e6; }
+@@ -14112,7 +14143,9 @@ static void warm_enqueue(WarmItem *item);
+ // draw out (ahead_miss, the submit thread; "now", in order, three at a time). Only the store gets the result, no object is kept: the draw then loads it in about a millisecond.
+ // g_ah_state: 1 waiting in "later", 2 taken (compiled, being compiled or being loaded by a draw)
+ static pthread_mutex_t g_ah_mu = PTHREAD_MUTEX_INITIALIZER;
+-static NSMutableDictionary<NSString *, NSNumber *> *g_ah_state; static NSMutableArray<NSString *> *g_ah_now, *g_ah_later; static int g_ah_run, g_ah_paused;
++// NSPiOS: whether the shader with this key is one a draw has to wait for (dm_shader_prep.m must_wait: compute, depth-only passes); 0 when the page before the game did not sort them
++__attribute__((weak)) int nspios_shader_must(const char *key16) { (void)key16; return 0; }
++static NSMutableDictionary<NSString *, NSNumber *> *g_ah_state; static NSMutableArray<NSString *> *g_ah_now, *g_ah_later; static int g_ah_run, g_ah_paused, g_ah_must;   // g_ah_must: how many at the end of "later" are waited for
+ static _Atomic uint64_t g_ah_made, g_ah_ns;
+ static void ahead_compile(NSString *pc) {
+     NSData *d = msl_data([NSString stringWithFormat:@"%@/%@.metallib", msl_dir_at(msl_lib_index(pc)), pc]);
+@@ -14128,8 +14161,8 @@ static void ahead_run(void) {
+         NSString *pc = nil; int now = 0; NSProcessInfoThermalState th = NSProcessInfo.processInfo.thermalState;
+         pthread_mutex_lock(&g_ah_mu);
+         if (g_ah_now.count) { pc = g_ah_now.firstObject; [g_ah_now removeObjectAtIndex:0]; now = 1; }
+-        else if (g_ah_run <= 2 && th < NSProcessInfoThermalStateSerious) while (g_ah_later.count) {
+-            NSString *k = g_ah_later.lastObject; [g_ah_later removeLastObject];
++        else if (g_ah_run <= 2 && th < NSProcessInfoThermalStateSerious) while (g_ah_later.count) {   // those a draw waits for lie at the end (ahead_add)
++            NSString *k = g_ah_later.lastObject; [g_ah_later removeLastObject]; if (g_ah_must) g_ah_must--;
+             if (g_ah_state[k].intValue == 1) { pc = k; g_ah_state[k] = @2; break; }
+         }
+         if (!pc) {
+@@ -14151,10 +14184,15 @@ static void ahead_kick(void) {   // caller holds g_ah_mu
+     for (NSUInteger n = 0; g_ah_run < want && n < have; n++) { g_ah_run++; nspios_lib_busy(1); dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ ahead_run(); }); }
+ }
+ static void ahead_add(NSString *pc, int now) {
++    int must = !now && pc.length >= 16 && nspios_shader_must(pc.UTF8String);   // outside the lock
+     pthread_mutex_lock(&g_ah_mu);
+     if (!g_ah_state) { g_ah_state = [NSMutableDictionary dictionary]; g_ah_now = [NSMutableArray array]; g_ah_later = [NSMutableArray array]; }
+     int s = g_ah_state[pc].intValue;
+-    if (now ? s != 2 : !s) { g_ah_state[pc] = now ? @2 : @1; [now ? g_ah_now : g_ah_later addObject:pc]; ahead_kick(); }
++    if (now ? s != 2 : !s) { g_ah_state[pc] = now ? @2 : @1;
++        if (now) [g_ah_now addObject:pc];
++        else if (must) { [g_ah_later addObject:pc]; g_ah_must++; }
++        else [g_ah_later insertObject:pc atIndex:g_ah_later.count - MIN((NSUInteger)g_ah_must, g_ah_later.count)];
++        ahead_kick(); }
+     pthread_mutex_unlock(&g_ah_mu);
+ }
+ static void ahead_taken(NSString *pc) {   // a draw loads it itself or has it loaded
+@@ -32429,12 +32467,14 @@ static void ext_wait(uint64_t v) { if (v && g_ext_ev) [g_q4 waitForEvent:g_ext_e
+ static void snap_commit_wait(uint64_t v);
+ static pq_item g_pq[PQ];
+ static uint64_t g_pq_in;
++static _Atomic int g_link_timed;   // NSPiOS: the 120 Hz link of a 30 fps game (link_fine_120): ticks are counted by the clock, so a screen held at 60 Hz does not slow the game down
+ static double g_link_vperiod, g_link_vhalf;   // virtual ticks (link_range): seconds per counted tick (0 = every callback is a tick) and half a refresh of the screen
+ // Frame generation on the display link (DM_FRAMEGEN, see fg_on): a present whose generated frame was shown owes its own picture half its present hold later (g_fg_owe_at).
+ // Under g_pq_mu; g_fg_owing (display link thread only) marks that present for present_now.
+ static pq_item g_fg_owe; static uint64_t g_fg_owe_tk; static double g_fg_owe_at; static int g_fg_owed;
+ static uint64_t g_fg_late;
+ #define FG_STEADY 3
++static int g_fg_miss;   // NSPiOS: ticks without a frame since the last one taken. One tick of 1/120 s late does not pause the generated frames: the screen shows 16.7, 25 and 16.7 ms then
+ static int g_fg_steady, g_fg_starved; static uint64_t g_fg_paused_late, g_fg_paused_behind;
+ static void fg_owe_clear_locked(void) {
+     void *s = g_fg_owe.src; g_fg_owe.src = NULL; g_fg_owed = 0;
+@@ -32527,6 +32567,16 @@ static void link_drain_note(double cb, double age, int dropped, double lead, dou
+     if (k & LINK_DRAIN_LATCH) g_link_latch_misses = 0;   // its early frames show the presents come in time again: the end of the drain latches whatever the give-up said
+ }
+ static struct timespec link_deadline(uint64_t ns);
++// NSPiOS: how many ticks of tp seconds the callback for display time t stands for. The system lowers a 120 Hz link to 60 Hz or less when it wants to (warm phone, Low Power Mode): counted by
++// callbacks, a game waiting 4 ticks a frame then ran at 15 fps. *last is the clock's position, kept on whole ticks so that rounding does not add up; a stall starts it again
++static int link_ticks_passed(double t, double tp, double *last) {
++    double d = *last > 0 ? (t - *last) / tp : 1; int n = (int)floor(d + 0.5);
++    if (n < 1) return *last > 0 && d > -4 ? 0 : (*last = t, 1);   // the same refresh again: no tick; a clock far ahead of the display's: start again
++    if (n > 12) { *last = t; return 12; }
++    *last += n * tp;
++    if (fabs(t - *last) > 0.25 * tp) *last = t;
++    return n;
++}
+ @implementation NvMetalDisplayLinkDelegate
+ - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
+     (void)link;
+@@ -32548,13 +32598,20 @@ static struct timespec link_deadline(uint64_t ns);
+     }
+     const int rate = mtl_link_rate();
+     const double tick_period = vp > 0 ? vp : 1.0 / rate;
++    static double timed_last; int steps = 1;
++    if (atomic_load_explicit(&g_link_timed, memory_order_relaxed) && rate == 120 && !(vp > 0)) {
++        steps = link_ticks_passed(tick_time, tick_period, &timed_last);
++        static double t0; static int n; static int said = -1;   // what the system really gives, one line whenever that changes
++        if (!n++) t0 = cb;
++        else if (cb - t0 >= 20) { int hz = (int)((n - 1) / (cb - t0) + 0.5), c = hz > 100 ? 120 : hz > 50 ? 60 : 30; if (c != said) { said = c; MLOG("NSPiOS: display link asked for 120 Hz: %d callbacks a second", hz); } n = 0; }
++    } else timed_last = 0;
+     static double cb_prev, gap_max; static int nticks;   // for link history: callbacks counted as ticks since the previous present, and the longest interval between them
+     const double cb_gap = cb_prev > 0 ? cb - cb_prev : 0;
+     if (cb_gap > gap_max) gap_max = cb_gap;
+     cb_prev = cb; nticks++;
+     pthread_mutex_lock(&g_link_mu);
+     __atomic_store_n(&g_link_tick_ns, now_ns(), __ATOMIC_RELAXED);
+-    const uint64_t tick = ++g_link_tick_n;
++    const uint64_t tick = g_link_tick_n += (uint64_t)steps;
+     const int woke = g_link_waiter && tick >= g_link_waiter;   // this tick wakes an acquire, whose present follows shortly
+     const int drain_end = woke && g_link_waiter_end;   // and it ends a drain into the latch (mtl_link_wait_ticks): the queue has run empty for it
+     pthread_cond_broadcast(&g_link_cv);
+@@ -32627,7 +32684,7 @@ static struct timespec link_deadline(uint64_t ns);
+             if (g_pq_in > in0) { g_link_latched++; g_link_latch_misses = 0; latched_now = 1; } else { g_link_latch_out++; g_link_latch_misses++; }
+         }
+     }
+-    if (g_pq_read == g_pq_in || atomic_load(&g_present_suspended)) { g_link_latch_health.prev = 0; g_link_empty++; if (g_pq_read == g_pq_in && !hold) g_fg_starved = 1; pthread_mutex_unlock(&g_pq_mu); return; }
++    if (g_pq_read == g_pq_in || atomic_load(&g_present_suspended)) { g_link_latch_health.prev = 0; g_link_empty++; if (g_pq_read == g_pq_in && !hold && (g_fg_miss += steps) > (atomic_load_explicit(&g_link_timed, memory_order_relaxed) ? 1 : 0)) g_fg_starved = 1; pthread_mutex_unlock(&g_pq_mu); return; }
+     if (hold) { g_link_latch_health.prev = 0; g_link_held++; pthread_mutex_unlock(&g_pq_mu); return; }
+     uint64_t first = g_pq_read + 1, ticket = g_pq_in;
+     // In order, one frame per tick and at most one behind the newest: two waiting, the older now and the newer on the next tick; three or more, the older ones are dropped. Taking the newest
+@@ -32638,7 +32695,7 @@ static struct timespec link_deadline(uint64_t ns);
+     pq_item *slot = &g_pq[(ticket - 1) % PQ]; pq_item it = *slot; slot->src = NULL; slot->gen_src = NULL; g_link_it_tin = it.t_in;
+     const double pres_gpu = g_present_gpu_s;
+     {   // Frame generation pauses while frames drop (FG_STEADY): a late present or one taken over dropped older presents shows its own picture until FG_STEADY consecutive presents arrive on time.
+-        int behind = ticket > first, late = g_fg_starved; g_fg_starved = 0;
++        int behind = ticket > first, late = g_fg_starved; g_fg_starved = 0; g_fg_miss = 0;
+         g_fg_steady = behind || late ? 0 : g_fg_steady + 1;
+         if (it.gen && g_fg_steady < FG_STEADY) {
+             it.gen = 0; if (it.gen_src) { CFRelease(it.gen_src); it.gen_src = NULL; }
+@@ -32807,6 +32864,14 @@ static void *link_main(void *arg) {   // Display link thread: started when switc
+     g_link_started = 0;
+     return NULL;
+ }
++// NSPiOS: a 30 fps game on a 120 Hz screen follows the 120 Hz link (4 ticks a frame, as in fullscreen on the Mac): a frame that misses its moment is shown 8.3 ms later (42 ms after the one
++// before) and the next one starts there too, instead of at the next 60 Hz tick (50 ms) or, without frame generation, the next 30 Hz one (67 ms). The game's speed stays: it waits the same
++// 1/30 s for each frame. DM_PRESENT_FINE=0 / 1 sets it, by default on the phone only
++static int link_fine_120(int tgt) {
++    static int on = -1; if (on < 0) { const char *e = getenv("DM_PRESENT_FINE"); on = e && *e ? atoi(e) != 0 : !TARGET_OS_OSX; }
++    if (!on || g_present_link_env || (tgt != 30 && !atomic_load(&g_fstep_fine))) return 0;
++    int hz = front_screen_max_fps(); return hz >= 120 && hz % 120 == 0;
++}
+ static void link_sync(void) {   // Called every frame by the game's present thread: aligns the display link object's state to g_dm_present_link and the power-saving mode (can change at run time)
+     static int applied;
+     pthread_mutex_lock(&g_pq_mu);
+@@ -32829,12 +32894,15 @@ static void link_sync(void) {   // Called every frame by the game's present thre
+     pthread_mutex_unlock(&g_pq_mu);
+     int tgt = mtl_fps_target();
+     int vrr120 = link_vrr_120();
+-    if (!g_present_link_env && want && tgt == 30 && !vrr120 && link_30hz() && !fg_on()) want = 3;   // 30 Hz power-saving mode when the link rate is automatic (not with frame generation, which shows a frame on every 60 Hz tick)
++    if (!g_present_link_env && want && tgt == 30 && !vrr120 && link_30hz() && !fg_on() && !link_fine_120(tgt)) want = 3;   // 30 Hz power-saving mode when the link rate is automatic (not with frame generation, which shows a frame on every 60 Hz tick)
+     if (!g_present_link_env && want && tgt == 40) want = 2;   // 40 fps needs the 120 Hz link (3 ticks = 25 ms) when the link rate is automatic
+     if (want) front_screen_match(want == 3 ? 30 : want == 2 ? 120 : 60);   // the game's rate: a variable-refresh screen goes to a fixed-rate mode at a multiple where it has one
+     static int vrr_was; int vrr = want == 1 && vrr120;   // variable-refresh fullscreen that kept its mode: the 120 Hz link paces 60 and 30 fps (link_vrr_120)
+     if (vrr != vrr_was) { vrr_was = vrr; MLOG("display link: %s (frame %llu)", vrr ? "120 Hz in fullscreen on a variable-refresh screen (DM_PRESENT_LINK=1 keeps 60 Hz)" : "60 Hz again (window, fixed-rate screen or another frame rate)", (unsigned long long)atomic_load(&g_cur_frame)); }
+     if (vrr) want = 2;
++    static int fine_was; int fine = want == 1 && link_fine_120(tgt);   // NSPiOS
++    if (fine != fine_was) { fine_was = fine; atomic_store(&g_link_timed, fine); MLOG("display link: %s (frame %llu)", fine ? "120 Hz for a 30 fps game, late frames come 8.3 ms later instead of 16.7 (DM_PRESENT_FINE=0 turns it off)" : "60 Hz again", (unsigned long long)atomic_load(&g_cur_frame)); }
++    if (fine) want = 2;
+     // Active Switch 2 VRR rate in a window (in fullscreen on ProMotion, link_vrr_120 above already holds the 120 Hz link): run the 120 Hz link without touching g_dm_present_link or front_screen_match
+     static int gvrr_was; int gvrr = !g_present_link_env && want == 1 && mtl_vrr_fps() > 0 && front_screen_max_fps() >= 120;
+     if (gvrr != gvrr_was) { gvrr_was = gvrr; MLOG("display link: %s (frame %llu)", gvrr ? "120 Hz for the game's VRR rate (DM_PRESENT_LINK=1 keeps 60 Hz)" : "60 Hz again (game VRR cleared or screen below 120 Hz)", (unsigned long long)atomic_load(&g_cur_frame)); }
+diff --git a/dm/ios/Sources/dm_shader_prep.m b/dm/ios/Sources/dm_shader_prep.m
+index 7d00d78..a75360b 100644
+--- a/dm/ios/Sources/dm_shader_prep.m
++++ b/dm/ios/Sources/dm_shader_prep.m
+@@ -180,6 +180,45 @@ static NSSet<NSString *> *used_keys(void) {
+     }
+     return keys;
+ }
++// NSPiOS: the shaders whose absence stops the picture. An object of the scene is left out until its shaders are there (DM_PSO_ASYNC); compute work and depth-only draws are not: a shadow map
++// may be drawn once and kept, so a missing object would be missing for good. They were 0.49 and 0.24 s of standstill in Stray. By their text: kernels, pixel shaders without a colour, and
++// vertex shaders that hand on nothing or one value (an opaque object's depth needs only its position; the few of full-screen passes that look the same are waited for too)
++static int must_wait_text(const char *t, size_t n) {
++    const char *m = memmem(t, n, " main0(", 7), *l = m; if (!m) return 0;
++    while (l > t && l[-1] != '\n') l--;   // the entry's line names its stage
++    size_t ln = (size_t)(m - l) + 1;
++    if (memmem(l, ln, "kernel ", 7)) return 1;
++    if (memmem(l, ln, "fragment ", 9)) return !memmem(t, n, "[[color(", 8);
++    if (!memmem(l, ln, "vertex ", 7)) return 0;
++    const char *o = memmem(t, n, "struct main0_out\n", 17), *e = o ? memmem(o, n - (size_t)(o - t), "\n};", 3) : NULL; if (!e) return 0;
++    int k = 0; for (const char *p = o; k < 2 && (p = memmem(p, (size_t)(e - p), "[[user(", 7)); p += 7) k++;
++    return k < 2;
++}
++static _Atomic(CFSetRef) g_must;   // their keys, for nvn_mtl.m ahead_add; set once
++int nspios_shader_must(const char *key16) {
++    CFSetRef m = atomic_load(&g_must); if (!m) return 0;
++    @autoreleasepool { NSString *k = [[NSString alloc] initWithBytes:key16 length:16 encoding:NSASCIIStringEncoding]; return k && CFSetContainsValue(m, (__bridge const void *)k); }
++}
++// The shaders not used so far (from index first on), those that are waited for before the others; *must: how many that are
++static NSArray<DmSrc *> *must_first(NSArray<DmSrc *> *src, int first, int *must) {
++    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); size_t n = src.count; NSMutableData *flags = [NSMutableData dataWithLength:n ?: 1]; uint8_t *f = flags.mutableBytes;
++    dispatch_apply((n + 63) / 64, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t b) {
++        for (size_t i = b * 64; i < n && i < b * 64 + 64; i++) @autoreleasepool {
++            DmSrc *s = src[i]; if (![s.name hasSuffix:@".metallib"]) continue;
++            const char *t = text_of(s).UTF8String; if (t) f[i] = (uint8_t)must_wait_text(t, strlen(t));
++        }
++    });
++    NSMutableArray<DmSrc *> *a = [NSMutableArray arrayWithCapacity:n], *z = [NSMutableArray array]; NSMutableSet<NSString *> *keys = [NSMutableSet set]; *must = 0;
++    for (size_t i = 0; i < n; i++) {
++        if (f[i] && src[i].name.length > 16) [keys addObject:[src[i].name substringToIndex:16]];
++        if (i < (size_t)first) { [a addObject:src[i]]; continue; }
++        if (f[i]) { [a addObject:src[i]]; (*must)++; } else [z addObject:src[i]];
++    }
++    [a addObjectsFromArray:z];
++    CFSetRef none = NULL, m = CFBridgingRetain([keys copy]); if (!atomic_compare_exchange_strong(&g_must, &none, m)) CFRelease(m);
++    pl([NSString stringWithFormat:@"NSPiOS: %d shaders the picture would stand still for (shadows, compute) come next, then %d others (sorted in %.2f s)", *must, (int)z.count, CFAbsoluteTimeGetCurrent() - t0]);
++    return a;
++}
+ // One shader, compiled the way the game does it: 1 when the system's cache now holds it
+ // NSPiOS: fresh: the game draws with it, so a library an older version stored is replaced by the shortened one (nspios_msl_opt.h). For the others the older one stays as it is
+ static int compile_one(id<MTLDevice> dev, DmSrc *s, int fresh, NSString **why) {
+@@ -211,20 +250,22 @@ static void lib_all_note(NSArray<DmSrc *> *src) {   // every shader is in our ow
+     for (DmSrc *s in src) if (![s.name hasSuffix:@".metallib"]) return;
+     if (nspios_lib_complete()) [@"ok" writeToFile:lib_all_mark() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+ }
+-static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, int first, NSString *mk, int bad) {
++// soon: the shaders before this index are used already or waited for (must_first): they start after 15 s and rest only while the phone is warm
++static void rest_in_background(NSArray<DmSrc *> *src, NSData *ready, int first, int soon, NSString *mk, int bad) {
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+-        sleep(90);
++        sleep(15);
+         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); const uint8_t *ok = ready.bytes; int nb = bad, n = 0; CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+-        pl(@"NSPiOS: shaders not used so far are prepared in the background now, one at a time");
++        pl(@"NSPiOS: shaders not used so far are prepared in the background now, one at a time"); int waited = 0;
+         for (NSUInteger i = 0; i < src.count; i++) {
+             if (ok[i]) continue;
++            if (i >= (NSUInteger)soon && !waited) { waited = 1; double el = CFAbsoluteTimeGetCurrent() - t0; pl([NSString stringWithFormat:@"NSPiOS: background shaders: those the picture would stand still for are done (%d in %.0f s)", n, el]); if (el < 75) usleep((useconds_t)((75 - el) * 1e6)); }
+             while (nspios_lib_busy(0) > 0) usleep(50000);   // what the game needs now goes first
+             @autoreleasepool {
+                 CFAbsoluteTime a = CFAbsoluteTimeGetCurrent(); NSString *why = nil;
+                 if (!compile_one(dev, src[i], i < (NSUInteger)first, &why) && nb++ < 5) pl([NSString stringWithFormat:@"[RED] NSPiOS: background shader %@: %@", src[i].name, why]);
+                 double el = CFAbsoluteTimeGetCurrent() - a; NSProcessInfoThermalState th = NSProcessInfo.processInfo.thermalState;
+                 if (++n % 1000 == 0) pl([NSString stringWithFormat:@"NSPiOS: background shaders: %d done after %.0f s", n, CFAbsoluteTimeGetCurrent() - t0]);
+-                if (el > 0.005) usleep((useconds_t)(MIN(el, 1.0) * 1e6 * (th >= NSProcessInfoThermalStateFair ? 3 : 1)));   // an answer from the cache needs no rest
++                if (el > 0.005 && (i >= (NSUInteger)soon || th >= NSProcessInfoThermalStateFair)) usleep((useconds_t)(MIN(el, 1.0) * 1e6 * (th >= NSProcessInfoThermalStateFair ? 3 : 1)));   // an answer from the cache needs no rest
+                 while (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) sleep(20);   // the game's frame rate comes first
+             }
+         }
+@@ -470,9 +511,10 @@ int dm_shader_prep_begin(void (^done)(void)) {
+     }];
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); dispatch_semaphore_t sem = dispatch_semaphore_create(threads); dispatch_group_t g = dispatch_group_create();
++        int must = 0; NSArray<DmSrc *> *ord = full ? src : must_first(src, first, &must);   // everything was prepared once: answered from the store in seconds, no order needed
+         NSMutableData *ready = [NSMutableData dataWithLength:src.count]; uint8_t *ok = ready.mutableBytes;   // one byte per shader, each written by its own job
+         for (int i = 0; i < total; i++) {
+-            DmSrc *s = src[i];
++            DmSrc *s = ord[i];
+             if (atomic_load(&stop)) break;
+             dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+             dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool {
+@@ -501,7 +543,7 @@ int dm_shader_prep_begin(void (^done)(void)) {
+         // NSPiOS: shaders are missing: a scene that brings many of them stopped the picture for up to 11 s (Mimic, 106 libraries in one frame). Until all are prepared, objects of the scene
+         // are left out for the moment their shader takes instead (nvn_mtl.m pso_async_on). A value from env.txt stays
+         if (cancelled && done_n < total) { setenv("DM_PSO_ASYNC", "1", 0); pl([NSString stringWithFormat:@"NSPiOS: %d shaders are not prepared yet: the game does not wait for them while it runs (DM_PSO_ASYNC=%s)", total - done_n, getenv("DM_PSO_ASYNC")]); }
+-        if (cancelled) rest_in_background(src, ready, first, mk, nb);
++        if (cancelled) rest_in_background(ord, ready, first, first + must, mk, nb);
+         else { if (!nb) [@"ok" writeToFile:mk atomically:YES encoding:NSUTF8StringEncoding error:nil]; lib_all_note(src); }
+         dispatch_async(dispatch_get_main_queue(), ^{ [tm invalidate]; [v removeFromSuperview]; UIApplication.sharedApplication.idleTimerDisabled = NO; done(); });
+     });

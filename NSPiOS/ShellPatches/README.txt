@@ -125,3 +125,15 @@ They apply to the shell we build ourselves. Every game uses it; a game with a pr
   - Texture views with too many layers are cut to the layers that exist; copies into small levels of compressed textures.
   - The per-game texture upload options also work where only a profile compiled into the shell was asked before.
   The build machines have no GPU with Metal 4, so the picture itself can only be checked on a device.
+
+0016-pacing-waits-and-measuring.patch
+  - A 30 fps game on a 120 Hz screen follows the 120 Hz display link: a late frame comes 8.3 ms later instead of 16.7 (33 without
+    frame generation). The speed of the game stays. Ticks are counted by the clock, so nothing slows down when the system holds
+    the screen at 60 Hz. DM_PRESENT_FINE=0: as before. The switch "Older frame timing" in the game's settings.
+  - Shaders the picture would stand still for (depth-only passes such as shadows, compute) are prepared before the others: on the
+    page before the game, in the background after "Play now", and when the game creates its programs. Finished ones stay valid.
+  - Frame generation measures no candidate twice and gives one up once it cannot win: 28 to 53 % fewer texture reads in six test
+    scenes, the same picture bit for bit (checked by running both versions of the shader's text on the CPU).
+  - DM_GPU_MEASURE=1 (the switch "Measure graphics", off by default): the GPU time of the picture's parts as a short table, the
+    twelve that cost most, about every 40 s. Lines start with "[gpu]".
+  Log: "NSPiOS: display link asked for 120 Hz: ... callbacks a second", "NSPiOS: ... shaders the picture would stand still for".

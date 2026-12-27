@@ -794,6 +794,7 @@ struct GameSettingsSheet: View {
             List {
                 fps60Section
                 smoothSection
+                measureSection
                 shellSection
                 Section {
                     ForEach(presets) { preset in
@@ -952,6 +953,18 @@ struct GameSettingsSheet: View {
         }
     }
 
+    /// DM_GPU_MEASURE (ShellPatches/0016): a short table of the GPU time of the picture's parts in the game log.
+    @ViewBuilder private var measureSection: some View {
+        if ownShell {
+            Section {
+                toggle("DM_GPU_MEASURE", L("Measure graphics", "Grafik messen"), icon: "chart.bar.doc.horizontal")
+            } footer: {
+                Text(L("Writes to the game log which part of the picture costs how much GPU time. Only for finding what slows a game down: play the slow place for 5 minutes, share the log, then turn it off here. Applies from the next start of the game.",
+                       "Schreibt ins Spiel-Log, welcher Teil des Bildes wie viel GPU-Zeit kostet. Nur zum Suchen, was ein Spiel bremst: 5 Minuten an der langsamen Stelle spielen, Log teilen, dann hier wieder ausschalten. Gilt ab dem nächsten Start des Spiels."))
+            }
+        }
+    }
+
     /// DM_PSO_ASYNC only exists in our own game shell (ShellPatches/0006): scene objects do not wait for their shader.
     /// DM_NVN_STORE_HOT=1 (ShellPatches/0007) turns off a saving: targets drawn in every frame are not copied into the game's memory.
     /// DM_PRESENT_DRAIN: after a stutter one frame otherwise stays in the queue for good (33 ms at 30 fps);
@@ -965,6 +978,8 @@ struct GameSettingsSheet: View {
                 toggle("DM_NVN_STORE_HOT", L("Copy every picture back", "Jedes Bild zurückkopieren"), icon: "doc.on.doc")
                 // ShellPatches/0013: shaders are compiled as the package holds them, without the shortening
                 toggle("DM_MSL_OPT", L("Older shaders", "Ältere Shader"), icon: "clock.arrow.circlepath", on: "0")
+                // ShellPatches/0016: 30 fps games follow the 120 Hz screen
+                toggle("DM_PRESENT_FINE", L("Older frame timing", "Älterer Bildtakt"), icon: "metronome", on: "0")
             }
             toggle("DM_PRESENT_DRAIN", L("More direct controls", "Direktere Steuerung"), icon: "bolt.fill")
         } header: {
@@ -978,7 +993,9 @@ struct GameSettingsSheet: View {
                     + L("Copy every picture back: slower. Only for a game where something is missing or old pictures appear since the last game shell.\n",
                         "Jedes Bild zurückkopieren: langsamer. Nur für ein Spiel, in dem seit der letzten Spiel-Shell etwas fehlt oder alte Bilder auftauchen.\n")
                     + L("Older shaders: slower. Only if colours or objects look wrong since the last game shell. The shaders used so far are prepared again once.\n",
-                        "Ältere Shader: langsamer. Nur wenn seit der letzten Spiel-Shell Farben oder Objekte falsch aussehen. Die bisher benutzten Shader werden einmal neu vorbereitet.\n") : "")
+                        "Ältere Shader: langsamer. Nur wenn seit der letzten Spiel-Shell Farben oder Objekte falsch aussehen. Die bisher benutzten Shader werden einmal neu vorbereitet.\n")
+                    + L("Older frame timing: only if a 30 fps game runs less smoothly since the last game shell.\n",
+                        "Älterer Bildtakt: nur wenn ein Spiel mit 30 fps seit der letzten Spiel-Shell unruhiger läuft.\n") : "")
                  + L("More direct controls: clears the picture that stays queued after a stutter – up to 33 ms less delay at 30 fps.",
                      "Direktere Steuerung: räumt das Bild weg, das nach einem Ruckler in der Warteschlange stehen bleibt – bis zu 33 ms weniger Verzögerung bei 30 fps."))
         }

@@ -338,11 +338,13 @@ jobs:
       - name: Check the update as the app sees it
         run: |
           FEED="https://api.github.com/repositories/$GITHUB_REPOSITORY_ID"
-          for i in 1 2 3 4 5 6; do
+          for i in 1 2 3 4 5 6 7 8; do
             curl -sS -A NSPiOS-Updater -H "Accept: application/vnd.github+json" "$FEED/releases/latest" -o latest.json || true
             ASSET=$(python3 -c 'import json,sys; d=json.load(open("latest.json")); print(d["assets"][0]["id"] if d.get("tag_name")==sys.argv[1] else "")' "nspios-b$BUILD_NUMBER" || true)
             [ -n "$ASSET" ] && break; sleep 15
           done
+          # The build machines share addresses, so the anonymous limit of requests can be used up by others. That says nothing about the release
+          if [ -z "$ASSET" ] && grep -qi "rate limit exceeded" latest.json; then echo "::warning::the update could not be checked: request limit of this machine's address"; exit 0; fi
           [ -n "$ASSET" ] || { echo "::error::the update is not found"; head -c 400 latest.json; exit 1; }
           curl -sS -o /dev/null -A NSPiOS-Updater -H "Accept: application/octet-stream" -w '%{http_code} %{redirect_url}' "$FEED/releases/assets/$ASSET" > link.txt
           grep -q '^302 https://' link.txt || { echo "::error::no direct link"; cut -c1-120 link.txt; exit 1; }
