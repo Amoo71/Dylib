@@ -34,18 +34,26 @@ jobs:
           git -C "$RUNNER_TEMP/w/up" apply --whitespace=nowarn "$PWD/.github/try/tests14.diff"
           UP="$PWD/.github/try/up"; export GAME=0100000000010000; bad=0
           cd "$RUNNER_TEMP/w/up/dm/gfx"; sed -i '' '87,$s/shell_chain()/DM_CHAIN/g' nvn/nvn_mtl.m; cd tests
-          run() { set +e; perl -e 'alarm 120; exec @ARGV' ./$1 > $1.out 2>&1; r=$?; set -e; grep -E "FAIL|Assert" $1.out | head -12 | cut -c1-260 || true; tail -2 $1.out | cut -c1-260; echo "RESULT $2$1 exit $r"; [ $r = 0 ]; }
+          # No Metal 4 on this Mac: the classic part starts, GPU submissions go nowhere. Results of new and base are compared, not taken as they are
+          sed -i '' 's/^static _Atomic int g_classic_ok;/static _Atomic int g_classic_ok = 1;/' ../nvn/nvn_mtl.m; grep -c 'g_classic_ok = 1' ../nvn/nvn_mtl.m
+          cat > one.sh <<'X'
+          t=$1; if [ -x $t ]; then perl -e 'alarm 45; exec @ARGV' ./$t > $t.out 2>&1; r=$?
+            echo "RESULT $2$t exit $r fails $(grep -c FAIL $t.out)
+          $(grep -E 'FAIL|Assert|FATAL' $t.out | head -15 | cut -c1-220)
+          $(tail -2 $t.out | cut -c1-220)"
+          else echo "RESULT $2$t not built $(make GAME=$GAME $t 2>&1 | grep -E 'error|No rule|not found|Undefined' | head -5)"; fi
+          X
           T="t_pool_moves t_pool_chunks t_pool_retire t_pool_region t_pool_cow_residency t_pool_replay t_pool_seen_replace t_pool_standin t_pool_standin_sparse t_pool_notes
              t_vbuf t_lazy_clear_order t_bc_alias t_view_levels t_copy_alias t_texel_alias t_image_alias t_draw_upload t_sparse_copy t_scan_cache t_args_gen t_feedback
              t_rt_unbind t_rt_recycle t_rt_lifetime t_clear_tex t_clear_layers t_clear_ds t_clear_msaa t_tbuf2d t_geometry t_primitive_restart t_readback t_pkg_edges_oom t_pend_index
              t_partial_upload t_upload_src t_b2t_snap t_ub_snap t_sparse_shadow t_sparse_tiles t_alias_scope t_alias_takeover t_cpu_tex t_cpu_storage t_ubd_pf t_present_probes t_loop_state t_initial_uncached"
           make GAME=$GAME -k -j4 $T > all.build 2>&1 || true
-          for t in $T; do if [ -x $t ]; then run $t "" || bad=1; else bad=1; echo "RESULT $t not built"; make GAME=$GAME $t 2>&1 | grep -E "error|No rule|not found|Undefined" | head -8 || true; fi; done
-          if [ "${{ matrix.v }}" = new ]; then   # the later versions of the tests, with the cases of the ported fixes (information)
+          echo $T | tr ' ' '\n' | xargs -P 3 -I{} bash one.sh {} "" || true
+          if [ "${{ matrix.v }}" = new ]; then   # the later versions of the tests, with the cases of the ported fixes
             cp "$UP"/*.m .; U=$(cd "$UP"; ls *.m | sed 's/\.m$//'); rm -f $U; make GAME=$GAME -k -j4 $U > up.build 2>&1 || true
-            for t in $U; do if [ -x $t ]; then run $t later- || true; else echo "RESULT later-$t not built"; grep -E "$t.*error|error.*$t" up.build | head -4 || true; fi; done
-          else bad=0; fi
-          exit $bad
+            for t in $U; do bash one.sh $t later- || true; done
+            ./t_pool_moves > /dev/null 2>&1
+          fi
   ios:
     runs-on: macos-26
     timeout-minutes: 40

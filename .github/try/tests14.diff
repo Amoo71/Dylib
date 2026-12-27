@@ -13,7 +13,7 @@ index 7943783..a352b78 100644
  check_t_pool_retire: RUN_ENV = MTL_DEBUG_LAYER=1
 diff --git a/dm/gfx/tests/t_pool_moves.m b/dm/gfx/tests/t_pool_moves.m
 new file mode 100644
-index 0000000..e7cc7c1
+index 0000000..15cf889
 --- /dev/null
 +++ b/dm/gfx/tests/t_pool_moves.m
 @@ -0,0 +1,47 @@
@@ -36,7 +36,7 @@ index 0000000..e7cc7c1
 +}
 +#define CHECK(label, c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); } } while (0)
 +int main(int argc, char **argv) { @autoreleasepool {
-+    mtl_init(); const uint64_t MB = 1ull << 20; enum { SLOT = 24, N = 16 };
++    if (!mtl_device_classic()) return 2; const uint64_t MB = 1ull << 20; enum { SLOT = 24, N = 16 };
 +    uint8_t *mem = mmap(NULL, SLOT * N * MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (mem == MAP_FAILED) abort();
 +    uint64_t base = (uint64_t)(uintptr_t)mem;
 +    // The address index after a removal: the first of three large pools goes, the others stay where they are
