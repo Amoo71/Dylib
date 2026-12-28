@@ -39,6 +39,9 @@ The app looks for a new version every few hours and asks before it installs one.
 This is a beta. Not every game runs, and some have graphics errors or crash. The first start of a game prepares its shaders
 and can take a while. Keep backups of your saves.
 
+Midnight Club: Los Angeles needs the unchanged Complete Edition for Xbox 360 (USA/Europe). It has been tested with made-up discs
+only, not with the real game yet.
+
 ## Build it yourself
 
 The app is built by GitHub Actions ([nspios.yml](.github/workflows/nspios.yml)); no Mac is needed. Push the source to your own
