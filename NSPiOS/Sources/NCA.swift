@@ -262,11 +262,11 @@ enum NCAReader {
         let regions = try romfsRegions(fs)
         if compressionInfo(fs) != nil {
             let (c, start) = try compressed(under: .section(section), fs: fs, region: regions[0], fds: [fd], file: 0, check: isRomFSHeader)
-            return try planRomFS(romfsOffset: start, root: root,
+            return try planRomFS(romfsOffset: start, size: c.size, root: root,
                                  read: { try c.read(fds: [fd], file: 0, at: $0, count: $1) },
                                  source: { .compressed(c, $0) })
         }
-        return try planRomFS(regions: regions, root: root,
+        return try planRomFS(regions: regions, size: section.size, root: root,
                              read: { try section.read(fd: fd, at: $0, count: $1) },
                              source: { .section(section, $0) })
     }
@@ -277,17 +277,17 @@ enum NCAReader {
         let regions = try romfsRegions(fs)
         if compressionInfo(fs) != nil {
             let (c, start) = try compressed(under: .patched(patched), fs: fs, region: regions[0], fds: fds, file: 0, check: isRomFSHeader)
-            return try planRomFS(romfsOffset: start, root: root,
+            return try planRomFS(romfsOffset: start, size: c.size, root: root,
                                  read: { try c.read(fds: fds, file: 0, at: $0, count: $1) },
                                  source: { .compressed(c, $0) })
         }
-        return try planRomFS(regions: regions, root: root,
+        return try planRomFS(regions: regions, size: patched.size, root: root,
                              read: { try patched.read(fds: fds, at: $0, count: $1) },
                              source: { .patched(patched, $0) })
     }
 
     static func isRomFSHeader(_ d: Data) -> Bool {
-        d.count >= 0x50 && d.le64(0) == 0x50 && d.le64(72) >= 0x50
+        RomFSLayout.isHeader(d)
     }
 
     /// Where the RomFS (last hash level) starts in the section.
@@ -313,82 +313,25 @@ enum NCAReader {
         }
     }
 
-    private static func planRomFS(regions: [UInt64], root: String,
+    private static func planRomFS(regions: [UInt64], size: UInt64, root: String,
                                   read: (UInt64, Int) throws -> Data,
                                   source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
-        var lastError: Error?
-        for region in regions {
-            do {
-                guard isRomFSHeader(try read(region, 0x50)) else { continue }
-                return try planRomFS(romfsOffset: region, root: root, read: read, source: source)
-            } catch {
-                lastError = error
-            }
+        let plan: RomFSLayout.Plan
+        do {
+            plan = try RomFSLayout.find(regions: regions, streamSize: size, read: read)
+        } catch let error as RomFSLayoutError {
+            throw PackageError.corruptHeader(error.reason)
         }
-        throw lastError ?? PackageError.corruptHeader("RomFS header not found at any hash layer")
+        return plan.files.map {
+            CopyJob(path: root + "/" + $0.components.map(sanitizeComponent).joined(separator: "/"),
+                    size: $0.size, source: source($0.offset))
+        }
     }
 
-    private static func planRomFS(romfsOffset: UInt64, root: String,
+    private static func planRomFS(romfsOffset: UInt64, size: UInt64, root: String,
                                   read: (UInt64, Int) throws -> Data,
                                   source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
-        let header = try read(romfsOffset, 0x50)
-        let dirMetaOffset = header.le64(24), dirMetaSize = header.le64(32)
-        let fileMetaOffset = header.le64(56), fileMetaSize = header.le64(64)
-        let fileDataOffset = header.le64(72)
-        let limit: UInt64 = 256 * 1024 * 1024
-        guard dirMetaSize < limit, fileMetaSize < limit else { throw PackageError.corruptHeader("RomFS tables too large") }
-
-        let dirs = try read(romfsOffset + dirMetaOffset, Int(dirMetaSize))
-        let files = try read(romfsOffset + fileMetaOffset, Int(fileMetaSize))
-        let none: UInt32 = 0xFFFF_FFFF
-
-        func name(in table: Data, at offset: Int, lengthAt: Int) -> String? {
-            guard offset + lengthAt + 4 <= table.count else { return nil }
-            let length = Int(table.le32(offset + lengthAt))
-            guard offset + lengthAt + 4 + length <= table.count else { return nil }
-            return String(decoding: table.bytes(offset + lengthAt + 4, length), as: UTF8.self)
-        }
-
-        var jobs: [CopyJob] = []
-        var visited = Set<UInt32>()
-        var stack: [(UInt32, String)] = [(0, root)]
-
-        while let item = stack.popLast() {
-            let (dirOffset, path) = item
-            guard visited.insert(dirOffset).inserted, Int(dirOffset) + 0x18 <= dirs.count else { continue }
-            let d = Int(dirOffset)
-
-            // Files of this folder
-            var fileOffset = dirs.le32(d + 12)
-            var guardCount = 0
-            while fileOffset != none, Int(fileOffset) + 0x20 <= files.count, guardCount < 1_000_000 {
-                let f = Int(fileOffset)
-                let dataOffset = files.le64(f + 8)
-                let size = files.le64(f + 16)
-                if let fileName = name(in: files, at: f, lengthAt: 0x1C) {
-                    jobs.append(CopyJob(
-                        path: path + "/" + sanitizeComponent(fileName),
-                        size: size,
-                        source: source(romfsOffset + fileDataOffset + dataOffset)
-                    ))
-                }
-                fileOffset = files.le32(f + 4)
-                guardCount += 1
-            }
-
-            // Subfolders
-            var childOffset = dirs.le32(d + 8)
-            guardCount = 0
-            while childOffset != none, Int(childOffset) + 0x18 <= dirs.count, guardCount < 1_000_000 {
-                let c = Int(childOffset)
-                if let dirName = name(in: dirs, at: c, lengthAt: 0x14) {
-                    stack.append((childOffset, path + "/" + sanitizeComponent(dirName)))
-                }
-                childOffset = dirs.le32(c + 4)
-                guardCount += 1
-            }
-        }
-        return jobs
+        try planRomFS(regions: [romfsOffset], size: size, root: root, read: read, source: source)
     }
 
     // MARK: - ExeFS
