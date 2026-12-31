@@ -727,11 +727,7 @@ enum PackageReader {
                 warnings.append("\(candidate.name): \(NCAError.compressed.localizedDescription)")
                 continue
             }
-            guard lower.hasSuffix(".nca") else { continue }
-            if lower.hasSuffix(".cnmt.nca") {
-                warnings.append("\(candidate.name): CNMT metadata does not contain game RomFS.")
-                continue
-            }
+            guard lower.hasSuffix(".nca"), !lower.hasSuffix(".cnmt.nca") else { continue }
             let fd = fds[candidate.file]
 
             do {
