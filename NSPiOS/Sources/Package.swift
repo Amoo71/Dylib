@@ -482,7 +482,7 @@ enum PackageReader {
             if header.isProgram {
                 let suffix = programIndex == 0 ? "" : "_\(titleHex)"
                 programIndex += 1
-                for (index, fs, section) in header.sections {
+                for (_, fs, section) in header.sections {
                     if fs[2] == 0 {
                         if section.isPatch {
                             guard let base = baseSection(for: header.titleID) else {
@@ -493,7 +493,7 @@ enum PackageReader {
                         } else {
                             planned += try NCAReader.planRomFS(fd: fds[c.file], section: section, fsHeader: fs, root: "romfs" + suffix)
                         }
-                    } else if fs[2] == 1, index == 0 {
+                    } else if fs[2] == 1 {
                         planned += try NCAReader.planExeFS(fd: fds[c.file], section: section, fsHeader: fs, root: "exefs" + suffix)
                     }
                 }
@@ -758,18 +758,19 @@ enum PackageReader {
 
                 var ncaJobs: [CopyJob] = []
                 var hasPatch = false
-                for (index, fs, section) in header.sections {
+                for (_, fs, section) in header.sections {
                     if section.isPatch {
                         // The NCA is kept: the update can be applied with it later (Games › Install update)
                         hasPatch = true
-                        _ = index
                         continue
                     }
                     switch fs[2] {
                     case 0: // RomFS
                         ncaJobs += try NCAReader.planRomFS(fd: fd, section: section, fsHeader: fs, root: romfsRoot)
-                    case 1 where index == 0 && exefsRoot != nil: // ExeFS
-                        ncaJobs += try NCAReader.planExeFS(fd: fd, section: section, fsHeader: fs, root: exefsRoot!)
+                    case 1: // ExeFS
+                        if let exefsRoot {
+                            ncaJobs += try NCAReader.planExeFS(fd: fd, section: section, fsHeader: fs, root: exefsRoot)
+                        }
                     default:
                         break
                     }
@@ -777,7 +778,13 @@ enum PackageReader {
 
                 warnings += header.warnings.map { "\(candidate.name): \($0)" }
                 guard !ncaJobs.isEmpty else {
-                    warnings.append("\(candidate.name): no supported RomFS or ExeFS section was found.")
+                    let sections = header.sections.map {
+                        "\($0.index): fs=\($0.fsHeader[2]), hash=\($0.fsHeader[3]), encryption=\($0.fsHeader[4])"
+                    }
+                    let detail = sections.isEmpty
+                        ? "NCA header contains no usable sections."
+                        : "NCA content type \(header.contentType); sections: \(sections.joined(separator: "; "))."
+                    warnings.append("\(candidate.name): no supported RomFS or ExeFS section was found. \(detail)")
                     continue
                 }
 

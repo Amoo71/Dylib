@@ -440,7 +440,7 @@ extension PackageReader {
             if header.isProgram {
                 guard programs == 0 else { continue }   // a program: the installed game
                 programs += 1
-                for (index, fs, section) in header.sections {
+                for (_, fs, section) in header.sections {
                     if fs[2] == 0 {
                         if section.isPatch {
                             patchFound = true
@@ -455,7 +455,7 @@ extension PackageReader {
                         } else {
                             planned += try NCAReader.planRomFS(fd: fd, section: section, fsHeader: fs, root: "romfs")
                         }
-                    } else if fs[2] == 1, index == 0 {
+                    } else if fs[2] == 1 {
                         planned += try NCAReader.planExeFS(fd: fd, section: section, fsHeader: fs, root: "exefs")
                     }
                 }
