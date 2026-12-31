@@ -100,8 +100,7 @@ final class GameBuilder: ObservableObject {
     @Published private(set) var currentTitle: String?
     static let shared = GameBuilder()
 
-    // ns2ios-shell release the bundled packer belongs to. Every build takes the newest upstream release
-    // (scripts/fetch_deps.sh) and writes it to py/upstream.json: shell, packer and profiles always match.
+    // ns2ios-shell release the bundled packer is based on. Supplemental pinned profiles are added by fetch_deps.sh.
     private nonisolated static let upstream: [String: String] = {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent("py/upstream.json"),
               let data = try? Data(contentsOf: url),
@@ -149,7 +148,7 @@ final class GameBuilder: ObservableObject {
         return url
     }
 
-    /// Commit of ns2ios-shell the packer belongs to (profiles are loaded from exactly this state).
+    /// ns2ios-shell commit the packer is based on and used for profiles downloaded on demand.
     nonisolated static let packerCommit = upstream["commit"] ?? "ba34f1ba3e22ed18d215d73f50f76dfdb60f015e"
 
     /// All games with an nxnative profile (from profiles_index.tsv in the bundled packer).

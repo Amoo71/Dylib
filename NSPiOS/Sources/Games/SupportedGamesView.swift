@@ -50,8 +50,8 @@ struct SupportedGamesView: View {
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
             } footer: {
-                Text(L("\(GameBuilder.profileIndex.count) games with a profile in nxnative \(GameBuilder.shellTag), \(nativeCount) of them run natively. Games without a profile can be tried experimentally.",
-                       "\(GameBuilder.profileIndex.count) Spiele mit Profil in nxnative \(GameBuilder.shellTag), davon laufen \(nativeCount) nativ. Spiele ohne Profil lassen sich experimentell versuchen."))
+                Text(L("\(GameBuilder.profileIndex.count) games with a native profile; nxnative shell \(GameBuilder.shellTag), \(nativeCount) run natively. Games without a profile can be tried experimentally.",
+                       "\(GameBuilder.profileIndex.count) Spiele mit nativem Profil; nxnative-Shell \(GameBuilder.shellTag), davon laufen \(nativeCount) nativ. Spiele ohne Profil lassen sich experimentell versuchen."))
             }
 
             Section {
