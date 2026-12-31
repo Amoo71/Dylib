@@ -259,14 +259,14 @@ enum NCAReader {
 
     static func planRomFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
         if hasSparseLayer(fs) { throw NCAError.sparseSection }
-        let region = try romfsRegion(fs)
+        let regions = try romfsRegions(fs)
         if compressionInfo(fs) != nil {
-            let (c, start) = try compressed(under: .section(section), fs: fs, region: region, fds: [fd], file: 0, check: isRomFSHeader)
+            let (c, start) = try compressed(under: .section(section), fs: fs, region: regions[0], fds: [fd], file: 0, check: isRomFSHeader)
             return try planRomFS(romfsOffset: start, root: root,
                                  read: { try c.read(fds: [fd], file: 0, at: $0, count: $1) },
                                  source: { .compressed(c, $0) })
         }
-        return try planRomFS(romfsOffset: region, root: root,
+        return try planRomFS(regions: regions, root: root,
                              read: { try section.read(fd: fd, at: $0, count: $1) },
                              source: { .section(section, $0) })
     }
@@ -274,14 +274,14 @@ enum NCAReader {
     /// Patched RomFS (base game + update): tables and files come from the combined stream.
     static func planRomFS(patched: PatchedSection, fds: [Int32], fsHeader fs: Data, root: String) throws -> [CopyJob] {
         if hasSparseLayer(fs) { throw NCAError.sparseSection }
-        let region = try romfsRegion(fs)
+        let regions = try romfsRegions(fs)
         if compressionInfo(fs) != nil {
-            let (c, start) = try compressed(under: .patched(patched), fs: fs, region: region, fds: fds, file: 0, check: isRomFSHeader)
+            let (c, start) = try compressed(under: .patched(patched), fs: fs, region: regions[0], fds: fds, file: 0, check: isRomFSHeader)
             return try planRomFS(romfsOffset: start, root: root,
                                  read: { try c.read(fds: fds, file: 0, at: $0, count: $1) },
                                  source: { .compressed(c, $0) })
         }
-        return try planRomFS(romfsOffset: region, root: root,
+        return try planRomFS(regions: regions, root: root,
                              read: { try patched.read(fds: fds, at: $0, count: $1) },
                              source: { .patched(patched, $0) })
     }
@@ -291,7 +291,7 @@ enum NCAReader {
     }
 
     /// Where the RomFS (last hash level) starts in the section.
-    static func romfsRegion(_ fs: Data) throws -> UInt64 {
+    static func romfsRegions(_ fs: Data) throws -> [UInt64] {
         switch fs[fs.startIndex + 3] {
         case 3: // HierarchicalIntegrity (IVFC)
             guard String(decoding: fs.bytes(0x8, 4), as: UTF8.self) == "IVFC" else {
@@ -300,14 +300,32 @@ enum NCAReader {
             let levels = Int(fs.le32(0x8 + 0xC))
             let last = min(levels - 2, 5)
             guard last >= 0 else { throw PackageError.corruptHeader("IVFC level") }
-            return fs.le64(0x8 + 0x10 + last * 0x18)
+            let count = min(levels - 1, 6)
+            let indexes = [last] + (0..<count).reversed().filter { $0 != last }
+            return indexes.map { fs.le64(0x8 + 0x10 + $0 * 0x18) }
         case 2: // HierarchicalSha256
             let layers = Int(fs.le32(0x2C))
             guard (1...5).contains(layers) else { throw PackageError.corruptHeader("hash layer") }
-            return fs.le64(0x30 + (layers - 1) * 0x10)
+            let indexes = [layers - 1] + (0..<layers).reversed().filter { $0 != layers - 1 }
+            return indexes.map { fs.le64(0x30 + $0 * 0x10) }
         default:
             throw PackageError.corruptHeader("unknown RomFS hash type \(fs[fs.startIndex + 3])")
         }
+    }
+
+    private static func planRomFS(regions: [UInt64], root: String,
+                                  read: (UInt64, Int) throws -> Data,
+                                  source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
+        var lastError: Error?
+        for region in regions {
+            do {
+                guard isRomFSHeader(try read(region, 0x50)) else { continue }
+                return try planRomFS(romfsOffset: region, root: root, read: read, source: source)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? PackageError.corruptHeader("RomFS header not found at any hash layer")
     }
 
     private static func planRomFS(romfsOffset: UInt64, root: String,

@@ -32,6 +32,7 @@ enum PackageError: LocalizedError {
     case invalidMagic
     case truncated
     case corruptHeader(String)
+    case noRomFS(ncaCount: Int, details: [String])
     case notEnoughSpace(needed: Int64, free: Int64)
     case cancelled
 
@@ -43,6 +44,11 @@ enum PackageError: LocalizedError {
             return L("The file is incomplete or damaged.", "Die Datei ist unvollständig oder beschädigt.")
         case .corruptHeader(let detail):
             return L("Damaged header: \(detail)", "Beschädigter Header: \(detail)")
+        case .noRomFS(let ncaCount, let details):
+            let summary = ncaCount == 0
+                ? L("No NCA files found. Select the folder containing the extracted .nca files.", "Keine NCA-Dateien gefunden. Wähle den Ordner mit den entpackten .nca-Dateien.")
+                : L("No RomFS could be extracted from \(ncaCount) NCA file(s). This does not by itself mean the game files are damaged.", "Aus \(ncaCount) NCA-Datei(en) ließ sich kein RomFS entpacken. Das bedeutet nicht automatisch, dass die Spieldateien beschädigt sind.")
+            return ([summary] + details).joined(separator: "\n\n")
         case .notEnoughSpace(let needed, let free):
             return L("Not enough space: needs \(formatBytes(needed)), free \(formatBytes(free)).", "Nicht genug Speicher: benötigt \(formatBytes(needed)), frei \(formatBytes(free)).")
         case .cancelled:
@@ -323,9 +329,7 @@ enum PackageReader {
         candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
         guard !plan.jobs.isEmpty else {
-            throw PackageError.corruptHeader(
-                ([L("No RomFS found.", "Keine RomFS gefunden.")] + plan.warnings).joined(separator: "\n\n")
-            )
+            throw PackageError.noRomFS(ncaCount: candidates.count, details: plan.warnings)
         }
         try run(plan.jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
         return ExtractResult(fileCount: plan.jobs.count, decryptedCount: plan.decryptedNCAs.count, ncaCount: candidates.count, warnings: plan.warnings)
@@ -723,7 +727,11 @@ enum PackageReader {
                 warnings.append("\(candidate.name): \(NCAError.compressed.localizedDescription)")
                 continue
             }
-            guard lower.hasSuffix(".nca"), !lower.hasSuffix(".cnmt.nca") else { continue }
+            guard lower.hasSuffix(".nca") else { continue }
+            if lower.hasSuffix(".cnmt.nca") {
+                warnings.append("\(candidate.name): CNMT metadata does not contain game RomFS.")
+                continue
+            }
             let fd = fds[candidate.file]
 
             do {
@@ -741,7 +749,10 @@ enum PackageReader {
                     romfsRoot = "control"
                 } else if header.isData {
                     romfsRoot = "romfs_\(titleHex)"
+                } else if header.sections.contains(where: { $0.fsHeader[2] == 0 && !$0.section.isPatch }) {
+                    romfsRoot = "romfs_\(titleHex)"
                 } else {
+                    warnings.append("\(candidate.name): NCA content type \(header.contentType) is not a program, control, or data RomFS.")
                     continue
                 }
 
@@ -765,7 +776,10 @@ enum PackageReader {
                 }
 
                 warnings += header.warnings.map { "\(candidate.name): \($0)" }
-                guard !ncaJobs.isEmpty else { continue }
+                guard !ncaJobs.isEmpty else {
+                    warnings.append("\(candidate.name): no supported RomFS or ExeFS section was found.")
+                    continue
+                }
 
                 for job in ncaJobs {
                     let path = uniquePath(job.path, used: &usedPaths)
