@@ -1,0 +1,348 @@
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index 69461098..9669be1a 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -197,7 +197,7 @@ static const int g_devinfo2[] = {
+ };
+ // The NVN API version the game's own driver would report follows its SDK: games check it and create no device on a mismatch. SDK 10 and older are API 53 (Super Mario 3D World 10.4,
+ // Age of Calamity 9.6, Link's Awakening 8, Odyssey 7.3, Three Houses 6.5); SDK 11 and later take 55.15
+-__attribute__((weak)) int dm_sdk_major(void) { return 0; }   // loader.c; graphics unit tests have no loader
++__attribute__((weak)) int dm_sdk_major(void) { return -1; }   // loader.c; graphics unit tests have no loader
+ __attribute__((weak)) int dm_sdk_ounce(void) { return 0; }
+ __attribute__((weak)) int dm_sdk_nvn1_minor(void) { return -1; }
+ __attribute__((weak)) int dm_sdk_nvn2_item(unsigned item, int *out) { (void)item; (void)out; return 0; }
+@@ -212,7 +212,8 @@ static void nvn_api(int api[2]) {
+     if (dm_sdk_ounce()) { api[0] = 231; if (!dm_sdk_nvn2_item(1, &api[1])) api[1] = g_devinfo2[1]; }
+     else if (DM_SDK_OLD(m)) { api[0] = 53; int minor = dm_sdk_nvn1_minor(); api[1] = minor >= 0 ? minor : 313; }
+     else { api[0] = g_devinfo[0]; api[1] = g_devinfo[1]; }
+-    LOG("[nvn] device API %d.%d (SDK %d%s)", api[0], api[1], m, dm_sdk_ounce() ? ", Switch 2" : "");
++    if (m < 0) LOG("[nvn] device API %d.%d (SDK unknown%s)", api[0], api[1], dm_sdk_ounce() ? ", Switch 2" : "");
++    else LOG("[nvn] device API %d.%d (SDK %d%s)", api[0], api[1], m, dm_sdk_ounce() ? ", Switch 2" : "");
+ #endif
+ }
+ NVN(nvnDeviceGetInteger, void, const NVNdevice *d, NVNdeviceInfo what, int *out) {
+diff --git a/dm/host/dm.h b/dm/host/dm.h
+index ea0094b1..74e4e659 100644
+--- a/dm/host/dm.h
++++ b/dm/host/dm.h
+@@ -52,8 +52,9 @@ __attribute__((weak)) void dm_log(const char *fmt, ...) {
+ #define LOG(...) dm_log("[dm] " __VA_ARGS__)
+ #define die(...) do { LOG("FATAL " __VA_ARGS__); abort(); } while (0)
+ 
+-#define DM_SWITCH_ALIAS  UINT64_C(0x1000000000)   // a Switch's alias region: 64 GB
+-#define DM_SWITCH2_ALIAS UINT64_C(0x2000000000)   // a Switch 2's alias region on Mac: 128 GB (holds two 60 GB reservations, e.g. Xenoblade Chronicles 2 Switch 2 Edition)
++#define DM_SWITCH_ALIAS    UINT64_C(0x1000000000)   // a Switch's alias region: 64 GB
++#define DM_SWITCH_ALIAS_36 UINT64_C(0x100000000)    // a 36-bit (SDK 0) Switch process's alias region: 4 GB
++#define DM_SWITCH2_ALIAS   UINT64_C(0x2000000000)   // a Switch 2's alias region on Mac: 128 GB (holds two 60 GB reservations, e.g. Xenoblade Chronicles 2 Switch 2 Edition)
+ #define DM_SWITCH_STACK  UINT64_C(0x80000000)     // a Switch's stack region: 2 GB
+ // The baseline alias region this run gets: on the Mac, at least the console's alias region (64 GB for Switch 1, 128 GB for Switch 2 when ounce is set);
+ // on an iPhone, the profile's mem_alias (which mem_init_once may probe-expand for virtual-address-memory profiles when DM_ALIAS_SIZE is unset and large VA is available); or DM_ALIAS_SIZE when set.
+@@ -196,12 +197,12 @@ int dm_guest_file_active(void);   // 1 when the guest's memory reservation or gi
+ int dm_guest_file_map_bss(const char *name, void *base, size_t len);   // map sparse guest files over a front-patch module's bss when DM_GUEST_FILE is active (hle_svc.c); 1 if file-backed, 0 if left anonymous
+ void *module_sym(module_t *m, const char *name);
+ int dm_sdk_modules(module_t **out, int max);   // modules holding Nintendo's SDK: sdk first, then subsdk0, subsdk1, ... (loader.c)
+-int dm_sdk_major(void);   // SDK major version from the SDK modules' version string (loader.c); 0 = unknown
++int dm_sdk_major(void);   // SDK major version from the SDK modules' version string (loader.c); -1 = unknown
+ int dm_sdk_ounce(void);   // 1 when an SDK module was built for the Switch 2 (its spec string "spec: Ounce", loader.c)
+ int dm_sdk_nvn1_minor(void);   // the minor version from older NVN's own nvnDeviceGetInteger switch, or -1 if its layout is unrecognized
+ int dm_sdk_nvn2_item(unsigned item, int *out);   // a constant NVN2's own nvnDeviceGetInteger answers for item, read from the SDK modules (loader.c); 0 when it has none
+ size_t dm_sdk_swkbd_workbuf_offset(void);   // ShowKeyboardArg.workBuf offset decoded from the SDK's SetInitialText(Utf8), or 0 if unrecognized (loader.c)
+-#define DM_SDK_OLD(major) ((major) > 0 && (major) <= 10)   // SDK 10 and older: NVN API 53, the shared-font address points at the TTF itself
++#define DM_SDK_OLD(major) ((major) >= 0 && (major) <= 10)   // SDK 10 and older (including 0.x): NVN API 53, the shared-font address points at the TTF itself
+ int dm_game_imports(const char *prefix);   // main or an NRO imports a symbol whose name starts with prefix (loader.c)
+ void *guest_sym(const char *name);
+ void *guest_next_sym(const void *caller, const char *name);
+@@ -281,6 +282,8 @@ void dm_res_report_register(void (*fn)(uint32_t tick, const char *why));   // Re
+ void (*dm_res_report_cb(void))(uint32_t tick, const char *why);   // Get the registered resource count callback (null if not registered)
+ void dm_guest_write_prepare(void *addr, size_t len);
+ int dm_guest_as_contains(uintptr_t a);   // hle_svc.c: the address lies in the reserved guest address block
++void dm_guest_regions(uint64_t *as, uint64_t *as_n, uint64_t *stack, uint64_t *stack_n);   // hle_svc.c: guest AS and stack region bounds
++int dm_guest_as_resolve_36(uint64_t a36, uint64_t size, uint64_t *out);   // hle_svc.c: restore bits 36+ of an SDK 0 truncated guest address (1 unique, 0 none, -1 ambiguous)
+ int dm_stack_region_matches(uint64_t start, uint64_t end);   // hle_svc.c: [start, end) is the guest stack region
+ uint64_t dm_stack_alloc(size_t size, size_t align, size_t align_offset, size_t guard_size);   // hle_svc.c: deterministic placement in the guest stack region (0 when none fits)
+ // hle_exl.c: exlaunch code plugins (a mod's exefs/subsdk<N>). The process handle GetInfo 65001 answers; the stand-in rtld below the modules and its QueryMemory regions;
+diff --git a/dm/host/hle_sdk16.c b/dm/host/hle_sdk16.c
+index 975bfaba..84fcf0bf 100644
+--- a/dm/host/hle_sdk16.c
++++ b/dm/host/hle_sdk16.c
+@@ -697,7 +697,7 @@ HLE_FORCE("_ZN2nn8settings12LanguageCode4MakeENS0_8LanguageE", "language enum 
+ // 15 entries. SDK 4+ uses the extensible commands 5/6 instead.
+ static int settings_language_count(void) {
+     int major = dm_sdk_major();
+-    return major > 0 && major < 4 ? 15 : LANG_FALLBACK_COUNT;
++    return major >= 0 && major < 4 ? 15 : LANG_FALLBACK_COUNT;
+ }
+ // The legacy settings-service list in nn::settings::Language order. The loader leaves verified self-contained SDK implementations bound to their guest exports.
+ // Returns how many were written (Paper Mario: The Thousand-Year Door, SDK 15:
+diff --git a/dm/host/hle_sf.c b/dm/host/hle_sf.c
+index c62ed175..faa9cc6c 100644
+--- a/dm/host/hle_sf.c
++++ b/dm/host/hle_sf.c
+@@ -164,7 +164,34 @@ HLE_FORCE("_ZN2nn2sf4hipc6client18DuplicateSessionExEPNS_3svc6HandleES4_j", "con
+ // A request on a host session. The message (Atmosphère / libnx): HIPC header {u16 type, X / A / B / W descriptor counts; data word count, special header flag}, the special header (process ID,
+ // copied and moved handles) and the descriptors, then the data words, whose CMIF part starts 16-byte aligned to the buffer. X descriptors are 2 words {index:6, address 36..41:6, address
+ // 32..35:4, size:16; address low}, A / B / W 3 words {size low; address low; mode:2, address 36..57:22, size 32..35:4, address 32..35:4}
+-static uint64_t sf_desc_addr(uint32_t lo, uint32_t mid4, uint32_t hi) { return lo | (uint64_t)mid4 << 32 | (uint64_t)hi << 36; }
++// SDK 0 (36-bit process layout) omits address bits 36+ when serializing descriptors; for SDK 0 only, restore them
++// from backed guest memory and fail closed (-1) if multiple live candidates share the same low 36 bits (either two
++// backed guest ranges or a low-36 module/host-stack/guest-AS address colliding with a backed guest range above 2^36).
++static int sf_desc_addr(uint32_t lo, uint32_t mid4, uint32_t hi, uint64_t size, uint64_t *out) {
++    uint64_t a = lo | (uint64_t)mid4 << 32 | (uint64_t)hi << 36;
++    if (a && !hi && dm_sdk_major() == 0) {
++        uint64_t resolved = a;
++        int rc = dm_guest_as_resolve_36(a, size, &resolved);
++        if (rc < 0) { *out = 0; return -1; }
++        if (rc > 0) {
++            uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(pthread_self()), ssz = pthread_get_stacksize_np(pthread_self());
++            int local = dm_guest_as_contains((uintptr_t)a) || module_of((void *)(uintptr_t)a) != NULL ||
++                        (top >= ssz && a >= top - ssz && a < top);
++            if (local && resolved != a) {
++                static _Atomic int nred;
++                if (atomic_fetch_add(&nred, 1) < 8)
++                    LOG("[RED] sf: SDK 0 36-bit IPC address %#llx (+%#llx) is ambiguous between low address %#llx and backed guest address %#llx",
++                        (unsigned long long)a, (unsigned long long)size, (unsigned long long)a, (unsigned long long)resolved);
++                *out = 0;
++                return -1;
++            }
++            *out = resolved;
++            return 0;
++        }
++    }
++    *out = a;
++    return 0;
++}
+ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request on a session (svcSendSyncRequest) → answered by the host for its sessions", Result, h_sf_Send,
+           uint32_t h, uint32_t *m, uint64_t size) {
+     pthread_mutex_lock(&g_sf_mu);
+@@ -189,10 +216,15 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request
+         for (unsigned k = 0; k < (sh >> 1 & 15); k++, p++) if (q.ncopy < 4) q.copy[q.ncopy++] = *p;
+         for (unsigned k = 0; k < (sh >> 5 & 15); k++, p++) if (q.nmove < 4) q.move[q.nmove++] = *p;
+     }
+-    for (unsigned k = 0; k < nx; k++, p += 2)
+-        if (q.nx < 4) { q.x[q.nx].p = (uint8_t *)(uintptr_t)sf_desc_addr(p[1], p[0] >> 12 & 15, p[0] >> 6 & 63); q.x[q.nx++].size = p[0] >> 16; }
++    for (unsigned k = 0; k < nx; k++, p += 2) {
++        uint64_t n = p[0] >> 16, addr = 0;
++        if (sf_desc_addr(p[1], p[0] >> 12 & 15, p[0] >> 6 & 63, n, &addr)) { ret = 0xe401u; goto out; }
++        if (q.nx < 4) { q.x[q.nx].p = (uint8_t *)(uintptr_t)addr; q.x[q.nx++].size = n; }
++    }
+     for (unsigned k = 0; k < na + nb + nw; k++, p += 3) {
+-        uint8_t *a = (uint8_t *)(uintptr_t)sf_desc_addr(p[1], p[2] >> 28, p[2] >> 2 & 0x3fffff); uint64_t n = p[0] | (uint64_t)(p[2] >> 24 & 15) << 32;
++        uint64_t n = p[0] | (uint64_t)(p[2] >> 24 & 15) << 32, addr = 0;
++        if (sf_desc_addr(p[1], p[2] >> 28, p[2] >> 2 & 0x3fffff, n, &addr)) { ret = 0xe401u; goto out; }
++        uint8_t *a = (uint8_t *)(uintptr_t)addr;
+         if (k < na) { if (q.na < 4) { q.a[q.na].p = a; q.a[q.na++].size = n; } }
+         else if (k < na + nb) { if (q.nb < 4) { q.b[q.nb].p = a; q.b[q.nb++].size = n; } }
+     }
+diff --git a/dm/host/hle_stack_alloc.c b/dm/host/hle_stack_alloc.c
+index aac790c9..7ad989e8 100644
+--- a/dm/host/hle_stack_alloc.c
++++ b/dm/host/hle_stack_alloc.c
+@@ -60,11 +60,31 @@ static void stack_alloc_resolve(void) {
+     g_orig_alloc_v3  = sdk_sym("_ZN2nn2os6detail25AddressSpaceAllocatorBaseImmE13AllocateSpaceEmmmPFmmE");
+ }
+ 
++// SDK 0 (nnSdk-0_12_*) constructs nn::os's ASLR and stack AddressSpaceAllocators from hardcoded 36-bit bounds
++// ([0x8000000, 0x1000000000) ASLR, [0x8000000, 0x80000000) stack) without calling svcGetInfo. Substitute the host's
++// actual guest regions so both the SDK's own ASLR allocator and deterministic stack tracking operate on the real layout.
++static void sdk0_rewrite_region(uint64_t *start, uint64_t *end) {
++    if (dm_sdk_major() != 0 || *start != 0x8000000ull) return;
++    if (*end != 0x1000000000ull && *end != 0x80000000ull) return;
++    uint64_t as = 0, as_n = 0, stack = 0, stack_n = 0;
++    dm_guest_regions(&as, &as_n, &stack, &stack_n);
++    if (*end == 0x80000000ull) {
++        if (!stack || !stack_n) return;
++        *start = stack; *end = stack + stack_n;
++        LOG("sdk0 address space layout: stack allocator -> [%#llx, %#llx)", (unsigned long long)*start, (unsigned long long)*end);
++    } else {
++        if (!as || !as_n) return;
++        *start = as; *end = as + as_n;
++        LOG("sdk0 address space layout: ASLR allocator -> [%#llx, %#llx)", (unsigned long long)*start, (unsigned long long)*end);
++    }
++}
++
+ HLE_FORCE("_ZN2nn2os6detail21AddressSpaceAllocatorC1Emmm",
+           "record stack-region allocator instance and guard size for deterministic stack placement (hle_svc.c dm_stack_alloc)",
+           void, h_asa_ctor_c1, void *self, uint64_t start, uint64_t end, uint64_t guard) {
+     pthread_once(&g_sa_once, stack_alloc_resolve);
+     if (!g_orig_ctor_c1) die("AddressSpaceAllocator::C1 not found in sdk");
++    sdk0_rewrite_region(&start, &end);
+     g_orig_ctor_c1(self, start, end, guard);
+     stack_alloc_track(self, start, end, (size_t)guard, 0);
+ }
+@@ -74,6 +94,7 @@ HLE_FORCE("_ZN2nn2os6detail21AddressSpaceAllocatorC2Emmm",
+           void, h_asa_ctor_c2, void *self, uint64_t start, uint64_t end, uint64_t guard) {
+     pthread_once(&g_sa_once, stack_alloc_resolve);
+     if (!g_orig_ctor_c2) die("AddressSpaceAllocator::C2 not found in sdk");
++    sdk0_rewrite_region(&start, &end);
+     g_orig_ctor_c2(self, start, end, guard);
+     stack_alloc_track(self, start, end, (size_t)guard, 0);
+ }
+diff --git a/dm/host/hle_svc.c b/dm/host/hle_svc.c
+index 1a47e0f7..271671b8 100644
+--- a/dm/host/hle_svc.c
++++ b/dm/host/hle_svc.c
+@@ -528,6 +528,26 @@ static uint8_t *reserve_guest_as(size_t stack_offset, size_t base_stack, size_t
+     return mmap(NULL, stack_offset + base_stack + base_alias + padding, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+ }
+ 
++// SDK 0 (36-bit process layout) omits address bits 36+ in HIPC descriptors, while macOS places >=2 GB reservations
++// above 2^36 (>=0x7000000000). Place the guest block inside a single 64 GB window with low 36 bits >= 8 GB
++// (0x200000000..0x1000000000) so it never wraps modulo 2^36 and never collides with loaded modules or host thread
++// stacks (~0x100000000..0x180000000) when bits 36+ are stripped.
++static uint8_t *reserve_sdk0_unambiguous(size_t total, uint64_t max_top) {
++    const uint64_t low_floor = UINT64_C(8) << 30;
++    const uint64_t low_mask = (UINT64_C(1) << 36) - 1;
++    if (!total || (uint64_t)total > (UINT64_C(1) << 36) - low_floor) return MAP_FAILED;
++    for (uint64_t h = 7; h < (max_top >> 36); h++) {
++        uint64_t hint = (h << 36) | low_floor;
++        if (hint > max_top - (uint64_t)total) break;
++        uint8_t *p = mmap((void *)(uintptr_t)hint, total, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
++        if (p == MAP_FAILED) continue;
++        uint64_t lo = (uint64_t)(uintptr_t)p, hi = lo + (uint64_t)total;
++        if (hi >= lo && hi <= max_top && (lo >> 36) == ((hi - 1) >> 36) && (lo & low_mask) >= low_floor)
++            return p;
++        munmap(p, total);
++    }
++    return MAP_FAILED;
++}
+ static void mem_init_once(void) {
+     // Read the profile's memory layout, overridable per game (see the comment above RESERVE). Before the boundary
+     // check below, which has to judge the values this run actually uses.
+@@ -552,6 +572,7 @@ static void mem_init_once(void) {
+     size_t heap_cap = RESERVE - mem_alias - base_stack - 0x10000000;
+     size_t stack_offset = 0x10000000 + heap_cap;
+     size_t base_alias = mem_alias ? mem_alias : dm_alias_size_for(dm_sdk_ounce()), alias = base_alias;
++    int sdk0 = dm_sdk_major() == 0;
+     size_t padding = alignment ? alignment - pg : 0;
+ #if TARGET_OS_IPHONE
+     int expand_stack = ios_stack_expand_allowed(getenv("DM_STACK_SIZE"), base_stack);
+@@ -560,6 +581,14 @@ static void mem_init_once(void) {
+     int expand_stack = 0, expand_alias = 0;
+ #endif
+     g_as = reserve_guest_as(stack_offset, base_stack, base_alias, padding, expand_stack, expand_alias, &stack, &alias);
++    if (sdk0 && g_as != MAP_FAILED) {
++        // NSPiOS: the phone hands out the block at 0x7000000000, whose low 36 bits are those of the loaded modules and the host's
++        // thread stacks. Move it to where they are free; without room there it stays where it is.
++        size_t whole = stack_offset + stack + alias + padding;
++        uint8_t *clear = reserve_sdk0_unambiguous(whole, UINT64_C(1) << 39);
++        if (clear != MAP_FAILED) { munmap(g_as, whole); g_as = clear; }
++        else LOG("[mem] SDK 0: no free 64 GB window above 8 GB, the guest block stays at %p", (void *)g_as);
++    }
+     size_t alias_offset = stack_offset + stack;
+     g_reserve = alias_offset + alias;
+     if (g_as == MAP_FAILED) {
+@@ -857,6 +886,13 @@ static uint64_t stack_try_place(uint64_t sb, uint64_t se, uint64_t sz, uint64_t
+     }
+     return stack_find_gap(spans, n, sb, se, sz, align, off, guard, top_down);
+ }
++void dm_guest_regions(uint64_t *as, uint64_t *as_n, uint64_t *stack, uint64_t *stack_n) {
++    mem_init();
++    if (as) *as = (uint64_t)(uintptr_t)g_as;
++    if (as_n) *as_n = g_reserve;
++    if (stack) *stack = (uint64_t)(uintptr_t)g_stack;
++    if (stack_n) *stack_n = g_stack_cap;
++}
+ int dm_stack_region_matches(uint64_t start, uint64_t end) {
+     mem_init();
+     uint64_t sb = (uintptr_t)g_stack;
+@@ -1082,6 +1118,55 @@ static int transfer_source_backed(uintptr_t address, size_t size) {
+     return backed;
+ }
+ 
++static int guest_as_range_backed_locked(uint64_t cand, uint64_t len) {
++    if (memory_contains((uintptr_t)g_heap, g_heap_cur, cand, len)) return 1;
++    int k = map_find(cand, len);
++    if (k && memory_contains(g_map[k - 1].base, g_map[k - 1].size, cand, len)) return 1;
++    if (memory_contains((uintptr_t)g_alias, g_alias_cap, cand, len) && !alias_unmapped(cand - (uintptr_t)g_alias, len)) return 1;
++    return 0;
++}
++
++// SDK 0 (36-bit process layout) omits address bits 36+ from HIPC buffer descriptors. Search every h<<36 slot
++// overlapping [g_as, g_as + g_reserve) for backed guest memory (live heap, mapped stack/shared memory, or mapped
++// alias pages). Returns 1 (*out = resolved) when a single backed candidate matches, 0 (*out = a36) when none does,
++// or -1 (*out = 0) when multiple backed candidates share the same low 36 bits (ambiguous).
++int dm_guest_as_resolve_36(uint64_t a36, uint64_t size, uint64_t *out) {
++    if (out) *out = a36;
++    if (!g_as || !g_reserve || !a36 || (a36 >> 36)) return 0;
++    uint64_t as_lo = (uintptr_t)g_as, as_hi = as_lo + g_reserve;
++    uint64_t h_lo = as_lo >> 36, h_hi = (as_hi - 1) >> 36;
++    uint64_t check_len = size ? size : 1;
++    int any_in_as = 0;
++    for (uint64_t h = h_lo; h <= h_hi; h++) {
++        uint64_t cand = a36 | (h << 36);
++        if (memory_contains(as_lo, g_reserve, cand, check_len)) { any_in_as = 1; break; }
++    }
++    if (!any_in_as) return 0;
++    uint64_t found = 0, second = 0;
++    pthread_mutex_lock(&g_map_lock);
++    for (uint64_t h = h_lo; h <= h_hi; h++) {
++        uint64_t cand = a36 | (h << 36);
++        if (!memory_contains(as_lo, g_reserve, cand, check_len)) continue;
++        if (!guest_as_range_backed_locked(cand, check_len)) continue;
++        if (!found) found = cand;
++        else { second = cand; break; }
++    }
++    pthread_mutex_unlock(&g_map_lock);
++    if (second) {
++        static _Atomic int nred;
++        if (atomic_fetch_add(&nred, 1) < 8)
++            LOG("[RED] [mem] SDK 0 36-bit IPC address %#llx (+%#llx) is ambiguous between backed guest ranges %#llx and %#llx",
++                (unsigned long long)a36, (unsigned long long)size, (unsigned long long)found, (unsigned long long)second);
++        if (out) *out = 0;
++        return -1;
++    }
++    if (found) {
++        if (out) *out = found;
++        return 1;
++    }
++    return 0;
++}
++
+ int hle_map_transfer_memory(hle_transfer_mapping *mapping, uint32_t handle, uint64_t size, uint32_t owner_perm) {
+     hle_transfer_memory memory;
+     if (!size || !hle_get_transfer_memory(handle, &memory) || memory.size != size || memory.owner_perm != owner_perm)
+diff --git a/dm/host/hle_swkbd.c b/dm/host/hle_swkbd.c
+index b466f81d..2f3041ac 100644
+--- a/dm/host/hle_swkbd.c
++++ b/dm/host/hle_swkbd.c
+@@ -76,7 +76,7 @@ static size_t swkbd_workbuf_offset(void) {
+     if (sdk >= 3 && sdk <= 5) return ARG_WORKBUF_SDK3_5;
+     if (sdk >= 6 && sdk <= 16) return ARG_WORKBUF;
+     if (sdk >= 18) return ARG_WORKBUF_SDK18;
+-    return 0;   // fail closed: unknown SDK (0) or unverified boundary (2, 17) must not read past an older layout
++    return 0;   // fail closed: unknown SDK (-1) or unverified boundary (0, 2, 17) must not read past an older layout
+ }
+ 
+ Result swkbd_show(void *out, const void *arg_, swkbd_input_fn input) {
+diff --git a/dm/host/loader.c b/dm/host/loader.c
+index 8b41f302..526e1459 100644
+--- a/dm/host/loader.c
++++ b/dm/host/loader.c
+@@ -192,13 +192,13 @@ int dm_sdk_modules(module_t **out, int max) {
+ 
+ // SDK major version, from the version string the SDK's libraries keep in the SDK modules' read-only data ("NintendoSDK_nnSdk-10_4_0"; SDK 12 spells it NintendoSdk_;
+ // Switch 2 SDKs name a variant first: "NintendoSdk_nnSdk-Generic_20_5_19", Donkey Kong Bananza).
+-// Behaviour that follows the SDK version is decided by it (the NVN API version, the shared-font layout), not by the game profile. 0 = no SDK module or no version string
++// Behaviour that follows the SDK version is decided by it (the NVN API version, the shared-font layout), not by the game profile. -1 = no SDK module or no version string (0 is a valid pre-1.0 SDK, e.g. nnSdk-0_12_17)
+ int dm_sdk_major(void) {
+-    static int major = -1;
+-    if (major >= 0) return major;
+-    major = 0;
++    static int probed = 0, major = -1;
++    if (probed) return major;
++    probed = 1;
+     module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+-    for (int i = 0; i < nms && !major; i++) {
++    for (int i = 0; i < nms && major < 0; i++) {
+         const char *b = (const char *)ms[i]->base + ms[i]->ro_off, *e = (const char *)ms[i]->base + ms[i]->key_page_off;   // read-only data, data and bss
+         for (const char *p = b; (p = memmem(p, (size_t)(e - p), "_nnSdk-", 7)); p += 7) {
+             if (p - b < 11 || strncasecmp(p - 11, "NintendoSDK", 11)) continue;
+@@ -208,7 +208,7 @@ int dm_sdk_major(void) {
+             if (v < e && *v >= '0' && *v <= '9') { major = atoi(v); LOG("sdk: NintendoSDK nnSdk-%.20s (major %d, in %s)", p + 7, major, ms[i]->name); break; }
+         }
+     }
+-    if (!major) LOG("[RED] sdk: no SDK version string in the SDK modules; SDK-dependent behaviour takes the newer SDKs' side");
++    if (major < 0) LOG("[RED] sdk: no SDK version string in the SDK modules; SDK-dependent behaviour takes the newer SDKs' side");
+     return major;
+ }
+ 

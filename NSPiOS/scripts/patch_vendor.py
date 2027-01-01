@@ -69,4 +69,26 @@ if (root / 'py/packer/dm/gfx/tools/dmsh_mtlcache.py').is_file():
           '    if str(dst).endswith("_b.json") and os.environ.get("NSPIOS_ONE_LIBRARY") == "1": _nspios_one_library(src)\n',
           'NSPiOS: no side library')
 
+# TT Games archives (LEGO CITY UNDERCOVER GAME0.DAT): files that are no shaders may share a name hash. The reader refused the
+# whole archive then, and all its shaders were missing. As later upstream: only a shader whose own hash is shared is an error.
+# ttdat.py is not part of the translation chain: finished shaders of all games stay valid.
+TTDAT = 'py/packer/dm/gfx/tools/ttdat.py'
+if (root / TTDAT).is_file() and 'ambiguous' not in (root / TTDAT).read_text():
+    patch(TTDAT, '    hashes = {}\n    for i in range(count):\n',
+          '    hashes, shared = {}, set()   # NSPiOS: shared file hashes\n    for i in range(count):\n', 'NSPiOS: shared file hashes')
+    patch(TTDAT, "        if key in hashes: raise ValueError(f'{path}: duplicate CC4 file hash')\n",
+          '        if key in hashes: shared.add(key)   # NSPiOS: no error yet\n', 'NSPiOS: no error yet')
+    patch(TTDAT, "        if key not in hashes: raise ValueError(f'{path}/{full}: no matching CC4 file hash')\n",
+          "        if key not in hashes: raise ValueError(f'{path}/{full}: no matching CC4 file hash')\n"
+          "        if key in shared: raise ValueError(f'{path}/{full}: its CC4 file hash is shared by several files')   # NSPiOS: shared shader hash\n",
+          'NSPiOS: shared shader hash')
+# The kept shader split does not know ttdat.py: a game with such archives would get the old, incomplete split again. Only those get a new key.
+if (root / 'py/packer/scripts/nxn_pack.py').is_file():
+    patch('py/packer/scripts/nxn_pack.py',
+          "    return h.hexdigest()[:16]\n\n\ndef split_cache_lookup(",
+          "    if any(next(Path(romfs_source(dirs[v])).glob('GAME*.DAT'), None) for v in versions):   # NSPiOS: split key of TT Games\n"
+          "        h.update(b'\\0ttdat.py\\0' + (GFX / 'ttdat.py').read_bytes())\n"
+          "    return h.hexdigest()[:16]\n\n\ndef split_cache_lookup(",
+          'NSPiOS: split key of TT Games')
+
 print('patch_vendor: ok')

@@ -137,3 +137,12 @@ They apply to the shell we build ourselves. Every game uses it; a game with a pr
   - DM_GPU_MEASURE=1 (the switch "Measure graphics", off by default): the GPU time of the picture's parts as a short table, the
     twelve that cost most, about every 40 s. Lines start with "[gpu]".
   Log: "NSPiOS: display link asked for 120 Hz: ... callbacks a second", "NSPiOS: ... shaders the picture would stand still for".
+
+0017-oldest-system-library.patch
+  Games built with the oldest system library (nnSdk 0.x, for example LEGO CITY UNDERCOVER 1.0.0) stopped before the first picture,
+  when they started their first thread. Later upstream corrections, for these games only:
+  - The library takes fixed address limits for threads; they are replaced by the ones that hold here.
+  - It leaves out the upper address bits in requests to services; they are restored.
+  - Its version number 0 no longer counts as "unknown" (graphics interface 53 instead of 55, size of the memory report, languages).
+  - NSPiOS: the memory block lies where the shortened addresses cannot be mistaken for modules or threads of the host.
+  Log: "sdk0 address space layout: stack allocator -> ...".
