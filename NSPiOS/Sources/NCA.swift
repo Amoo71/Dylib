@@ -15,6 +15,8 @@ struct NCASection: Sendable {
     let counterHigh: [UInt8]
     /// Update patch section (AES-CTR-Ex + BKTR): only readable together with the base game.
     var isPatch = false
+    /// Base game without the parts its update replaces (Sparse.swift)
+    var sparse: SparseLayer? = nil
 
     /// IV for a (16-byte aligned) position inside the NCA.
     func iv(atNCAOffset position: UInt64) -> [UInt8] {
@@ -31,6 +33,7 @@ struct NCASection: Sendable {
     func read(fd: Int32, at position: UInt64, count: Int) throws -> Data {
         guard count > 0 else { return Data() }
         guard position &+ UInt64(count) <= size else { throw PackageError.truncated }
+        if let sparse { return try sparse.read(self, fd: fd, at: position, count: count) }
 
         let absolute = offset + position
         let aligned = absolute & ~UInt64(15)
@@ -100,6 +103,12 @@ enum NCAError: LocalizedError {
     case compressed
     case compressedSection
     case sparseSection
+    /// Sparse base game: left-out data was asked for
+    case sparseHole
+    /// Sparse base game on its own
+    case baseNeedsUpdate
+    /// Nothing usable among the NCAs; with the reasons
+    case nothingFound([String])
     case missingBase(String)
     case baseUnavailable
     case updateNeedsBase(String)
@@ -107,7 +116,10 @@ enum NCAError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingKey(let name):
-            return L("Key „\(name)“ is missing in your prod.keys.", "Schlüssel „\(name)“ fehlt in deiner prod.keys.")
+            return name == "header_key"
+                ? L("Key „\(name)“ is missing in your prod.keys.", "Schlüssel „\(name)“ fehlt in deiner prod.keys.")
+                : L("Key „\(name)“ is missing in your prod.keys: they are older than this game. Load newer ones in Settings › RomFS.",
+                    "Schlüssel „\(name)“ fehlt in deiner prod.keys: Sie ist älter als dieses Spiel. Lade eine neuere unter Einstellungen › RomFS.")
         case .badHeader:
             return L("Can’t decrypt NCA header (wrong header_key?).", "NCA-Header lässt sich nicht entschlüsseln (falscher header_key?).")
         case .missingTicket:
@@ -120,6 +132,16 @@ enum NCAError: LocalizedError {
             return L("This NCA's compressed storage could not be read.", "Der komprimierte Speicher dieser NCA lässt sich nicht lesen.")
         case .sparseSection:
             return L("This NCA uses sparse storage – not supported yet.", "Diese NCA nutzt Sparse-Speicher – noch nicht unterstützt.")
+        case .sparseHole:
+            return L("This update does not fit the base game: data that only its newest update holds is missing. Import the newest update.",
+                     "Dieses Update passt nicht zum Basisspiel: Es fehlen Daten, die nur im neuesten Update stecken. Importiere das neueste Update.")
+        case .baseNeedsUpdate:
+            return L("This base game is only complete together with its update: the parts the update replaces were left out of it. Your file is not damaged. Import the game's update (NSP) as well – NSPiOS then merges both on its own.",
+                     "Dieses Basisspiel ist nur zusammen mit seinem Update vollständig: Teile, die das Update ersetzt, fehlen darin absichtlich. Deine Datei ist nicht kaputt. Importiere auch das Update (NSP) des Spiels – NSPiOS führt dann beide von selbst zusammen.")
+        case .nothingFound(let reasons):
+            return ([L("No game data found in these files.", "In diesen Dateien wurden keine Spieldaten gefunden.")]
+                    + (reasons.isEmpty ? [L("Import the game's NSP/XCI again and unpack it from there.", "Importiere das NSP/XCI des Spiels neu und entpacke es von dort.")] : reasons))
+                .joined(separator: "\n\n")
         case .baseUnavailable:
             return L("This part of the update needs the base game's package.", "Dieser Teil des Updates braucht das Paket des Basisspiels.")
         case .updateNeedsBase(let why):
@@ -223,9 +245,15 @@ enum NCAReader {
         for i in 0..<4 {
             let start = UInt64(header.le32(0x240 + i * 0x10)) * 0x200
             let end = UInt64(header.le32(0x240 + i * 0x10 + 4)) * 0x200
-            guard end > start, end <= ncaSize else { continue }
+            guard end > start else { continue }
 
             let fs = header.bytes(0x400 + i * 0x200, 0x200)
+            // A sparse section may be larger than the file
+            let isSparse = magic == "NCA3" && hasSparseLayer(fs)
+            guard isSparse || end <= ncaSize else {
+                warnings.append(L("Section \(i) goes beyond the end of the file – the file is incomplete.", "Section \(i) geht über das Dateiende hinaus – die Datei ist unvollständig."))
+                continue
+            }
             let encryption = fs[0x4]
             let counterHigh = (0..<8).map { fs[0x140 + 7 - $0] }
 
@@ -233,8 +261,8 @@ enum NCAReader {
             var isPatch = false
             switch encryption {
             case 1: encrypted = false
-            case 3: encrypted = true
-            case 4:
+            case 3, 5: encrypted = true   // 5/6: hash levels unencrypted, data as in 3/4
+            case 4, 6:
                 encrypted = true
                 isPatch = true
             default:
@@ -249,7 +277,9 @@ enum NCAReader {
                 encrypted: encrypted,
                 key: contentKey,
                 counterHigh: counterHigh,
-                isPatch: isPatch
+                isPatch: isPatch,
+                sparse: isSparse ? try SparseLayer(fd: fd, ncaOffset: ncaOffset, ncaSize: ncaSize, fsHeader: fs,
+                                                   key: contentKey, counterHigh: counterHigh) : nil
             )))
         }
         return NCAHeader(contentType: contentType, titleID: titleID, sections: sections, warnings: warnings)
@@ -258,7 +288,7 @@ enum NCAReader {
     // MARK: - RomFS
 
     static func planRomFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
-        if hasSparseLayer(fs) { throw NCAError.sparseSection }
+        if section.sparse != nil { throw NCAError.baseNeedsUpdate }
         let region = try romfsRegion(fs)
         if compressionInfo(fs) != nil {
             let (c, start) = try compressed(under: .section(section), fs: fs, region: region, fds: [fd], file: 0, check: isRomFSHeader)
@@ -293,7 +323,7 @@ enum NCAReader {
     /// Where the RomFS (last hash level) starts in the section.
     static func romfsRegion(_ fs: Data) throws -> UInt64 {
         switch fs[fs.startIndex + 3] {
-        case 3: // HierarchicalIntegrity (IVFC)
+        case 3, 6: // HierarchicalIntegrity (IVFC), SHA-2 or SHA-3
             guard String(decoding: fs.bytes(0x8, 4), as: UTF8.self) == "IVFC" else {
                 throw PackageError.corruptHeader("IVFC missing")
             }
@@ -301,7 +331,7 @@ enum NCAReader {
             let last = min(levels - 2, 5)
             guard last >= 0 else { throw PackageError.corruptHeader("IVFC level") }
             return fs.le64(0x8 + 0x10 + last * 0x18)
-        case 2: // HierarchicalSha256
+        case 2, 5: // HierarchicalSha256 / Sha3-256
             let layers = Int(fs.le32(0x2C))
             guard (1...5).contains(layers) else { throw PackageError.corruptHeader("hash layer") }
             return fs.le64(0x30 + (layers - 1) * 0x10)
@@ -376,8 +406,8 @@ enum NCAReader {
     // MARK: - ExeFS
 
     static func planExeFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
-        guard fs[fs.startIndex + 3] == 2 else { throw PackageError.corruptHeader("ExeFS hash type") }
-        if hasSparseLayer(fs) { throw NCAError.sparseSection }
+        guard [2, 5].contains(fs[fs.startIndex + 3]) else { throw PackageError.corruptHeader("ExeFS hash type") }
+        if section.sparse != nil { throw NCAError.baseNeedsUpdate }
         let layers = Int(fs.le32(0x2C))
         guard (1...5).contains(layers) else { throw PackageError.corruptHeader("hash layer") }
         let region = fs.le64(0x30 + (layers - 1) * 0x10)

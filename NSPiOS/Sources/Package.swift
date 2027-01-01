@@ -269,6 +269,12 @@ enum PackageReader {
             // NSZ/XCZ: .ncz to the original NCA first (only contents that are not excluded)
             candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
             let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
+            if !plan.needUpdate.isEmpty, options.onlyDLC == nil {
+                // Base game only complete with its update: in the same package → merge both, otherwise say so
+                let updates = contents(of: source, keys: keys).filter { $0.isUpdate && plan.needUpdate.contains($0.baseTitleID) }
+                guard !updates.isEmpty else { throw NCAError.baseNeedsUpdate }
+                return try extractMerged(base: source, update: source, to: destination, keys: keys, cancel: cancel, progress: progress)
+            }
             jobs += plan.jobs
             warnings += plan.warnings
             decryptedNCAs = plan.decryptedNCAs
@@ -322,11 +328,8 @@ enum PackageReader {
         var usedPaths = Set<String>()
         candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
-        guard !plan.jobs.isEmpty else {
-            throw PackageError.corruptHeader(
-                ([L("No RomFS found.", "Keine RomFS gefunden.")] + plan.warnings).joined(separator: "\n\n")
-            )
-        }
+        if !plan.needUpdate.isEmpty, !plan.jobs.contains(where: { $0.path.hasPrefix("romfs/") }) { throw NCAError.baseNeedsUpdate }
+        guard !plan.jobs.isEmpty else { throw NCAError.nothingFound(plan.warnings) }
         try run(plan.jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
         return ExtractResult(fileCount: plan.jobs.count, decryptedCount: plan.decryptedNCAs.count, ncaCount: candidates.count, warnings: plan.warnings)
     }
@@ -649,6 +652,12 @@ enum PackageReader {
                 data = buffer
             case .section(let section, let offset):
                 guard offset &+ job.size <= section.size else { throw PackageError.truncated }
+                if section.sparse != nil {
+                    let part = try section.read(fd: inFD, at: offset + position, count: n)
+                    part.withUnsafeBytes { plain.copyMemory(from: $0.baseAddress!, byteCount: n) }
+                    data = plain
+                    break
+                }
                 let absolute = section.offset + offset + position
                 let aligned = section.encrypted ? absolute & ~UInt64(15) : absolute
                 let skip = Int(absolute - aligned)
@@ -707,13 +716,14 @@ enum PackageReader {
         tickets: [Data: Data],
         keys: KeySet,
         usedPaths: inout Set<String>
-    ) -> (jobs: [CopyJob], warnings: [String], decryptedNCAs: Set<String>) {
+    ) -> (jobs: [CopyJob], warnings: [String], decryptedNCAs: Set<String>, needUpdate: Set<UInt64>) {
         var jobs: [CopyJob] = []
         var warnings: [String] = []
         var decrypted = Set<String>()
+        var needUpdate = Set<UInt64>()
 
         guard keys.headerKey != nil else {
-            return ([], [NCAError.missingKey("header_key").localizedDescription], [])
+            return ([], [NCAError.missingKey("header_key").localizedDescription], [], [])
         }
 
         var programIndex = 0
@@ -729,6 +739,10 @@ enum PackageReader {
             do {
                 let header = try NCAReader.open(fd: fd, ncaOffset: candidate.offset, ncaSize: candidate.size, keys: keys, tickets: tickets)
                 let titleHex = String(format: "%016llx", header.titleID)
+                if header.isProgram, header.sections.contains(where: { $0.section.sparse != nil }) {
+                    needUpdate.insert(header.titleID & ~0x800)
+                    continue
+                }
 
                 let romfsRoot: String
                 var exefsRoot: String?
@@ -776,7 +790,7 @@ enum PackageReader {
                 warnings.append("\(candidate.name): \(error.localizedDescription)")
             }
         }
-        return (jobs, warnings, decrypted)
+        return (jobs, warnings, decrypted, needUpdate)
     }
 
     // MARK: - Tables (PFS0 / HFS0)

@@ -297,9 +297,13 @@ final class FileStore: ObservableObject {
     /// note text, otherwise nil. Only for automatic unpacking; "Unpack" by hand still works.
     nonisolated static func waitsForUpdate(_ url: URL, keys: KeySet, updatedTitles: Set<UInt64>) -> String? {
         let metas = PackageReader.contents(of: url, keys: keys)
+        let incomplete = PackageReader.titlesNeedingUpdate(url, keys: keys)
         for meta in metas where meta.type == 0x80 && !updatedTitles.contains(meta.titleID)
             && !metas.contains(where: { $0.isUpdate && $0.baseTitleID == meta.titleID }) {
             let tidHex = String(format: "%016llX", meta.titleID)
+            if incomplete.contains(meta.titleID) {
+                return "\(GameBuilder.profileIndex[tidHex]?.name ?? url.deletingPathExtension().lastPathComponent): \(NCAError.baseNeedsUpdate.localizedDescription)"
+            }
             // If the profile also needs the base game itself (Wonder), it is unpacked right away as before
             guard let profile = GameBuilder.profileIndex[tidHex], profile.version > 0,
                   !profileNeedsBaseToo(meta.titleID) else { continue }
@@ -331,10 +335,15 @@ final class FileStore: ObservableObject {
                 if scoped { url.stopAccessingSecurityScopedResource() }
             }
             for url in existing { metas[url] = PackageReader.contents(of: url, keys: keys) }
+            let incomplete = urls.reduce(into: [URL: Set<UInt64>]()) { found, url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                found[url] = PackageReader.titlesNeedingUpdate(url, keys: keys)
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
             for list in metas.values { for m in list where m.isUpdate { updatedTitles.insert(m.baseTitleID) } }
             for url in urls {
                 let list = metas[url] ?? []
-                let needsPackage = list.contains { $0.isUpdate || $0.isDLC }
+                let needsPackage = list.contains { $0.isUpdate || $0.isDLC } || incomplete[url]?.isEmpty == false
                     || list.contains { $0.type == 0x80 && updatedTitles.contains($0.titleID) }
                     || list.contains { meta in
                         meta.type == 0x80 && (GameBuilder.profileIndex[String(format: "%016llX", meta.titleID)]?.version ?? 0) > 0
@@ -663,6 +672,22 @@ final class FileStore: ObservableObject {
         startNextIfIdle()
     }
 
+    /// A base game that is only complete with its update was to be unpacked alone: if the update is under Packages, both are merged.
+    private func mergeWithUpdate(_ source: URL) async -> Bool {
+        let others = packages.map(\.url).filter { $0 != source }
+        let found = await Task.detached(priority: .userInitiated) { () -> Bool in
+            guard let keys = KeyStore.load() else { return false }
+            let titles = PackageReader.titlesNeedingUpdate(source, keys: keys)
+            return others.contains { PackageReader.contents(of: $0, keys: keys).contains { $0.isUpdate && titles.contains($0.baseTitleID) } }
+        }.value
+        guard found else { return false }
+        withAnimation(.smooth) { job = nil }
+        refresh()
+        if pending.isEmpty { endBackgroundWork() } else { startNextIfIdle() }
+        autoInstallUpdates(touching: [source], force: true)
+        return true
+    }
+
     func enqueueMerged(base: URL, update: URL, then: (@MainActor @Sendable (URL) -> Void)? = nil) {
         guard keyCount > 0 else {
             alert = AlertMessage(
@@ -782,6 +807,7 @@ final class FileStore: ObservableObject {
                 try? FileManager.default.removeItem(at: partURL)
                 outcome = .failure(error)
             }
+            if case .failure(NCAError.baseNeedsUpdate) = outcome, !next.securityScoped, await self.mergeWithUpdate(next.source) { return }
             await self.finishJob(name: next.source.lastPathComponent, folder: finalURL.lastPathComponent, outcome: outcome)
             if case .success = outcome {
                 await MainActor.run { GameLibrary.shared.autoAdd(folder: finalURL) }   // can run natively → build automatically
@@ -1074,7 +1100,9 @@ final class FileStore: ObservableObject {
             if case PackageError.cancelled = error {
                 toast = L("Cancelled", "Abgebrochen")
             } else {
-                alert = AlertMessage(title: L("Extraction failed", "Entpacken fehlgeschlagen"), message: "\(name)\n\n\(error.localizedDescription)")
+                var title = L("Extraction failed", "Entpacken fehlgeschlagen")
+                if case NCAError.baseNeedsUpdate = error { title = L("Update needed", "Update nötig") }
+                alert = AlertMessage(title: title, message: "\(name)\n\n\(error.localizedDescription)")
             }
         }
         refresh()
