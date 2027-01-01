@@ -455,8 +455,8 @@ extension PackageReader {
                         } else {
                             planned += try NCAReader.planRomFS(fd: fd, section: section, fsHeader: fs, root: "romfs")
                         }
-                    } else if fs[2] == 1, index == 0 {
-                        planned += try NCAReader.planExeFS(fd: fd, section: section, fsHeader: fs, root: "exefs")
+                    } else if fs[2] == 1 {
+                        planned += try NCAReader.planExeFS(index: index, fd: fd, section: section, fsHeader: fs, root: "exefs")
                     }
                 }
             } else if header.isControl {

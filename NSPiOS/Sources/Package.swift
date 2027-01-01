@@ -32,6 +32,7 @@ enum PackageError: LocalizedError {
     case invalidMagic
     case truncated
     case corruptHeader(String)
+    case noRomFS(ncaCount: Int, details: [String])
     case notEnoughSpace(needed: Int64, free: Int64)
     case cancelled
 
@@ -43,6 +44,11 @@ enum PackageError: LocalizedError {
             return L("The file is incomplete or damaged.", "Die Datei ist unvollständig oder beschädigt.")
         case .corruptHeader(let detail):
             return L("Damaged header: \(detail)", "Beschädigter Header: \(detail)")
+        case .noRomFS(let ncaCount, let details):
+            let summary = ncaCount == 0
+                ? L("No NCA files found. Select the folder containing the extracted .nca files.", "Keine NCA-Dateien gefunden. Wähle den Ordner mit den entpackten .nca-Dateien.")
+                : L("No RomFS could be extracted from \(ncaCount) NCA file(s). This does not by itself mean the game files are damaged.", "Aus \(ncaCount) NCA-Datei(en) ließ sich kein RomFS entpacken. Das bedeutet nicht automatisch, dass die Spieldateien beschädigt sind.")
+            return ([summary] + details).joined(separator: "\n\n")
         case .notEnoughSpace(let needed, let free):
             return L("Not enough space: needs \(formatBytes(needed)), free \(formatBytes(free)).", "Nicht genug Speicher: benötigt \(formatBytes(needed)), frei \(formatBytes(free)).")
         case .cancelled:
@@ -329,7 +335,9 @@ enum PackageReader {
         candidates = try resolveNCZ(candidates, fds: &fds, temp: nczTemp, cancel: cancel, progress: progress)
         let plan = planDecryption(fds: fds, candidates: candidates, tickets: tickets, keys: keys, usedPaths: &usedPaths)
         if !plan.needUpdate.isEmpty, !plan.jobs.contains(where: { $0.path.hasPrefix("romfs/") }) { throw NCAError.baseNeedsUpdate }
-        guard !plan.jobs.isEmpty else { throw NCAError.nothingFound(plan.warnings) }
+        guard !plan.jobs.isEmpty else {
+            throw PackageError.noRomFS(ncaCount: candidates.count, details: plan.warnings)
+        }
         try run(plan.jobs, fds: fds, destination: destination, cancel: cancel, progress: progress)
         return ExtractResult(fileCount: plan.jobs.count, decryptedCount: plan.decryptedNCAs.count, ncaCount: candidates.count, warnings: plan.warnings)
     }
@@ -492,8 +500,8 @@ enum PackageReader {
                         } else {
                             planned += try NCAReader.planRomFS(fd: fds[c.file], section: section, fsHeader: fs, root: "romfs" + suffix)
                         }
-                    } else if fs[2] == 1, index == 0 {
-                        planned += try NCAReader.planExeFS(fd: fds[c.file], section: section, fsHeader: fs, root: "exefs" + suffix)
+                    } else if fs[2] == 1 {
+                        planned += try NCAReader.planExeFS(index: index, fd: fds[c.file], section: section, fsHeader: fs, root: "exefs" + suffix)
                     }
                 }
             } else if header.isControl {
@@ -756,7 +764,7 @@ enum PackageReader {
                 } else if header.isData {
                     romfsRoot = "romfs_\(titleHex)"
                 } else {
-                    continue
+                    continue   // manual, legal information, metadata: nothing the game needs
                 }
 
                 var ncaJobs: [CopyJob] = []
@@ -765,21 +773,33 @@ enum PackageReader {
                     if section.isPatch {
                         // The NCA is kept: the update can be applied with it later (Games › Install update)
                         hasPatch = true
-                        _ = index
                         continue
                     }
                     switch fs[2] {
                     case 0: // RomFS
                         ncaJobs += try NCAReader.planRomFS(fd: fd, section: section, fsHeader: fs, root: romfsRoot)
-                    case 1 where index == 0 && exefsRoot != nil: // ExeFS
-                        ncaJobs += try NCAReader.planExeFS(fd: fd, section: section, fsHeader: fs, root: exefsRoot!)
+                    case 1: // ExeFS
+                        if let exefsRoot {
+                            ncaJobs += try NCAReader.planExeFS(index: index, fd: fd, section: section, fsHeader: fs, root: exefsRoot)
+                        }
                     default:
                         break
                     }
                 }
 
                 warnings += header.warnings.map { "\(candidate.name): \($0)" }
-                guard !ncaJobs.isEmpty else { continue }
+                guard !ncaJobs.isEmpty else {
+                    // An update's patch and an empty RomFS (DLC that only unlocks something) are fine
+                    if hasPatch || header.sections.contains(where: { $0.fsHeader[2] == 0 }) { continue }
+                    let sections = header.sections.map {
+                        "\($0.index): fs=\($0.fsHeader[2]), hash=\($0.fsHeader[3]), encryption=\($0.fsHeader[4])"
+                    }
+                    let detail = sections.isEmpty
+                        ? "NCA header contains no usable sections."
+                        : "NCA content type \(header.contentType); sections: \(sections.joined(separator: "; "))."
+                    warnings.append("\(candidate.name): no supported RomFS or ExeFS section was found. \(detail)")
+                    continue
+                }
 
                 for job in ncaJobs {
                     let path = uniquePath(job.path, used: &usedPaths)

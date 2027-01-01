@@ -107,8 +107,6 @@ enum NCAError: LocalizedError {
     case sparseHole
     /// Sparse base game on its own
     case baseNeedsUpdate
-    /// Nothing usable among the NCAs; with the reasons
-    case nothingFound([String])
     case missingBase(String)
     case baseUnavailable
     case updateNeedsBase(String)
@@ -138,10 +136,6 @@ enum NCAError: LocalizedError {
         case .baseNeedsUpdate:
             return L("This base game is only complete together with its update: the parts the update replaces were left out of it. Your file is not damaged. Import the game's update (NSP) as well – NSPiOS then merges both on its own.",
                      "Dieses Basisspiel ist nur zusammen mit seinem Update vollständig: Teile, die das Update ersetzt, fehlen darin absichtlich. Deine Datei ist nicht kaputt. Importiere auch das Update (NSP) des Spiels – NSPiOS führt dann beide von selbst zusammen.")
-        case .nothingFound(let reasons):
-            return ([L("No game data found in these files.", "In diesen Dateien wurden keine Spieldaten gefunden.")]
-                    + (reasons.isEmpty ? [L("Import the game's NSP/XCI again and unpack it from there.", "Importiere das NSP/XCI des Spiels neu und entpacke es von dort.")] : reasons))
-                .joined(separator: "\n\n")
         case .baseUnavailable:
             return L("This part of the update needs the base game's package.", "Dieser Teil des Updates braucht das Paket des Basisspiels.")
         case .updateNeedsBase(let why):
@@ -289,14 +283,14 @@ enum NCAReader {
 
     static func planRomFS(fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
         if section.sparse != nil { throw NCAError.baseNeedsUpdate }
-        let region = try romfsRegion(fs)
+        let regions = try romfsRegions(fs)
         if compressionInfo(fs) != nil {
-            let (c, start) = try compressed(under: .section(section), fs: fs, region: region, fds: [fd], file: 0, check: isRomFSHeader)
-            return try planRomFS(romfsOffset: start, root: root,
+            let (c, start) = try compressed(under: .section(section), fs: fs, region: regions[0], fds: [fd], file: 0, check: isRomFSHeader)
+            return try planRomFS(romfsOffset: start, size: c.size, root: root,
                                  read: { try c.read(fds: [fd], file: 0, at: $0, count: $1) },
                                  source: { .compressed(c, $0) })
         }
-        return try planRomFS(romfsOffset: region, root: root,
+        return try planRomFS(regions: regions, size: section.size, root: root,
                              read: { try section.read(fd: fd, at: $0, count: $1) },
                              source: { .section(section, $0) })
     }
@@ -304,24 +298,24 @@ enum NCAReader {
     /// Patched RomFS (base game + update): tables and files come from the combined stream.
     static func planRomFS(patched: PatchedSection, fds: [Int32], fsHeader fs: Data, root: String) throws -> [CopyJob] {
         if hasSparseLayer(fs) { throw NCAError.sparseSection }
-        let region = try romfsRegion(fs)
+        let regions = try romfsRegions(fs)
         if compressionInfo(fs) != nil {
-            let (c, start) = try compressed(under: .patched(patched), fs: fs, region: region, fds: fds, file: 0, check: isRomFSHeader)
-            return try planRomFS(romfsOffset: start, root: root,
+            let (c, start) = try compressed(under: .patched(patched), fs: fs, region: regions[0], fds: fds, file: 0, check: isRomFSHeader)
+            return try planRomFS(romfsOffset: start, size: c.size, root: root,
                                  read: { try c.read(fds: fds, file: 0, at: $0, count: $1) },
                                  source: { .compressed(c, $0) })
         }
-        return try planRomFS(romfsOffset: region, root: root,
+        return try planRomFS(regions: regions, size: patched.size, root: root,
                              read: { try patched.read(fds: fds, at: $0, count: $1) },
                              source: { .patched(patched, $0) })
     }
 
     static func isRomFSHeader(_ d: Data) -> Bool {
-        d.count >= 0x50 && d.le64(0) == 0x50 && d.le64(72) >= 0x50
+        RomFSLayout.isHeader(d)
     }
 
     /// Where the RomFS (last hash level) starts in the section.
-    static func romfsRegion(_ fs: Data) throws -> UInt64 {
+    static func romfsRegions(_ fs: Data) throws -> [UInt64] {
         switch fs[fs.startIndex + 3] {
         case 3, 6: // HierarchicalIntegrity (IVFC), SHA-2 or SHA-3
             guard String(decoding: fs.bytes(0x8, 4), as: UTF8.self) == "IVFC" else {
@@ -330,77 +324,38 @@ enum NCAReader {
             let levels = Int(fs.le32(0x8 + 0xC))
             let last = min(levels - 2, 5)
             guard last >= 0 else { throw PackageError.corruptHeader("IVFC level") }
-            return fs.le64(0x8 + 0x10 + last * 0x18)
+            let count = min(levels - 1, 6)
+            let indexes = [last] + (0..<count).reversed().filter { $0 != last }
+            return indexes.map { fs.le64(0x8 + 0x10 + $0 * 0x18) }
         case 2, 5: // HierarchicalSha256 / Sha3-256
             let layers = Int(fs.le32(0x2C))
             guard (1...5).contains(layers) else { throw PackageError.corruptHeader("hash layer") }
-            return fs.le64(0x30 + (layers - 1) * 0x10)
+            let indexes = [layers - 1] + (0..<layers).reversed().filter { $0 != layers - 1 }
+            return indexes.map { fs.le64(0x30 + $0 * 0x10) }
         default:
             throw PackageError.corruptHeader("unknown RomFS hash type \(fs[fs.startIndex + 3])")
         }
     }
 
-    private static func planRomFS(romfsOffset: UInt64, root: String,
+    private static func planRomFS(regions: [UInt64], size: UInt64, root: String,
                                   read: (UInt64, Int) throws -> Data,
                                   source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
-        let header = try read(romfsOffset, 0x50)
-        let dirMetaOffset = header.le64(24), dirMetaSize = header.le64(32)
-        let fileMetaOffset = header.le64(56), fileMetaSize = header.le64(64)
-        let fileDataOffset = header.le64(72)
-        let limit: UInt64 = 256 * 1024 * 1024
-        guard dirMetaSize < limit, fileMetaSize < limit else { throw PackageError.corruptHeader("RomFS tables too large") }
-
-        let dirs = try read(romfsOffset + dirMetaOffset, Int(dirMetaSize))
-        let files = try read(romfsOffset + fileMetaOffset, Int(fileMetaSize))
-        let none: UInt32 = 0xFFFF_FFFF
-
-        func name(in table: Data, at offset: Int, lengthAt: Int) -> String? {
-            guard offset + lengthAt + 4 <= table.count else { return nil }
-            let length = Int(table.le32(offset + lengthAt))
-            guard offset + lengthAt + 4 + length <= table.count else { return nil }
-            return String(decoding: table.bytes(offset + lengthAt + 4, length), as: UTF8.self)
+        let plan: RomFSLayout.Plan
+        do {
+            plan = try RomFSLayout.find(regions: regions, streamSize: size, read: read)
+        } catch let error as RomFSLayoutError {
+            throw PackageError.corruptHeader(error.reason)
         }
-
-        var jobs: [CopyJob] = []
-        var visited = Set<UInt32>()
-        var stack: [(UInt32, String)] = [(0, root)]
-
-        while let item = stack.popLast() {
-            let (dirOffset, path) = item
-            guard visited.insert(dirOffset).inserted, Int(dirOffset) + 0x18 <= dirs.count else { continue }
-            let d = Int(dirOffset)
-
-            // Files of this folder
-            var fileOffset = dirs.le32(d + 12)
-            var guardCount = 0
-            while fileOffset != none, Int(fileOffset) + 0x20 <= files.count, guardCount < 1_000_000 {
-                let f = Int(fileOffset)
-                let dataOffset = files.le64(f + 8)
-                let size = files.le64(f + 16)
-                if let fileName = name(in: files, at: f, lengthAt: 0x1C) {
-                    jobs.append(CopyJob(
-                        path: path + "/" + sanitizeComponent(fileName),
-                        size: size,
-                        source: source(romfsOffset + fileDataOffset + dataOffset)
-                    ))
-                }
-                fileOffset = files.le32(f + 4)
-                guardCount += 1
-            }
-
-            // Subfolders
-            var childOffset = dirs.le32(d + 8)
-            guardCount = 0
-            while childOffset != none, Int(childOffset) + 0x18 <= dirs.count, guardCount < 1_000_000 {
-                let c = Int(childOffset)
-                if let dirName = name(in: dirs, at: c, lengthAt: 0x14) {
-                    stack.append((childOffset, path + "/" + sanitizeComponent(dirName)))
-                }
-                childOffset = dirs.le32(c + 4)
-                guardCount += 1
-            }
+        return plan.files.map {
+            CopyJob(path: root + "/" + $0.components.map(sanitizeComponent).joined(separator: "/"),
+                    size: $0.size, source: source($0.offset))
         }
-        return jobs
+    }
+
+    private static func planRomFS(romfsOffset: UInt64, size: UInt64, root: String,
+                                  read: (UInt64, Int) throws -> Data,
+                                  source: (UInt64) -> CopyJob.Source) throws -> [CopyJob] {
+        try planRomFS(regions: [romfsOffset], size: size, root: root, read: read, source: source)
     }
 
     // MARK: - ExeFS
@@ -448,6 +403,14 @@ enum NCAReader {
                 source: source(dataStart + table.le64(at))
             )
         }
+    }
+
+    /// ExeFS in any section: the first one counts as before, further partitions (the logo is one too) only with main.npdm.
+    static func planExeFS(index: Int, fd: Int32, section: NCASection, fsHeader fs: Data, root: String) throws -> [CopyJob] {
+        if index == 0 { return try planExeFS(fd: fd, section: section, fsHeader: fs, root: root) }
+        guard let jobs = try? planExeFS(fd: fd, section: section, fsHeader: fs, root: root),
+              jobs.contains(where: { $0.path == root + "/main.npdm" }) else { return [] }
+        return jobs
     }
 
     static func sanitizeComponent(_ name: String) -> String {

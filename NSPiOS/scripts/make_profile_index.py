@@ -6,7 +6,7 @@ programs, cannot be packed) | gl (OpenGL route, not in NSPiOS yet).
 """
 import pathlib, sys
 
-src = pathlib.Path(sys.argv[1])          # .../dm/games
+sources = [pathlib.Path(sys.argv[1]), *(pathlib.Path(p) for p in sys.argv[3:])]
 out = pathlib.Path(sys.argv[2])
 
 def rows(path):
@@ -35,8 +35,13 @@ def version_number(v):
     v = (v or '').strip().lstrip('vV')
     return int(v) if v.isdigit() else 0
 
+directories = {}
+for src in sources:
+    for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
+        directories.setdefault(d.name.upper(), d)
+
 lines = ['# tid\tname\troute\tstatus\tversion\tversion_name\tshader_versions\tmain_builds']
-for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
+for tid, d in sorted(directories.items()):
     r = rows(d / 'game.tsv')
     if (d / 'vk_capture.tsv').is_file():
         route = 'vulkan-capture'
@@ -65,6 +70,6 @@ for d in sorted(p for p in src.iterdir() if (p / 'game.tsv').is_file()):
         f = line.split('\t')
         if f and f[0].strip() == 'build':
             mains += [x.split('=', 1)[1].strip().lower() for x in f[3:] if x.startswith('main=') and x.split('=', 1)[1].strip()]
-    lines.append(f'{d.name.upper()}\t{name}\t{route}\t{status}\t{ver}\t{shown}\t{shader_versions}\t{" ".join(dict.fromkeys(mains))}')
+    lines.append(f'{tid}\t{name}\t{route}\t{status}\t{ver}\t{shown}\t{shader_versions}\t{" ".join(dict.fromkeys(mains))}')
 out.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 print(f'profile index: {len(lines) - 1} games')

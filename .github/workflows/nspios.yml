@@ -100,6 +100,12 @@ jobs:
       - name: Xcode version
         run: xcodebuild -version && xcodebuild -showsdks | grep -i iphoneos
 
+      - name: Test RomFS hash-layer selection
+        run: |
+          swiftc Sources/BinaryData.swift Sources/RomFSLayout.swift scripts/romfs_test/main.swift \
+            -o "$RUNNER_TEMP/romfs-layout-test"
+          "$RUNNER_TEMP/romfs-layout-test"
+
       # XcodeGen as a finished release (brew has no bottles for some runners any more and builds it from source for 15+ min);
       # ccache/ldid only if brew has them quickly as a bottle, otherwise without (the build works either way)
       - name: Install tools

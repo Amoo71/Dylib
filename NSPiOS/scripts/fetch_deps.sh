@@ -10,6 +10,8 @@ CAPSTONE_TAG=5.0.6
 SPIRV_TAG=vulkan-sdk-1.4.357.0
 LZ4_TAG=v1.10.0
 ZSTD_TAG=v1.5.7
+TINYKIN_ID=0100A73016576000
+TINYKIN_PROFILE_COMMIT=d2f8178c30e5b3d1c6c76bd16b239f6b3bcdec49
 # ns2ios-shell (nxnative without a Mac): packer, profiles and game shell come together from ONE release, by default
 # the newest (NS2IOS_TAG=latest), so that new and better profiles get into every build automatically. A fixed
 # state: NS2IOS_TAG=v0.0.0047. If the query fails, the last known state below applies.
@@ -72,8 +74,32 @@ find Vendor/ns2ios-shell/dm/games -maxdepth 1 -type f -exec cp {} py/packer/dm/g
 for tid in 0100FD8022DAA000 010099C022B96000; do   # Super Mario Galaxy 2, Super Mario Galaxy
   cp -R "Vendor/ns2ios-shell/dm/games/$tid" py/packer/dm/games/
 done
-# List of all profiles (name, graphics route, status); NSPiOS downloads the profiles themselves when needed
-python3 -I scripts/make_profile_index.py Vendor/ns2ios-shell/dm/games py/packer/profiles_index.tsv
+
+# Tinykin's native nxnative profile is not in the current ns2ios-shell release. Keep this
+# small, MIT-licensed profile available until a release includes it; prefer that release copy.
+TINYKIN_SOURCE="Vendor/ns2ios-shell/dm/games/$TINYKIN_ID"
+TINYKIN_DEST="py/packer/dm/games/$TINYKIN_ID"
+if [ -s "$TINYKIN_SOURCE/game.tsv" ] && [ -s "$TINYKIN_SOURCE/pso_manifest.tsv.gz" ]; then
+  mkdir -p "$TINYKIN_DEST"
+  cp -R "$TINYKIN_SOURCE/." "$TINYKIN_DEST/"
+else
+  TINYKIN_RAW="https://raw.githubusercontent.com/seedds/nxnative/$TINYKIN_PROFILE_COMMIT"
+  mkdir -p "$TINYKIN_DEST"
+  fetch_tinykin_file() {
+    local file="$1" sha="$2" target="$3"
+    curl -fsSL "$TINYKIN_RAW/dm/games/$TINYKIN_ID/$file" -o "$target"
+    printf '%s  %s\n' "$sha" "$target" | shasum -a 256 -c -
+  }
+  fetch_tinykin_file game.tsv 32b0c5a54dbb19fec2afa383a179da1f5520cb67a792f6491cea9d5b540a9273 "$TINYKIN_DEST/game.tsv"
+  fetch_tinykin_file pso_manifest.tsv.gz 2a86125984fce45c2197667258e9cc198e4f6bc6bf21a6183cd24ebe799f620c "$TINYKIN_DEST/pso_manifest.tsv.gz"
+  curl -fsSL "$TINYKIN_RAW/LICENSE" -o py/packer/LICENSE.nxnative
+  printf '%s  %s\n' a65554a74de59bf4d2210f3d4381c67d6fc6fa78f237f83c85543773319efa7b py/packer/LICENSE.nxnative | shasum -a 256 -c -
+fi
+# List every upstream profile plus profiles bundled directly in the packer.
+python3 -I scripts/make_profile_index.py Vendor/ns2ios-shell/dm/games py/packer/profiles_index.tsv py/packer/dm/games
+gzip -t "$TINYKIN_DEST/pso_manifest.tsv.gz"
+awk -F '\t' -v tid="$TINYKIN_ID" '$1 == tid && $2 == "Tinykin" && $4 == "ok" { found = 1 } END { exit !found }' py/packer/profiles_index.tsv \
+  || { echo "fetch_deps: Tinykin profile is missing from profiles_index.tsv" >&2; exit 1; }
 
 # Version + checksum of the files: NSPiOS renews its copy of the packer as soon as the content changes
 SUM=$(cd py/packer && find . -type f -exec shasum {} + | LC_ALL=C sort | shasum | cut -c1-12)
